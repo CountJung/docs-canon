@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-The Windows package checks passed 186 tests. Local Chromium covered English and Korean at desktop and mobile widths. Workflow replies were simulated. No subscription messages were sent.
+The Windows package checks passed 186 tests. Local Chromium, Firefox and WebKit checks covered desktop and mobile widths, with English and Korean across the suite. Workflow replies were simulated. No subscription messages were sent.
 
 ### BOARD-4 — Route a card to the selected agent and model (Done)
 
@@ -23,6 +23,7 @@ The Windows package checks passed 186 tests. Local Chromium covered English and 
 
 - Owner: Maintainer
 - Evidence: Pointer and keyboard movement, focus switching, minimization, Escape and isolated drafts passed. The narrow screen keeps model selection above the two actions.
+- Firefox initially pushed the actions below the viewport on tall cards. Scrolling inside the window kept both buttons fully visible in all three local browsers.
 
 ### SKILL-1 — Preserve reusable fixes in relevant skills (Done)
 

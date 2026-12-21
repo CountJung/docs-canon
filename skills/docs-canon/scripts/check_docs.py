@@ -2006,7 +2006,7 @@ button,select,summary{cursor:pointer}button{font-size:14px;font-weight:600}butto
 .title{display:block;font-size:16px;font-weight:600;letter-spacing:-.2px;margin:8px 0}.clip{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}.card .muted{display:block;margin:6px 0}.card .link{font-size:13px}.card .row:last-child{border-top:1px solid #e1e7ee;padding-top:10px;margin-top:11px}
 .gate{color:#8a4113}.primary{background:#00695d;color:white;border-color:#00695d}.primary:hover{background:#004e48;color:white}
 dialog{width:min(970px,96vw);max-height:92dvh;border:0;border-radius:12px;padding:0;color:inherit}body:has(#windowList:not(:empty)) dialog[open]{max-height:calc(100dvh - 56px)!important}
-dialog[open]{position:fixed;inset:auto;margin:0;box-shadow:0 12px 44px #10294238,0 0 0 1px #9fb3c4}
+dialog[open]{position:fixed;inset:auto;margin:0;overflow:auto;overscroll-behavior:contain;box-shadow:0 12px 44px #10294238,0 0 0 1px #9fb3c4}
 dialog[open][hidden]{display:none!important}
 .dc-move{cursor:move;touch-action:none;user-select:none}
 .dc-move:before{content:"⠿";color:#6a8192;margin-right:8px}
