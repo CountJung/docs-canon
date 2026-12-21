@@ -418,6 +418,18 @@ class CheckerTests(unittest.TestCase):
         self.assertEqual(keys(["NAS","웹"], "card-202"),both)
         self.assertEqual(keys(["웹","NAS"], "Card-202"),list(reversed(both)))
 
+    def test_board_start_does_not_wait_for_reverse_dns(self):
+        from http.server import ThreadingHTTPServer
+        paths = self.language_fixture()
+        with patch("socket.getfqdn", side_effect=AssertionError("unexpected DNS lookup")), \
+             patch.object(ThreadingHTTPServer, "serve_forever", autospec=True) as serve, \
+             patch.object(check, "chat_module", side_effect=ImportError), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.serve_board(self.root, paths, 0), 0)
+        server = serve.call_args.args[0]
+        self.assertEqual(server.server_name, "127.0.0.1")
+        self.assertGreater(server.server_port, 0)
+
     def test_protocol_tabs_and_project_guard(self):
         import sys, json, re, os
         from urllib.request import build_opener, ProxyHandler, Request

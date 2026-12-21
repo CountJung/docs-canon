@@ -1713,6 +1713,7 @@ def board_page(root, options):
 def serve_board(root, paths, port):
     from html import escape
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from socketserver import TCPServer
     from urllib.parse import urlsplit
     import json
     import secrets
@@ -1947,7 +1948,13 @@ def serve_board(root, paths, port):
         def log_message(self, *_):
             pass
 
-    with board_git_reader(root) as read_git, ThreadingHTTPServer(("127.0.0.1", port), BoardHandler) as server:
+    class LoopbackServer(ThreadingHTTPServer):
+        def server_bind(self):
+            # HTTPServer resolves a host name on startup. The board uses only the literal loopback address.
+            TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address
+
+    with board_git_reader(root) as read_git, LoopbackServer(("127.0.0.1", port), BoardHandler) as server:
         board_snapshot(root, paths, read_git())
         print(f"Docs Canon 칸반: http://127.0.0.1:{server.server_port}/", flush=True)
         try:
