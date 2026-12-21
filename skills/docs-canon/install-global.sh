@@ -172,7 +172,9 @@ ${END_MARK}"
     tmp=$(mktemp)
     if [[ -f "$file" ]]; then
       # 마커 순서·중복과 읽기 오류를 모두 검사하고, 실패한 출력은 적용하지 않는다.
-      if ! awk -v begin="$BEGIN_MARK" -v end="$END_MARK" -v block="$BLOCK" '
+      # macOS awk rejects literal newlines in -v arguments.
+      if ! DC_RULES_BLOCK="$BLOCK" awk -v begin="$BEGIN_MARK" -v end="$END_MARK" '
+        BEGIN {block=ENVIRON["DC_RULES_BLOCK"]}
         {line=$0; sub(/\r$/, "", line)}
         index(line, begin) {
           if (line != begin || state != 0) exit 2
