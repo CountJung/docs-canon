@@ -1,0 +1,610 @@
+<style>
+#chat{margin:auto 0 auto auto;max-width:100vw;width:min(520px,100vw);max-height:100dvh;height:100dvh;border-radius:16px 0 0 16px;box-shadow:-8px 0 44px #071e3430}
+#chat[open]{display:flex;flex-direction:column;overflow-y:auto}
+#chat #pairFields[hidden]{display:none}
+#chat #pairFields{background:#f1f5f8;padding:10px;border-radius:8px;margin-top:7px}
+#chat #reviewRole{min-width:0;width:100%;font-size:14px}
+#chat .pairToggle{display:flex;align-items:center;gap:7px;margin-top:9px;color:#00695d;font-weight:600}
+#chat .pairToggle input{width:auto;margin:0}
+#chat::backdrop{background:#0c1c305c}
+#chat .chat-top,#compose{padding:17px 20px}
+#chat .chat-top{border-bottom:1px solid #d8e2e8}
+#chat .row{gap:8px}
+#chat .chat-top,#compose{flex-shrink:0}
+#chat #pasteLast{font-size:12px;padding:5px 9px;margin-bottom:5px}
+#chat button[hidden]{display:none}
+@media(max-height:590px){#chatLog{min-height:100px}#chat[open]{overflow-y:auto}}
+#chatScope{display:block;color:#486378;font-size:13px;overflow-wrap:anywhere;margin:4px 0 14px}
+#chat label{font-size:14px;font-weight:500;margin:0}
+#chat select{font-size:14px;flex:1;min-width:0}
+#chat .modelRow{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 12px;align-items:center}
+#chat .modelRow select{width:100%}
+#chat .modelHelp{margin:6px 0 0}
+#chat .roleFields{display:flex;gap:6px;min-width:0}
+#chat .roleFields:has(input:not([hidden])) select{flex:0 1 118px}
+#customRole{flex:1 1 120px;min-width:0;font-size:14px}
+#chat .handoff{display:flex;align-items:center;gap:6px;flex-wrap:wrap;white-space:normal;border-top:1px solid #dbe4ec;padding-top:9px;margin-top:10px}
+#chat .handoff button{font-size:12px;padding:5px 8px;min-height:30px;color:#075e55;border-color:#adcec6}
+#chat .handoff button:hover{background:#e7f6f2}
+#chat .handoff .copyReply{margin-left:auto;color:#36536a;border-color:#c5cfdb}
+#chat .handoff .small{font-weight:600}
+#chat #handoffHint{margin:6px 0;color:#074f47;font-size:13px;line-height:1.4}
+#chat #handoffHint.bad{color:#a33521}
+@media(max-height:720px){#chat[open]{overflow-y:auto}#chat .chat-top,#chatLog,#compose{padding:9px 14px}#chatScope{margin:3px 0 6px}#compose textarea{min-height:56px;height:66px}}
+#chat:has(#autoPair:checked) #modelHelp{display:none}
+#chat:has(#autoPair:checked) #chatLog:has(.intro){min-height:0;padding:0}
+#chat:has(#autoPair:checked) #chatLog .intro{display:none}
+@media(max-height:880px){
+ #chat:has(#autoPair:checked) .chat-top,#chat:has(#autoPair:checked) #compose{padding:10px 14px}
+ #chat:has(#autoPair:checked) #compose textarea{min-height:52px;height:62px}
+ #chat:has(#autoPair:checked) #chatScope{margin:3px 0 7px}
+}
+#chatLog{flex:1;min-height:120px;overflow:auto;padding:18px 20px;background:#f1f5f8}
+#chatLog article{background:white;padding:12px 15px;border:1px solid #dbe4ec;border-radius:12px;max-width:94%;margin-bottom:13px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px;line-height:1.6}
+#chatLog article.mine{margin-left:auto;background:#e1f4ef;border-color:#c8e8e1}
+#chatLog b{display:block;color:#00695d;margin-bottom:3px;font-size:13px}
+#chatLog .intro{margin:10% auto;text-align:center;max-width:295px;color:#506278;line-height:1.8;font-size:14px}
+#chatLog .intro b{font-size:17px;color:#203e51;margin-bottom:6px}
+#compose{border-top:1px solid #d8e2e8}
+#compose textarea{display:block;margin:9px 0 7px;min-height:82px;max-height:25dvh}
+#compose .check{display:flex;align-items:flex-start;gap:6px;padding:4px 0;line-height:1.4}
+#compose .check[hidden]{display:none}
+#compose input{accent-color:#00695d;flex-shrink:0;margin-top:3px}
+#chatStatus{font-size:13px;color:#00695d;line-height:1.5;overflow-wrap:anywhere}
+#chatStatus.bad{color:#a33521}
+#chat .small{font-size:12px;color:#53677a;line-height:1.6}
+#chat .sendline{margin-top:9px}
+#abort{color:#9c3525}
+#chat button:disabled{cursor:not-allowed}
+#chat .primary:disabled{background:#dce5eb;border-color:#dce5eb;color:#385064;opacity:1}
+@media(max-width:520px){#chat{border-radius:0}#chat .chat-top,#chatLog,#compose{padding:12px 14px}#chat label{font-size:13px}}
+</style>
+<style>
+body{display:flex;flex-direction:column;min-height:100vh;min-height:100dvh}
+body>main{flex:1 0 auto;margin:0 auto}
+body>main[hidden]~#quotaBar{display:none}
+#quotaBar{position:sticky;bottom:0;z-index:2;background:#132c41;color:white;border-top:1px solid #365167;font-size:13px;line-height:1.4;font-variant-numeric:tabular-nums}
+#quotaBar .quotaRow{width:min(1540px,94%);margin:auto;display:flex;align-items:center;gap:8px 16px;padding:8px 0}
+#quotaBar label,.quotaName{margin:0;font-weight:600;color:#fff;font-size:14px}
+#quotaTitle{flex:0 0 106px}
+#quotaMore{max-height:35dvh;overflow:auto;overscroll-behavior:contain}
+#quotaMore .quotaRow{border-top:1px solid #365167;padding-left:122px;padding-right:122px}
+#quotaBar button,#quotaBar select,#quotaBar a{display:inline-flex;align-items:center;justify-content:center;border:1px solid #628095;background:#203e55;color:#fff;border-radius:7px;padding:5px 10px;font-size:13px;line-height:1.5;min-height:32px;white-space:nowrap}
+#quotaBar select,.quotaName{flex:0 0 132px;min-width:0;color-scheme:dark}
+#quotaBar button:enabled:hover,#quotaBar a:hover{background:#30566d}
+#quotaBar :focus-visible{outline-color:#79eee0}
+#quotaBar [hidden]{display:none}
+#quotaBar button:disabled{opacity:1;color:#bed1df;cursor:default}
+#quotaBar a{text-decoration:none}
+#quotaBar #quotaToggle{min-width:106px;color:#88f4dc;border-color:#457276;gap:9px;background:transparent}
+#quotaToggle:after{content:"";width:6px;height:6px;transform:rotate(45deg);border-left:2px solid;border-top:2px solid;margin-top:4px}
+#quotaToggle[aria-expanded=true]:after{transform:rotate(225deg);margin-top:-4px}
+.quotaReadout{display:flex;gap:6px 22px;align-items:center;flex-wrap:wrap;flex:1 1 auto;color:#cfdeeb}
+.quotaItem{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.quotaReadout b{color:#fff;font-size:14px}
+.quotaReadout .low b,.quotaReadout .warning{color:#ffcd91}
+.quotaReadout .track{background:#405c71;width:clamp(50px,6vw,110px);height:6px;border-radius:8px;overflow:hidden}
+.quotaReadout i{display:block;background:#5de0c2;height:100%;border-radius:inherit}
+.quotaReadout .low i{background:#ffba67}
+.quotaTime{color:#c2d7e7;margin-left:auto;font-size:12px;white-space:nowrap}
+@media(max-width:1000px){
+ #quotaBar .quotaRow{gap:6px 10px;flex-wrap:wrap}
+ #quotaMore .quotaRow{padding:8px 0}
+ .quotaReadout{order:4;flex-basis:100%;gap:6px 16px}
+ .quotaReadout .track{width:clamp(30px,11vw,80px)}
+ .quotaItem{gap:6px}
+ #quotaBar .quotaRefresh,#quotaBar a{margin-left:auto}
+ #quotaTitle{flex-basis:auto}
+}
+@media(max-width:640px){
+ #quotaBar button,#quotaBar a,#quotaBar select{padding:5px 7px}
+ #quotaBar #quotaToggle{min-width:0}
+ #quotaBar select,.quotaName{flex:0 1 120px}
+ #quotaTitle{position:absolute;clip-path:inset(50%);width:1px;overflow:hidden}
+ .quotaTime{order:5;margin:0}
+ .quotaReadout{flex-basis:auto}
+ .quotaReadout:has(.quotaItem){flex-basis:100%}
+ .quotaItem{flex:1}
+ .quotaReadout .track{flex:1;max-width:96px}
+}
+@media(max-height:490px){#quotaBar{position:static}#quotaMore{max-height:none}}
+</style>
+<div id="quotaBar" role="contentinfo">
+ <div class="quotaRow" id="quotaMain">
+  <label for="quotaVendor" id="quotaTitle"></label>
+  <select id="quotaVendor"></select>
+  <div id="quotaReadout" class="quotaReadout" role="status" aria-atomic="true"></div>
+  <span id="quotaTime" class="quotaTime"></span>
+  <button id="quotaRefresh" class="quotaRefresh" type="button"></button>
+  <a id="quotaClaude" href="https://claude.ai/settings/usage" target="_blank" rel="noopener noreferrer" hidden></a>
+  <button id="quotaToggle" type="button" aria-expanded="false" aria-controls="quotaMore"></button>
+ </div>
+ <div id="quotaMore" hidden></div>
+</div>
+<dialog id="chat" aria-labelledby="chatHeading">
+<section class="chat-top">
+<div class="row"><h2 id="chatHeading"></h2><div class="space"></div><button id="clearChat"></button><button id="exitChat"></button></div>
+<span id="chatScope"></span>
+<div class="modelRow"><label for="vendor" id="vendorLabel"></label><select id="vendor"><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="agy">Antigravity</option></select>
+<label for="chatModel" id="modelLabel"></label><select id="chatModel" aria-describedby="modelHelp" disabled></select>
+<label for="chatRole" id="roleLabel"></label><div class="roleFields">
+<select id="chatRole" disabled></select><input id="customRole" type="text" maxlength="60" autocomplete="off" hidden>
+</div></div>
+<p id="modelHelp" class="small modelHelp"></p>
+<label class="pairToggle"><input type="checkbox" id="autoPair" aria-controls="pairFields" disabled><span id="pairLabel"></span></label>
+<div id="pairFields" hidden>
+  <div class="modelRow">
+    <label for="partner" id="partnerLabel"></label><select id="partner"></select>
+    <label for="partnerModel" id="partnerModelLabel"></label><select id="partnerModel"></select>
+    <label for="reviewRole" id="reviewRoleLabel"></label><input id="reviewRole" maxlength="60" autocomplete="off">
+  </div>
+  <p class="small modelHelp" id="pairHelp"></p>
+</div>
+</section>
+<section id="chatLog" tabindex="0" role="log" aria-live="off"></section>
+<form id="compose">
+<div id="chatStatus" role="status"></div>
+<div id="handoffHint" role="status" hidden></div>
+<textarea id="message" rows="3" maxlength="3200" autocomplete="off" spellcheck="false"></textarea>
+<button type="button" id="pasteLast" hidden></button>
+<label class="check" id="creditRow" hidden><input type="checkbox" id="creditsOff"><span id="creditText"></span></label>
+<label class="check" id="consentRow"><input type="checkbox" id="consent"><span id="consentText"></span></label>
+<div class="row sendline"><span class="small" id="chatHint"></span><div class="space"></div><button type="button" id="abort" hidden></button><button id="send" class="primary" disabled></button></div>
+</form>
+</dialog>
+<script>
+(()=>{
+const ko=document.documentElement.lang==="ko", tr=(a,b)=>ko?a:b;
+const box=$("chat"),vendor=$("vendor"),input=$("message"),log=$("chatLog"),consent=$("consent"),credits=$("creditsOff");
+const storage="kanban-link-"+project;
+let session=crypto.randomUUID().replaceAll("-",""),proof="",room,stamp,seq=0,state=null,sending=false,timer,tracked="",reset=false;
+const drafts=new Map(),pending=new Map(),models=new Map(),model=$("chatModel");
+let draftModel="";
+const role=$("chatRole"),custom=$("customRole"),roles=new Map(),hint=$("handoffHint");
+const roleText=()=>role.value==="custom"?custom.value.trim():role.value;
+try{
+ const match=location.hash.match(/^#chat=([a-f0-9]{64})$/);
+ if(!match)session=sessionStorage.getItem(storage+"-session")||session;
+ sessionStorage.setItem(storage+"-session",session);
+ if(match){proof=match[1];history.replaceState(null,"",location.pathname);sessionStorage.setItem(storage,proof)}
+ else proof=sessionStorage.getItem(storage)||"";
+}catch{}
+const say=(id,a,b)=>$(id).textContent=tr(a,b);
+say("chatHeading","칸반 전용 대화","Board chat");say("clearChat","새 대화","New chat");
+say("exitChat","닫기","Close");say("vendorLabel","대상","Assistant");say("abort","중단","Stop");
+say("modelLabel","모델","Model");
+say("roleLabel","협업 역할","Role");
+role.add(new Option(tr("지정 안 함","No role"),""));
+for(const [a,b] of [["기획자","Planner"],["설계자","Architect"],["개발자","Developer"],["검토자","Reviewer"],["테스터","Tester"],["문서 작성자","Technical writer"]]){
+ const title=tr(a,b);role.add(new Option(title,title));
+}
+role.add(new Option(tr("직접 입력","Custom"),"custom"));
+custom.placeholder=tr("역할 입력","Enter a role");
+custom.setAttribute("aria-label",tr("직접 입력할 역할","Custom role"));
+say("modelHelp","역할은 대상별로 자유롭게 정하세요. 모델 지원은 구독에 따라 다릅니다.","Choose a role for each assistant. Models depend on your plan.");
+say("send","전송","Send");say("pasteLast","직전 문답을 입력창에 넣기","Insert last exchange");
+say("creditText","Claude 사용량 설정에서 추가 크레딧 사용이 꺼진 것을 확인했습니다.","I verified that Claude usage credits are off in my usage settings.");
+say("chatHint","최근 12문답은 표시용 · Ctrl+Enter","Last 12 for display only · Ctrl+Enter");
+input.placeholder=tr("메시지 입력 · 암호나 인증정보는 제외하세요","Enter a message without passwords or credentials");
+input.setAttribute("aria-label",tr("메시지","Message"));
+const alerts={
+ link:tr("로컬 실행기로 다시 여세요. 이 프로젝트에서는 kanban.cmd start --open 또는 ./kanban.sh start --open을 실행하세요.","Reopen locally with kanban.cmd start --open or ./kanban.sh start --open."),
+ missing:tr("공식 프로그램을 찾지 못했습니다. 설치 경로를 확인하세요.","Official CLI not found. Check its installation."),
+ login:tr("구독 로그인을 확인할 수 없습니다. 공식 앱에서 직접 로그인하세요.","Subscription not verified. Sign in through the official CLI."),
+ quota:tr("포함 사용량이 부족하거나 추가 과금을 배제할 수 없어 중지했습니다.","Included quota is low or additional billing cannot be ruled out."),
+ consent:tr("구독 조건을 먼저 확인하세요.","Confirm the plan conditions first."),
+ stale:tr("카드나 대화가 바뀌었습니다. 닫고 다시 확인하세요.","The card or chat changed. Close and reopen it."),
+ sensitive:tr("인증정보로 보이는 내용을 제거하세요.","Remove possible credentials before sending."),
+ invalid:tr("전송할 내용을 확인하세요.","Check your message."),
+ busy:tr("이 프로젝트에서 이미 응답을 기다리고 있습니다.","Another request is active in this project."),
+ cancelled:tr("로컬 요청을 중단했습니다. 사용량은 이미 반영됐을 수 있습니다.","Stopped locally. Usage may already have been counted."),
+ cooldown:tr("오류 후 1분간 전송을 제한합니다. 자동 재시도는 없습니다.","Sending paused for one minute after an error. No automatic retries."),
+ offline:tr("연결이 끊겼습니다. 대화를 다시 열어 결과를 확인하세요.","Connection lost. Reopen the chat to check the result."),
+ storage:tr("로컬 대화 저장소를 열 수 없습니다.","Could not access local history."),
+ timeout:tr("대기 시간이 지났습니다. 전송을 반복하지 마세요.","Timed out. Do not resend automatically."),
+ failed:tr("응답을 확인하지 못했습니다. 공식 앱의 인증·한도·지원 버전을 확인하세요.","No confirmed reply. Check your CLI version, sign-in and limits.")
+};
+const chooser=$("quotaVendor"), toggle=$("quotaToggle"), more=$("quotaMore");
+const usage=new Map(),cooldowns=new Map(),notices=new Map(),names=new Map(),rows=new Map();
+let querying="",expiry;
+say("quotaTitle","구독 잔여량","Plan remaining");
+chooser.setAttribute("aria-label",tr("구독 잔여량","Plan remaining"));
+say("quotaClaude","Claude에서 확인 ↗","View in Claude ↗");
+say("quotaToggle","전체 보기","Show all");
+for(const candidate of vendor.options){
+ const id=candidate.value;
+ chooser.append(candidate.cloneNode(true));names.set(id,candidate.text);
+ const row=node("div","","quotaRow");
+ row.dataset.provider=id;
+ row.append(node("span",candidate.text,"quotaName"));
+ for(const el of $("quotaMain").querySelectorAll(".quotaReadout,.quotaTime,.quotaRefresh,a")){
+  const copy=el.cloneNode(true);copy.removeAttribute("id");row.append(copy);
+ }
+ more.append(row);rows.set(id,row);
+}
+const chatPost=(body,path="/board-chat")=>fetch(path,{method:"POST",cache:"no-store",headers:{
+ "X-Board-Control":control,"X-Board-Project":project,"X-Board-View":tab,"X-Chat-Link":proof,"Content-Type":"application/json"},
+ body:JSON.stringify({session,...body})});
+function windowLabel(minutes,i){
+ if(!minutes)return tr("한도 ","Limit ")+(i+1);
+ if(minutes===10080)return tr("주간","Weekly");
+ return minutes%60===0?minutes/60+tr("시간","h"):minutes+tr("분","min");
+}
+function showQuota(){
+ clearTimeout(expiry);
+ const waits=[];
+ renderQuota($("quotaMain"),chooser.value,waits);
+ for(const [id,row] of rows){
+  row.hidden=more.hidden||id===chooser.value;
+  if(!row.hidden)renderQuota(row,id,waits);
+ }
+ if(waits.length)expiry=setTimeout(showQuota,Math.min(...waits)+50);
+}
+function renderQuota(row,id,waits){
+ const item=notices.get(id)||usage.get(id),claude=id==="claude",now=Date.now(),left=Math.max(0,(cooldowns.get(id)||0)-now);
+ const readout=row.querySelector(".quotaReadout"),refresh=row.querySelector("button"),link=row.querySelector("a"),clock=row.querySelector(".quotaTime");
+ refresh.onclick=()=>checkUsage(id);
+ refresh.setAttribute('aria-label',tr('잔여량 조회 · ','Check remaining quota · ')+names.get(id));
+ refresh.hidden=claude||!proof;link.hidden=!claude;
+ refresh.disabled=!!querying||!!left;
+ refresh.textContent=querying===id?tr("조회 중…","Checking…"):left?tr("조회 대기","Please wait"):tr("조회","Check");
+ refresh.title=tr("메시지 없이 선택한 구독의 잔여량만 확인합니다.","Check the selected plan without sending a message.");
+ readout.replaceChildren();clock.textContent="";
+ const remaining=item?.usage?item.usage.at+600000-now:0;
+ const delay=[left,remaining].filter(n=>n>0);
+ waits.push(...delay);
+ if(!proof){readout.textContent=tr("실행기의 start --open으로 열면 조회할 수 있습니다.","Use start --open from your launcher to check usage.");return}
+ if(claude){
+  if(item?.error){readout.textContent=item.error==="invalid"?tr("보드를 다시 시작하세요.","Restart the board."):tr("보드 연결을 확인하세요.","Check board connection.");return}
+  if(!item?.usage){readout.textContent=tr("Claude Code 상태 표시줄 수신 대기","Waiting for Claude Code status line");return}
+  const date=new Date(item.usage.at);
+  clock.textContent=tr("마지막 확인 ","Last checked ")+date.toLocaleString(ko?"ko-KR":"en-GB",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+  clock.title=tr("Claude Code 상태 표시줄의 사용량을 이 기기에서 마지막으로 기록한 시각","Last local reading from the Claude Code status line");
+ }
+ if(id===querying){readout.textContent=tr("기본 한도를 확인하고 있습니다.","Checking included quota…");return}
+ if(!item){readout.textContent=tr("메시지 전송 전 또는 조회 시 확인합니다.","Checked before sending or when you choose Check.");return}
+ if(item.usage&&remaining<=0){readout.textContent=claude?tr("수치 만료 · 새 정보 대기","Expired · waiting for new data"):tr("이전 조회가 만료됐습니다. 다시 조회하세요.","Previous reading expired. Check again.");return}
+ if(item.usage){
+  if(!claude)clock.textContent=tr("조회 ","As of ")+new Date(item.usage.at).toTimeString().slice(0,5);
+  item.usage.windows.forEach((win,i)=>{
+   if(win.expiresAt){
+    if(win.expiresAt<=now)return;
+    waits.push(win.expiresAt-now);
+   }
+   const cell=node("span","","quotaItem"+(win.left<=10?" low":""));
+   const track=node("span","","track"),fill=node("i","");
+   track.setAttribute("aria-hidden","true");fill.style.width=win.left+"%";track.append(fill);
+   cell.append(node("span",windowLabel(win.minutes,i)),track,node("b",win.left>0&&win.left<1?"<1%":win.left+"%"));readout.append(cell);
+  });
+  if(!readout.childElementCount)readout.textContent=tr("초기화 후 새 정보 대기","Waiting for data after reset");
+ }
+ if(item.error||!item.usage){
+  const messages={offline:tr("보드 연결 확인 필요","Check board connection"),login:tr("구독 로그인 확인 필요","Check subscription sign-in"),quota:tr("한도 또는 과금 조건 확인 필요","Check plan limits or billing"),
+   missing:tr("공식 도구 미설치","CLI missing"),busy:tr("대화 또는 조회 진행 중","Chat or check in progress"),cooldown:tr("잠시 후 재조회하세요.","Try again later.")};
+  readout.append(node("span",messages[item.error]||tr("조회 불가","Usage unavailable"),"warning"));
+ }
+}
+function readPlan(id,fresh){
+ if(fresh.checks&&Object.keys(fresh.checks).length){
+  for(const [provider,check] of Object.entries(fresh.checks))readPlan(provider,check);
+  return;
+ }
+ if(id==="claude"||!fresh.checkedAt||fresh.phase==="checking")return;
+ if((usage.get(id)?.checkedAt||0)>=fresh.checkedAt)return;
+ if(fresh.usage||fresh.error){
+  notices.delete(id);
+  usage.set(id,{checkedAt:fresh.checkedAt,usage:fresh.usage,error:fresh.usage&&fresh.error!=="quota"?"":fresh.error});
+  showQuota();
+ }
+}
+let readingClaude=false;
+async function localClaude(){
+ if(readingClaude||!proof||document.hidden||stopped||leaving||!healthy||(chooser.value!=="claude"&&more.hidden))return;
+ readingClaude=true;
+ let next;
+ try{
+  const response=await chatPost({action:"usage",vendor:"claude",card:"board"});
+  if(!response.ok)throw Error();
+  const result=await response.json();
+  next={usage:result.usage,error:result.refused||result.error};
+ }catch{next={error:"offline"}}
+ finally{readingClaude=false}
+ if(!stopped&&!leaving&&JSON.stringify(next)!==JSON.stringify(usage.get("claude"))){
+  usage.set("claude",next);showQuota();
+ }
+}
+document.addEventListener("visibilitychange",localClaude);
+setInterval(localClaude,30000);
+chooser.onchange=()=>{showQuota();localClaude()};
+toggle.onclick=()=>{
+ more.hidden=!more.hidden;
+ toggle.setAttribute("aria-expanded",String(!more.hidden));
+ say("quotaToggle",more.hidden?"전체 보기":"접기",more.hidden?"Show all":"Collapse");
+ showQuota();localClaude();
+};
+function temporaryError(id,error){
+ const marker={error};
+ notices.set(id,marker);showQuota();
+ setTimeout(()=>{if(notices.get(id)===marker){notices.delete(id);showQuota()}},3500);
+}
+async function checkUsage(id){
+ if(!proof||querying||id==="claude"||stopped)return;
+ if(!healthy){temporaryError(id,"offline");return}
+ notices.delete(id);querying=id;showQuota();
+ try{
+  const response=await chatPost({action:"usage",vendor:id,card:"board"});
+  if(!response.ok)throw Error();
+  const result=await response.json();
+  if(result.refused){temporaryError(id,result.refused);return}
+  const checkedAt=result.checkedAt||Date.now();
+  if(checkedAt>=(usage.get(id)?.checkedAt||0))usage.set(id,{usage:result.usage,error:result.error,checkedAt});
+  cooldowns.set(id,Date.now()+60000);
+ }catch{temporaryError(id,"offline")}
+ finally{querying="";showQuota()}
+}
+new ResizeObserver(()=>{document.documentElement.style.scrollPaddingBottom=($("quotaBar").offsetHeight+10)+"px"}).observe($("quotaBar"));
+showQuota();
+function notice(msg,bad=false){
+ $("chatStatus").textContent=msg;$("chatStatus").classList.toggle("bad",bad);
+}
+const modelLabel=id=>id==="default"?tr("기본 모델","Default"):state.models?.[id];
+function modelOptions(){
+ const options=Object.keys(state.models||{});
+ model.replaceChildren(...options.map(id=>new Option(modelLabel(id),id)));
+ const selected=models.get(vendor.value);
+ if(options.includes(selected))model.value=selected;
+ if(options.length&&selected&&!options.includes(selected)){
+  model.add(new Option(tr("모델 다시 선택","Select a model"),""));model.value="";
+ }
+ if(!options.length)model.add(new Option(tr("보드 다시 시작 필요","Restart board"),""));
+}
+model.onchange=()=>{
+ models.set(vendor.value,model.value);
+ consent.checked=credits.checked=false;buttons();
+};
+function setRole(){
+ custom.hidden=role.value!=="custom";
+ if(role.value)roles.set(tracked,{choice:role.value,text:custom.hidden?"":custom.value});
+ else roles.delete(tracked);
+ credits.checked=consent.checked=false;buttons();
+}
+role.onchange=()=>{setRole();if(!custom.hidden)custom.focus()};
+custom.oninput=setRole;
+const pair=$("autoPair"),partner=$("partner"),otherModel=$("partnerModel"),reviewRole=$("reviewRole");
+say("pairLabel","이번 답변을 다른 에이전트와 자동 검토","Review this reply with a second assistant");
+say("partnerLabel","검토 담당","Reviewer");
+say("partnerModelLabel","검토 모델","Review model");
+say("reviewRoleLabel","검토 역할","Review role");
+reviewRole.value=tr("검토자","Reviewer");
+function partnerModels(){
+ const opts=state?.partners?.[partner.value]||{};
+ otherModel.replaceChildren(...Object.keys(opts).map(id=>new Option(opts[id]||tr("기본 모델","Default"),id)));
+ const saved=models.get(partner.value);
+ if(saved&&saved in opts)otherModel.value=saved;
+ const a=names.get(vendor.value),b=names.get(partner.value);
+ $("pairHelp").textContent=a+" → "+b+" → "+a+tr(" · 질문과 답변을 검토자에게 보내고 의견을 원 담당자에게 전달합니다. 최대 3회 전송하며 파일은 수정하지 않습니다."," · Share this question and answer with the reviewer and return feedback to the author. Up to 3 sends. No file edits.");
+}
+function pairChange(){
+ if(pair.checked){
+  const targets=Object.keys(state?.partners||{}).sort((a,b)=>Number(a==="claude")-Number(b==="claude"));
+  partner.replaceChildren(...targets.map(id=>new Option(names.get(id),id)));
+  partnerModels();
+ }
+ $("pairFields").hidden=!pair.checked;
+ credits.checked=consent.checked=false;
+ buttons();
+}
+pair.onchange=pairChange;
+partner.onchange=()=>{partnerModels();credits.checked=consent.checked=false;buttons()};
+otherModel.onchange=reviewRole.oninput=()=>{credits.checked=consent.checked=false;buttons()};
+function buttons(){
+ const active=state?.phase==="checking"||state?.phase==="waiting"||pending.get(tracked)?.waiting;
+ $("abort").hidden=!state?.turn;$("abort").disabled=sending;
+ model.disabled=!state?.models||typeof state.role!=="string"||sending||!!state?.busy;
+ role.disabled=custom.disabled=model.disabled;
+ pair.disabled=partner.disabled=otherModel.disabled=reviewRole.disabled=model.disabled||!state?.partners;
+ const withClaude=vendor.value==="claude"||(pair.checked&&partner.value==="claude");
+ const incomplete=pair.checked&&(pair.disabled||!otherModel.value||!reviewRole.value.trim());
+ $("consentText").textContent=pair.checked?tr("두 구독의 기본 한도 안에서 이번 자동 검토와 회신에 동의합니다.","Use only included allowances for this exchange on both plans."):singleConsent();
+ const tooLong=input.value.length>input.maxLength;
+ hint.hidden=!tooLong&&!input.dataset.from;
+ hint.classList.toggle("bad",tooLong);
+ if(tooLong)hint.textContent=(input.dataset.from?input.dataset.from+" · ":"")+tr("전송 전에 입력을 3,200자 이내로 줄여 주세요. ","Shorten to 3,200 characters before sending. ")+input.value.length+" / 3200";
+ else if(!hint.hidden)hint.textContent=tr("가져온 답변 · ","Replies from ")+input.dataset.from+tr(" · 입력창 전체를 검토하세요."," · Check the entire draft.");
+ $("send").disabled=model.disabled||!model.value||tooLong||(!custom.hidden&&!roleText())||!input.value.trim()||!consent.checked||incomplete||(withClaude&&!credits.checked)||!healthy||stale&&room!=="board";
+ $("clearChat").disabled=!state?.turns.length||sending||state.busy;
+ vendor.disabled=sending;input.readOnly=sending||!!active;
+ $("pasteLast").hidden=!state?.turns.length;
+ $("pasteLast").disabled=input.readOnly;
+ $("creditRow").hidden=!withClaude;
+ credits.disabled=consent.disabled=sending||!!active;
+}
+function sources(...names){
+ return [...new Set(names.flatMap(name=>(name||"").split(" · ")).filter(Boolean))].join(" · ");
+}
+function replyActions(reply,origin){
+ const actions=node("div","","handoff");
+ actions.append(node("span",tr("입력창에 넣기","Draft for"),"small"));
+ for(const [id,name] of names){
+  if(id===origin)continue;
+  const action=node("button",name);
+  action.type="button";action.dataset.to=id;
+  const existing=id===vendor.value?input.value:drafts.get(room+":"+id)?.text;
+  if(existing)action.textContent+=tr(" 초안에 추가"," + draft");
+  action.onclick=()=>{
+   if(!box.open||sending||state?.busy||stopped||!healthy||!state?.models)return;
+   if((id===vendor.value?input.value.length:(existing?.length||0))+reply.length+2>20000){
+    notice(tr("대상 초안이 깁니다. 필요한 부분만 복사하세요.","The other draft is long. Copy the relevant part."),true);return
+   }
+   const source=names.get(origin);
+   if(id!==vendor.value){vendor.value=id;changeRoom()}
+   input.value=(input.value?input.value+"\n\n":"")+reply;
+   input.dataset.from=sources(input.dataset.from,source);
+   credits.checked=consent.checked=false;buttons();
+   input.focus();input.setSelectionRange(0,0);input.scrollTop=0;
+  };
+  actions.append(action);
+ }
+ const copy=node("button",tr("원문 복사","Copy reply"),"copyReply");
+ copy.type="button";
+ copy.onclick=async()=>{
+  try{await navigator.clipboard.writeText(reply);copy.textContent=tr("복사됨","Copied")}
+  catch{copy.textContent=tr("직접 선택해 복사하세요","Select and copy manually")}
+ };
+ actions.append(copy);
+ return actions;
+}
+function paintChat(){
+ const bottom=log.scrollHeight-log.scrollTop-log.clientHeight<60;
+ const speaker=vendor.selectedOptions[0].textContent;
+ function line(mine,value,id,assigned,complete=false,step=null){
+  const e=node("article","",mine?"mine":"answer");
+  const who=step?names.get(step.vendor)+(step.stage==="review"?tr(" · 검토"," · Review"):tr(" · 회신"," · Response")):speaker;
+  const chosen=step?.stage==="review"?(state.partners?.[step.vendor]?.[id]||tr("기본 모델","Default")):modelLabel(id);
+  const title=id&&chosen?who+tr(" · 요청 모델 "," · Requested ")+chosen:who;
+  const label=mine?tr("나","You"):title+(assigned?" · "+assigned:"");
+  e.append(node("b",label),node("span",value,"messageText"));
+  if(complete&&!state.busy&&typeof state.role==="string")e.append(replyActions(value,step?.vendor||vendor.value));
+  log.append(e);
+ }
+ log.replaceChildren();
+ for(const t of state.turns){
+  line(true,t.user);line(false,t.reply,t.model,t.role,true);
+  for(const step of t.exchange||[])line(false,step.reply,step.model,step.role,true,step);
+ }
+ if(state.question){line(true,state.question);if(state.part)line(false,state.part,state.model,state.role)}
+ if(!log.childElementCount){
+  const intro=node("div","","intro");
+  intro.append(node("b",tr("메시지로만 대화합니다","Text conversation only")),document.createTextNode(tr("공식 프로그램에 역할과 입력 내용만 보냅니다. 받은 답변은 다른 대상의 입력창에 넣고 검토한 뒤 보낼 수 있습니다.","Only your role and message go to the official client. You can put a reply in another assistant’s editor and review it before sending.")));log.append(intro)
+ }
+ if(bottom||reset)log.scrollTop=log.scrollHeight;
+ reset=false;
+ if(!state.models||typeof state.role!=="string")notice(tr("협업 기능을 사용하려면 보드 서버를 종료한 뒤 다시 시작하세요.","Stop and restart the board server to enable collaboration."),true);
+ else if(state.error)notice((state.stage?names.get(state.activeVendor)+" · ":"")+(alerts[state.error]||alerts.failed),true);
+ else if(state.stage==="review")notice(tr("검토 담당자가 답변을 확인 중입니다.","Reviewer is checking the reply…"));
+ else if(state.stage==="return")notice(tr("원 담당자가 검토 의견을 확인 중입니다.","Author is evaluating the feedback…"));
+ else if(state.stage==="complete")notice(tr("검토 의견과 원 담당자의 회신을 받았습니다.","Review and author response received."));
+ else if(state.phase==="checking")notice(tr("구독 확인 중…","Checking subscription…"));
+ else if(state.phase==="waiting")notice(tr("답변을 기다리는 중…","Waiting for response…"));
+ else if(state.busy)notice(state.turn?tr("이 탭의 다른 대화에서 응답 대기 중입니다. 여기서 중단할 수 있습니다.","Another chat in this tab is active. Stop it here."):alerts.busy);
+ else if(state.phase==="done")notice(tr("답변을 받았습니다.","Reply received."));
+ else notice(tr("이전 대화는 전송 대상에서 제외됩니다. 계정 변경 전 탭을 닫으세요.","No automatic history. Close this tab before switching accounts."));
+}
+// Closing the dialog should not lose an in-progress preflight. Only read the local turn.
+async function followCheck(target,started,turn){
+ for(let i=0;i<24;i++){
+  await new Promise(resolve=>setTimeout(resolve,1100));
+  if(stopped||leaving||!healthy||(usage.get(target.vendor)?.checkedAt||0)>=started)return;
+  if(box.open&&room===target.card&&vendor.value===target.vendor)continue;
+  try{
+   const response=await chatPost({action:"usage-state",vendor:target.vendor,card:"board",turn});
+   if(!response.ok)return;
+   const current=await response.json();
+   if(current.checkedAt!==started)return;
+   if(current.phase!=="checking"){readPlan(target.vendor,current);return}
+  }catch{return}
+ }
+}
+async function request(action,extra={}){
+ const token=++seq,key=tracked;
+ clearTimeout(timer);
+ if(action==="state"&&pending.get(key)?.waiting){
+  notice(tr("전송 결과 확인 중…","Checking submission…"));buttons();return
+ }
+ if(!proof){notice(alerts.link,true);buttons();return}
+ const dispatch=action==="send"?{text:input.value,from:input.dataset.from,rev:state.rev,model:model.value,waiting:true}:null;
+ if(dispatch)pending.set(key,dispatch);
+ sending=action!=="state";buttons();
+ try{
+  const target={vendor:vendor.value,card:room,stamp};
+  const response=await chatPost({action,...target,rev:state?.rev,turn:state?.turn,...extra});
+  if(action!=="send"&&token!==seq)return;
+  if(response.status===403){if(token===seq){state=null;notice(alerts.link,true)}return}
+  const fresh=await response.json();
+  if(action==="send"&&fresh.phase==="checking"&&target.vendor!=="claude")followCheck(target,fresh.checkedAt,fresh.turn);
+  if(token!==seq)return;
+  if(fresh.cancelled){state=null;sending=false;await request("state");return}
+  if(fresh.refused){
+   if(dispatch)pending.delete(key);
+   if(fresh.refused==="stale"&&(action==="cancel"||!state?.turn))state=null;
+   notice(alerts[fresh.refused]||alerts.failed,true);return
+  }
+  state=fresh;modelOptions();readPlan(vendor.value,fresh);
+  if(action==="send"){
+   pair.checked=false;$("pairFields").hidden=true;
+   input.value="";delete input.dataset.from;drafts.delete(tracked);
+  }
+  if(action==="new"){credits.checked=consent.checked=false;input.value="";delete input.dataset.from;drafts.delete(tracked);pending.delete(tracked);roles.delete(tracked);role.value=custom.value="";custom.hidden=true}
+  const sent=pending.get(tracked);
+  if(!state.busy&&sent){
+   // Only a completed answer or a cleared room advances the revision.
+   if(state.rev===sent.rev){
+    input.value=sent.text+(input.value?"\n\n"+input.value:"");
+    input.dataset.from=sources(sent.from,input.dataset.from);
+    models.set(vendor.value,sent.model);modelOptions();
+    credits.checked=consent.checked=false;
+   }
+   pending.delete(tracked);
+  }
+  paintChat();
+  if(state.busy)timer=setTimeout(()=>request("state"),850);
+ }catch{if(token===seq){state=null;notice(alerts.offline,true)}}
+ finally{
+  if(dispatch)dispatch.waiting=false;
+  if(token===seq){sending=false;buttons()}
+  else if(dispatch&&box.open&&tracked===key)request("state");
+ }
+}
+function saveDraft(){
+ if(tracked&&input.value&&input.value!==pending.get(tracked)?.text)drafts.set(tracked,{text:input.value,model:model.value||draftModel,from:input.dataset.from});
+}
+function singleConsent(){return tr(vendor.value==="agy"?"내 Google 구독의 Gemini 기본 한도가 남아 있어 이 메시지에만 사용합니다.":"내 구독의 기본 사용량이 남아 있어 이 메시지에만 사용합니다.",
+ vendor.value==="agy"?"Use my remaining included Gemini plan allowance for this message.":"Use my remaining included plan allowance for this message.");}
+function changeRoom(){
+ pair.checked=false;$("pairFields").hidden=true;reviewRole.value=tr("검토자","Reviewer");
+ saveDraft();
+ chooser.value=vendor.value;model.replaceChildren();showQuota();localClaude();
+ tracked=room+":"+vendor.value;
+ const draft=drafts.get(tracked),assigned=roles.get(tracked);
+ role.value=assigned?.choice||"";custom.value=assigned?.text||"";custom.hidden=role.value!=="custom";
+ input.dataset.from=draft?.from||"";
+ draftModel=draft?.model||pending.get(tracked)?.model||models.get(vendor.value)||"";
+ if(draftModel)models.set(vendor.value,draftModel);
+ input.value=draft?.text||"";state=null;reset=true;
+ credits.checked=consent.checked=false;
+ drafts.delete(tracked);
+ $("consentText").textContent=singleConsent();
+ log.replaceChildren();notice(tr("로컬 대화 확인 중…","Loading local history…"));request("state");
+}
+function openChat(card){
+ if(stopped||!healthy||card&&stale)return;
+ room=card?.chatKey||"board";stamp=card?.chatStamp||"";
+ $("chatScope").textContent=data.project+"  /  "+(card?card.id:tr("프로젝트","Project"));
+ vendor.value=chooser.value;
+ box.showModal();changeRoom();
+}
+$("chatProject").onclick=()=>openChat(null);
+$("chatCard").onclick=()=>openChat(selected);
+vendor.onchange=changeRoom;credits.onchange=consent.onchange=buttons;
+input.oninput=()=>{if(!input.value)delete input.dataset.from;consent.checked=false;buttons()};
+$("pasteLast").onclick=()=>{
+ const last=state?.turns.at(-1);if(!last||input.readOnly)return;
+ const value=tr("이전 질문","Previous question")+"\n"+last.user+"\n\n"+tr("이전 답변","Previous reply")+"\n"+last.reply+"\n\n"+input.value;
+ if(value.length>input.maxLength){notice(tr("긴 문답입니다. 필요한 부분만 복사하세요.","Too long. Copy just the portion you need."),true);return}
+ input.value=value;consent.checked=false;buttons();input.focus();input.setSelectionRange(value.length,value.length);
+};
+$("exitChat").onclick=()=>box.close();
+box.onclose=()=>{++seq;clearTimeout(timer);saveDraft();tracked="";input.value="";log.replaceChildren();state=null;sending=false};
+$("abort").onclick=()=>request("cancel");
+$("clearChat").onclick=()=>{if(confirm(tr("이 대화의 로컬 문답을 지우고 새로 시작할까요?","Clear this local conversation and start again?")))request("new")};
+$("compose").onsubmit=async e=>{
+ e.preventDefault();buttons();if($("send").disabled)return;
+ const data={confirmed:true,model:model.value,role:roleText(),includedOnly:vendor.value,creditsOff:credits.checked,message:input.value};
+ if(pair.checked)data.partner={vendor:partner.value,model:otherModel.value,role:reviewRole.value.trim(),confirmed:true,includedOnly:partner.value,creditsOff:credits.checked};
+  credits.checked=consent.checked=false;
+  await request("send",data);
+};
+window.connectBoardFlow=callback=>callback({post:body=>chatPost(body,"/board-flow"),linked:()=>!!proof,tr,names,readPlan});
+input.onkeydown=e=>{if(e.ctrlKey&&e.key==="Enter"&&!e.isComposing){e.preventDefault();$("compose").requestSubmit()}};
+})();
+</script>

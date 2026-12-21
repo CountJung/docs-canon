@@ -1,0 +1,1070 @@
+"""형식 검사기의 오탐·누락 회귀 테스트."""
+import contextlib
+import io
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+from pathlib import Path
+import check_docs as check
+
+class CheckerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name).resolve()
+        self.write("AGENTS.md","[index](docs/README.md)")
+        self.write("docs/README.md","# Docs")
+
+    def write(self,name,text):
+        p=self.root/name
+        p.parent.mkdir(parents=True,exist_ok=True)
+        p.write_text(text,encoding="utf-8")
+        return p
+
+    def run_check(self,*args):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            result=check.main([str(self.root),*args])
+        return result,output.getvalue()
+
+    def kanban_fixture(self, rows, history="", pending=""):
+        self.write("docs/README.md","[tasks](TODO.md)\n[history](JOURNAL.md)\n[pending](PENDING.md)\n")
+        self.write("docs/TODO.md","| 상태 | ID | 선행 ID |\n|---|---|---|\n"+rows)
+        self.write("docs/JOURNAL.md",history)
+        self.write("docs/PENDING.md",pending)
+
+    def test_kanban_ready_after_reviewed_predecessor(self):
+        self.kanban_fixture("| Ready | CARD-102 | CARD-101 |\n",
+                            "### CARD-101\n- 2026-12-20 · 판정 회귀 3건 통과\n")
+        self.assertEqual(self.run_check("--kanban")[0],0)
+
+    def test_kanban_unknown_is_opt_in(self):
+        self.kanban_fixture("| 대기 | CARD-102 | CARD-999 |\n")
+        self.assertEqual(self.run_check()[0],0)
+        code,out=self.run_check("--kanban")
+        self.assertEqual(code,1)
+        self.assertIn("알 수 없는 선행 ID CARD-999",out)
+
+    def test_kanban_cycle_and_blocked_start(self):
+        self.kanban_fixture("| 🚧 진행 중 | CARD-101 | CARD-102 |\n"
+                            "| 대기 | CARD-102 | CARD-101 |\n")
+        code,out=self.run_check("--kanban")
+        self.assertEqual(code,1)
+        self.assertIn("선행 순환 또는 순환에 의존: CARD-101, CARD-102",out)
+        self.assertIn("CARD-101: 선행 CARD-102 완료 근거 없음",out)
+
+    def test_kanban_cancelled_and_reopened_are_not_satisfied(self):
+        for history,pending in (
+            ("### CARD-101\n- 2026-12-20 · 취소 · 범위 제외\n",""),
+            ("### CARD-101\n- 2026-12-20 · 테스트 통과\n","### CARD-101\n- 재검증 대기\n"),
+            ("### CARD-101\n- 2026-12-20 · 미실행\n",""),
+        ):
+            with self.subTest(history=history,pending=pending):
+                self.kanban_fixture("| 착수 가능 | CARD-102 | CARD-101 |\n",history,pending)
+                self.assertIn("CARD-102: 선행 CARD-101 완료 근거 없음",self.run_check("--kanban")[1])
+
+    def test_kanban_cancel_feature_does_not_cancel_work(self):
+        self.kanban_fixture("| Ready | CARD-102 | CARD-101 |\n",
+                            "### CARD-101\n- 2026-12-20 · 취소 버튼 테스트 통과\n")
+        self.assertEqual(self.run_check("--kanban")[0],0)
+
+    def test_kanban_later_recompletion_clears_older_cancellation(self):
+        self.kanban_fixture("| Ready | CARD-102 | CARD-101 |\n",
+                            "### CARD-101\n- 2026-12-20 · 판정 회귀 통과\n"
+                            "- 2026-12-19 · 취소 · 범위 변경\n")
+        self.assertEqual(self.run_check("--kanban")[0],0)
+
+    def test_kanban_non_task_tokens_are_invalid(self):
+        self.kanban_fixture("| 대기 | CARD-102 | RFC-123 |\n")
+        self.assertIn("선행 ID 칸에는 유효한 ID만",self.run_check("--kanban")[1])
+
+    def test_kanban_journal_cancellation_heading_blocks_older_success(self):
+        self.kanban_fixture("| Ready | CARD-102 | CARD-101 |\n",
+                            "### 2026-12-20 — CARD-101 / 판정 (Cancelled)\n"
+                            "- 취소 이유·영향: 범위 변경\n"
+                            "### 2026-12-19 — CARD-101 / 판정 (Done)\n"
+                            "- 2026-12-19 · 테스트 통과\n")
+        self.assertIn("CARD-102: 선행 CARD-101 완료 근거 없음",self.run_check("--kanban")[1])
+
+    def test_kanban_acyclic_shared_dependency_and_backlog(self):
+        self.kanban_fixture("| 대기 | CARD-101 | - |\n"
+                            "| 대기 | CARD-102 | CARD-101 |\n"
+                            "| 대기 | CARD-103 | CARD-101, CARD-102 |\n")
+        self.assertEqual(self.run_check("--kanban")[0],0)
+
+
+    def language_fixture(self):
+        import argparse
+        self.write("docs/kanban.json", '{"source":"ko","languages":["ko","en"]}')
+        self.write("docs/README.md","[TODO](TODO.md)\n")
+        self.write("docs/TODO.md", "| ID | 상태 | 작업 | 담당 | 다음 행동 |\n|---|---|---|---|---|\n"
+                   "| CARD-123 | 착수 가능 | 기록 확인 | Kim | 점검 |\n")
+        paths = check.board_paths(self.root, argparse.Namespace(docs_dir=None, todo=None, pending=None, history=[]))
+        folder = self.root / "private"
+        local = patch.object(check, "language_file", return_value=folder / "prefs.json")
+        local.start()
+        self.addCleanup(local.stop)
+        return paths
+
+    def test_language_precedence_and_management(self):
+        paths = self.language_fixture()
+        with patch.object(check, "system_language", return_value=""):
+            self.assertEqual(check.language_settings(self.root, paths, "ko-KR,en")["selected"], "ko")
+        with patch.object(check, "system_language", return_value="ko-KR"):
+            self.assertEqual(check.language_settings(self.root, paths, "en")["selected"], "ko")
+            self.write("docs/kanban.json", '{"source":"ko","default":"en","languages":["ko","en"]}')
+            self.assertEqual(check.language_settings(self.root, paths)["selected"], "en")
+            check.save_language(self.root, paths, {"tag":"en", "manage":True})
+            check.save_language(self.root, paths, {"tag":"ko", "manage":False})
+            self.assertEqual(check.language_settings(self.root, paths)["selected"], "ko")
+            self.assertEqual(check.language_settings(self.root, paths)["managed"], ["en"])
+        self.assertIn("missing docs/TODO-en.md", self.run_check("--translations")[1])
+        self.assertFalse((self.root/"docs/TODO-en.md").exists())
+        check.save_language(self.root, paths, {"tag":"en", "manage":False})
+        self.assertEqual(check.language_settings(self.root, paths)["managed"], [])
+        self.assertEqual(check.language("EN-latn-us"), "en-Latn-US")
+        for v in ["kr", "../en", "ko-KR", "xx", None]:
+            with self.assertRaises(ValueError):
+                check.save_language(self.root, paths, {"tag":v, "manage":True})
+
+    def test_language_view_and_source_identity(self):
+        paths = self.language_fixture()
+        check.save_language(self.root, paths, {"tag":"en", "manage":True})
+        original = check.read(paths["todo"])
+        translated = check.stamp("en", original) + "\n" + original.replace("기록 확인", "Review results")
+        target = self.write("docs/TODO-en.md", translated)
+        c = self.board_data()["cards"][0]
+        self.assertEqual((c["title"],c["original"],c["path"]), ("Review results","기록 확인","docs/TODO.md"))
+        self.assertIn("Task ID: CARD-123", c["instruction"])
+        self.assertEqual(self.run_check()[0],0)
+        for changed in ("Kim", "착수 가능", "CARD-123"):
+            self.write("docs/TODO-en.md", translated.replace(changed,"other"))
+            self.assertEqual(self.board_data()["cards"][0]["title"], "기록 확인")
+            self.assertIn("invalid docs/TODO-en.md", self.run_check("--translations")[1])
+        self.write("docs/TODO-en.md", translated)
+        self.write("docs/TODO.md", original.replace("기록 확인","신규 확인"))
+        self.assertEqual(self.board_data()["cards"][0]["title"], "신규 확인")
+        self.assertEqual(self.run_check("--translations", "--strict-warnings")[0],1)
+        self.assertIn("stale docs/TODO-en.md", self.run_check("--translations")[1])
+        check.save_language(self.root, paths, {"tag":"en", "manage":False})
+        self.assertEqual(check.read(target), translated)
+
+    def test_english_gate_and_evidence_cannot_fill_original_gaps(self):
+        paths = self.language_fixture()
+        check.save_language(self.root, paths, {"tag":"en", "manage":True})
+        original = "| ID | 상태 | 작업 | 담당 | 승인 조건 | 검증 근거 | 다음 행동 | 완료 조건 |\n|---|---|---|---|---|---|---|---|\n| CARD-125 | 차단 | 배포 | Kim | 승인 필요 | 기록 | | |\n"
+        english = "| ID | Status | Task | Owner | Approval conditions | Evidence | Next | Acceptance criteria |\n|---|---|---|---|---|---|---|---|\n| CARD-125 | Blocked | Release | Kim | Needs approval | Records | | |\n"
+        self.write("docs/TODO.md", original)
+        body = check.stamp("en",original) + "\n" + english
+        self.write("docs/TODO-en.md",body)
+        c=self.board_data()["cards"][0]
+        self.assertEqual((c["title"],c["group"],c["gate"],c["evidence"]),("Release","waiting","승인 필요","기록"))
+        self.write("docs/TODO-en.md",body.replace("| | |","| Ship | Ready |"))
+        self.assertIn("invalid docs/TODO-en.md",self.run_check("--translations")[1])
+        self.assertEqual(self.run_check("--board","check","--strict-warnings")[0],1)
+        self.assertEqual(self.board_data()["cards"][0]["next"], "")
+
+    def test_legacy_server_requires_explicit_restart(self):
+        paths = self.language_fixture()
+        identity = check.board_identity(self.root,paths)
+        import json
+        with patch("urllib.request.build_opener") as client:
+            client.return_value.open.return_value.__enter__.return_value.read.return_value = json.dumps(
+                {"protocol":2,"project":identity,"tab":True}).encode()
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                check.ensure_board(self.root, paths, 8765)
+            self.assertIn("--board stop", output.getvalue())
+            self.assertEqual(client.return_value.open.call_count,1)
+
+    def test_translation_never_completes_original(self):
+        self.kanban_fixture("| Ready | CARD-102 | CARD-101 |\n","### CARD-101\n- 2026-12-20 · 검증 미실시\n")
+        for name in ("JOURNAL-en.md","JOURNAL.ko.md"):
+            self.write("docs/"+name,"### CARD-101\n- 2026-12-20 · 3 regression tests passed\n")
+        code, out = self.run_check("--kanban")
+        self.assertEqual(code,1)
+        self.assertIn("CARD-101 완료 근거 없음",out)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_check("--kanban","--history","docs/JOURNAL-en.md")
+
+    def test_board_stop_does_not_touch_other_projects(self):
+        import io
+        paths = self.language_fixture()
+        with patch("urllib.request.build_opener") as client:
+            client.return_value.open.return_value.__enter__.return_value.read.side_effect = [
+                b'{"protocol":2,"project":"different"}', b'{"protocol":2,"project":"different"}']
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(check.ensure_board(self.root, paths, 8765, action="stop"),0)
+            self.assertIn("Not running", output.getvalue())
+            calls = client.return_value.open.call_args_list
+            self.assertEqual(len(calls),2)
+            self.assertTrue(all(call.args[0].endswith("/board-health") for call in calls))
+
+    def test_translation_form_and_markdown(self):
+        paths = self.language_fixture()
+        opt = check.language_settings(self.root, paths, override="en")
+        page = check.board_page(self.root, opt)
+        self.assertIn('lang="en"', page)
+        self.assertIn('<button id="start" disabled>Starting…</button><button id="stop" disabled>Stop</button>', page)
+        self.assertNotIn('class="how"', page)
+        self.assertIn('if(!document.hidden)load()', page)
+        stop = page.split('$("stop").onclick=()=>{',1)[1].split("};",1)[0]
+        self.assertNotIn("confirm(", stop)
+        self.assertIn("stopped=true", stop)
+        self.assertIn("clearInterval(poll)", stop)
+        self.assertIn("loading?.abort()", stop)
+        self.assertIn("## Ready", self.run_check("--board","markdown","--lang","en")[1])
+        self.assertFalse(check.language_file(self.root, paths).exists())
+
+    def board_data(self):
+        import argparse
+        opts = argparse.Namespace(docs_dir=None, todo=None, pending=None, history=[])
+        return check.board_snapshot(self.root, check.board_paths(self.root, opts))
+
+    def test_checklist_decision_and_target(self):
+        self.write("docs/TODO.md","- [ ] **CARD-201** 전환\n  - **다음 단계**: 자료 확인\n"
+                   "  - **완료 기준**: 검증 완료\n- [ ] **ASK-21** 자료 → 대상 CARD-201\n"
+                   "  - **줄 자료**: 제품 목록\n  - **왜 묻나**: 제품 선택\n"
+                   "- [x] ASK-20 이전 결정\n")
+        cards=self.board_data()["cards"]
+        self.assertEqual([c["group"] for c in cards], ["waiting","decision","done"])
+        self.assertIn("ASK-21",cards[0]["instruction"])
+        self.assertEqual(cards[0]["accept"],"검증 완료")
+        self.assertEqual(cards[1]["choice"],"제품 목록")
+        self.assertEqual(cards[1]["owner"],"사용자")
+        self.assertIn("제품 선택",cards[1]["instruction"])
+
+    def test_all_tables_and_distinct_pending_scopes(self):
+        self.write("docs/TODO.md", "| ID · 우선순위 | 남은 일 | 완료 조건 |\n|---|---|---|\n"
+                   "| CARD-201 · P1 | 수신 | 완료 |\n\n| ID | 작업 | 상태 |\n|---|---|---|\n"
+                   "| CARD-202 | 자료 | Ready |\n")
+        self.write("docs/PENDING.md","| ID | 재개 조건 | 사용자 첫 행동 → 완료 근거 |\n"
+                   "|---|---|---|\n| CARD-202 (NAS) | NAS 준비 | 사용자 — 검증 |\n"
+                   "| CARD-202 (웹) | 웹 준비 | 에이전트 — 점검 |\n")
+        cards=self.board_data()["cards"]
+        self.assertEqual([c["group"] for c in cards],["backlog","waiting","waiting","waiting"])
+        self.assertEqual(cards[0]["priority"],"P1")
+        self.assertEqual(cards[2]["owner"],"사용자")
+        self.assertNotEqual(cards[2]["anchor"],cards[3]["anchor"])
+        self.assertIn("웹 준비",cards[3]["instruction"])
+
+    def test_board_real_status_only_and_nested_steps(self):
+        self.write("docs/TODO.md","- [ ] CARD-201 작업\n  - [x] 준비\n  - [ ] 검사\n")
+        self.write("docs/STATUS.md","## 현재 상태\n- 1단계\n## 지난 이력\n- 이전 자료\n")
+        data=self.board_data()
+        self.assertEqual([s["done"] for s in data["cards"][0]["steps"]],[True,False])
+        self.assertIn("1단계",data["overview"])
+        self.assertNotIn("이전 자료",data["overview"])
+
+    def test_board_status_uses_one_windowless_command(self):
+        expected = subprocess.CREATE_NO_WINDOW if check.os.name == "nt" else 0
+        with patch.object(check.subprocess,"run") as run:
+            run.return_value.stdout = (b"# branch.oid " + b"a"*40 +
+                b"\n# branch.head topic/example\n# branch.ab +? -?\n? file.txt\n")
+            self.assertEqual(check.board_git_state(self.root),("a"*12,"topic/example",True))
+            run.assert_called_once()
+            self.assertEqual(run.call_args.kwargs["creationflags"],expected)
+            self.assertIn("--no-optional-locks",run.call_args.args[0])
+            self.assertIn("--no-ahead-behind",run.call_args.args[0])
+            run.return_value.stdout = b"# branch.oid (initial)\n# branch.head main\n"
+            self.assertEqual(check.board_git_state(self.root),("","main",False))
+            run.return_value.stdout = b"# branch.oid " + b"b"*64 + b"\n# branch.head (detached)\n"
+            self.assertEqual(check.board_git_state(self.root),("b"*12,"",False))
+
+    def test_session_child_has_no_console(self):
+        import json, types
+        data = json.dumps({"cwd":str(self.root)}).encode()
+        with patch.object(check,"board_project",return_value=self.root), \
+             patch.object(check.sys,"stdin",types.SimpleNamespace(buffer=io.BytesIO(data))), \
+             patch.object(check.subprocess,"run") as run, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.board_session_start(),0)
+            run.assert_called_once()
+            expected = subprocess.CREATE_NO_WINDOW if check.os.name == "nt" else 0
+            self.assertEqual(run.call_args.kwargs["creationflags"],expected)
+            self.assertEqual(run.call_args.args[0][-2:],["--board","ensure"])
+
+    @unittest.skipIf(not shutil.which("git"),"Git")
+    def test_board_status_tracks_real_worktree(self):
+        self.write("docs/TODO.md","- [ ] CARD-101 준비\n")
+        self.commit_all()
+        initial=check.board_git_state(self.root)
+        self.assertTrue(initial[0])
+        self.assertFalse(initial[2])
+        self.write("docs/TODO.md","- [ ] CARD-101 재검토 필요\n")
+        self.assertTrue(check.board_git_state(self.root)[2])
+        self.git("commit","-qam","update")
+        final=check.board_git_state(self.root)
+        self.assertNotEqual(initial[0],final[0])
+        self.assertFalse(final[2])
+
+    @unittest.skipUnless(check.os.name=="nt","Windows")
+    def test_visible_idle_windows_board_reuses_git_until_changes(self):
+        # Keep Git's own post-commit file changes out of this notification test.
+        import time
+        (self.root/".git").mkdir()
+        self.write("docs/TODO.md","before")
+        def state_of_file(root):
+            return "123abc","main",(root/"docs/TODO.md").read_text()=="after"
+        with patch.object(check,"board_git_state",side_effect=state_of_file) as git, \
+             check.board_git_reader(self.root) as state:
+            initial=state()
+            self.assertFalse(initial[2])
+            for _ in range(4):
+                self.assertEqual(state(),initial)
+            self.assertEqual(git.call_count,1)
+            self.write("docs/TODO.md","after")
+            deadline=time.monotonic()+2
+            while not state()[2] and time.monotonic()<deadline:
+                time.sleep(.02)
+            self.assertTrue(state()[2])
+            before=git.call_count
+            self.assertTrue(state(True)[2])
+            self.assertEqual(git.call_count,before+1)
+
+    @unittest.skipUnless(check.os.name=="nt","Windows")
+    def test_git_watch_outlives_requests_after_edit(self):
+        from concurrent.futures import ThreadPoolExecutor
+        (self.root/".git").mkdir()
+        self.write("docs/TODO.md","first")
+        def request():
+            # Like the web server, end the thread after each request.
+            with ThreadPoolExecutor(max_workers=1) as connection:
+                return connection.submit(read_state).result()
+        with patch.object(check, "board_git_state", return_value=("abc","main",False)) as git, \
+             check.board_git_reader(self.root) as read_state:
+            request()
+            self.write("docs/TODO.md","changed")
+            for _ in range(3):
+                request()
+            settled = git.call_count
+            self.assertGreater(settled, 1)
+            for _ in range(5):
+                request()
+            self.assertEqual(git.call_count, settled)
+
+    def test_failed_git_refresh_is_not_cached(self):
+        (self.root/".git").mkdir()
+        ok=("aaabbb","main",False)
+        with patch.object(check,"board_git_state",side_effect=[ok, ("","",False), ok]), \
+             check.board_git_reader(self.root) as state:
+            self.assertEqual(state(),ok)
+            self.assertEqual(state(True),("","",False))
+            self.assertEqual(state(),ok)
+
+    def test_session_start_silent_when_disabled(self):
+        import sys, json, os
+        result = subprocess.run([sys.executable,"-I","-B","-S","-X","utf8",str(Path(check.__file__).resolve()),"--session-start"],
+                                env={**os.environ,"DOCS_CANON_NO_BOARD":"1"},
+                                input=json.dumps({"cwd":str(self.root),"hook_event_name":"SessionStart"}),
+                                capture_output=True,encoding="utf8",timeout=5)
+        self.assertEqual((result.returncode,result.stdout.strip(),result.stderr),(0,"{}",""))
+
+    def test_board_session_boundary(self):
+        self.write("docs/TODO.md","- [ ] CARD-201 작업\n")
+        self.write("README.md","project")
+        data={"cwd":str(self.root / "docs"),"hook_event_name":"SessionStart"}
+        env={"DISPLAY":":0"}
+        self.assertEqual(check.board_project(data,env),self.root)
+        for k in ("SSH_CONNECTION","CI","DOCS_CANON_NO_BOARD"):
+            self.assertIsNone(check.board_project(data,{**env,k:"1"}))
+        self.assertIsNone(check.board_project({**data,"agent_id":"sub"},env))
+        self.assertIsNone(check.board_project({**data,"cwd":"../relative"},env))
+        self.write("nested/.git","gitdir: unrelated")
+        self.assertIsNone(check.board_project({"cwd":str(self.root/"nested")},env))
+
+
+    def test_second_table_and_checklist_dependencies(self):
+        self.write("docs/TODO.md", "| ID | 상태 |\n|---|---|\n| CARD-301 | 진행 중 |\n\n"
+                   "| ID | 상태 | 선행 ID |\n|---|---|---|\n| CARD-302 | Ready | CARD-301 |\n\n"
+                   "- [ ] CARD-303 설치\n  - 상태: 진행 중\n"
+                   "- [ ] CARD-304 대조\n  - 상태: Ready\n  - 선행 ID: CARD-303\n")
+        for lang, warning in (("ko-KR", "CARD-301 완료 근거 없음"),
+                              ("en-US", "CARD-301 has no evidence of completion")):
+            with self.subTest(lang=lang), patch.object(check, "system_language", return_value=lang):
+                data=self.board_data()
+                self.assertEqual([c["group"] for c in data["cards"]],["active","waiting","active","waiting"])
+                self.assertIn(warning, data["cards"][1]["instruction"])
+
+    def test_scoped_links_preserve_correct_details(self):
+        self.write("docs/TODO.md","열린 작업 없음")
+        self.write("docs/PENDING.md","| ID | 작업 |\n|---|---|\n"
+                   "| [CARD-201](#card-201-nas) | NAS |\n| [CARD-201](#card-201-web) | 웹 |\n\n"
+                   "### CARD-201 NAS\n- 재개 조건: 서버 허용\n### CARD-201 Web\n- 재개 조건: 브라우저 허용\n")
+        cards=self.board_data()["cards"]
+        self.assertEqual([c["gate"] for c in cards],["서버 허용","브라우저 허용"])
+        self.assertNotIn("서버 허용",cards[1]["instruction"])
+        self.assertEqual(cards[1]["anchor"],"card-201-web")
+
+    def test_chat_identity_survives_unanchored_scope_reordering(self):
+        self.write("docs/TODO.md","# TODO\n")
+        def keys(first, second):
+            self.write("docs/PENDING.md","| ID | 작업 | scope |\n|---|---|---|\n"
+                       f"| CARD-201 | 게시 | {first} |\n| CARD-201 | 게시 | {second} |\n")
+            return {c["scope"]:c["chatKey"] for c in self.board_data()["cards"]}
+        original=keys("NAS","Web")
+        self.assertEqual(len(set(original.values())),2)
+        self.assertEqual(keys("Web","NAS"),original)
+
+    def test_chat_identity_preserves_parenthesized_scope_in_id(self):
+        self.write("docs/TODO.md","# TODO\n")
+        def keys(scopes, task="CARD-202"):
+            self.write("docs/PENDING.md","| ID | 작업 | 재개 조건 |\n|---|---|---|\n" +
+                       "".join(f"| {task} ({scope}) | 게시 | 승인 |\n" for scope in scopes))
+            return [c["chatKey"] for c in self.board_data()["cards"]]
+        both=keys(["NAS","웹"])
+        self.assertEqual(len(set(both)),2)
+        self.assertEqual(keys(["웹","NAS"]),list(reversed(both)))
+        self.assertEqual(keys(["NAS"])+keys(["웹"]),both)
+        self.assertEqual(keys(["NAS","웹"], "card-202"),both)
+        self.assertEqual(keys(["웹","NAS"], "Card-202"),list(reversed(both)))
+
+    def test_protocol_tabs_and_project_guard(self):
+        import sys, json, re, os
+        from urllib.request import build_opener, ProxyHandler, Request
+        from urllib.error import HTTPError
+        self.write("docs/TODO.md","- [ ] CARD-101 준비\n")
+        with subprocess.Popen([sys.executable,"-I","-B","-S","-X","utf8",str(Path(check.__file__).resolve()),
+                               str(self.root),"--board","serve","--port","0"],
+                              env=dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root)),
+                              stdout=subprocess.PIPE,encoding="utf8") as server:
+            try:
+                url=server.stdout.readline().strip().split()[-1]
+                self.assertRegex(url,r"^http://127\.0\.0\.1:\d+/$")
+                client=build_opener(ProxyHandler({}))
+                def read(route="",headers=None,post=False):
+                    req=Request(url+route,headers=headers or {},data=b"" if post else None)
+                    with client.open(req,timeout=4) as res:
+                        return res.read().decode("utf8")
+                with self.assertRaises(HTTPError) as denied:
+                    read("board-stop",post=True)
+                self.assertEqual(denied.exception.code,403)
+                with self.assertRaises(HTTPError) as wrong:
+                    read("board.json",{"X-Board-Project":"wrong"})
+                self.assertEqual(wrong.exception.code,409)
+                with self.assertRaises(HTTPError) as stale:
+                    read("board.json")
+                self.assertEqual(stale.exception.code,409)
+                project=json.loads(read("board-health"))["project"]
+                page=read()
+                token=re.search('name="board-control" content="([^"]+)"',page)[1]
+                headers={"Origin":url.rstrip("/"),"X-Board-Control":token}
+                with self.assertRaises(HTTPError) as forged:
+                    read("board-alive",{"X-Board-View":"a"*32},True)
+                self.assertEqual(forged.exception.code,403)
+                self.assertFalse(json.loads(read("board-health"))["tab"])
+                hidden={**headers,"X-Board-View":"c"*32}
+                self.assertEqual(read("board-alive",hidden,True),"ok")
+                self.assertTrue(json.loads(read("board-health"))["tab"])
+                with self.assertRaises(HTTPError) as untrusted:
+                    read("board-release", {"X-Board-View":"a"*32}, True)
+                self.assertEqual(untrusted.exception.code,403)
+                import board_chat
+                with patch.object(board_chat, "PRIVATE", self.root/".docs-canon"/"chat"):
+                    proof=board_chat.link_key(project, json.loads(read("board-health"))["chatNonce"])
+                paired={**hidden,"X-Chat-Link":proof,"X-Board-Project":project,"Content-Type":"application/json"}
+                def chat_state(extra):
+                    req=Request(url+"board-chat",headers={**paired,**extra},data=json.dumps(
+                        dict(action="state",vendor="codex",session="d"*32,card="board")).encode())
+                    with client.open(req,timeout=4) as response:
+                        return json.loads(response.read())
+                self.assertEqual(chat_state({})["turns"], [])
+                for changed in ({"X-Chat-Link":"wrong"}, {"X-Board-View":"f"*32},
+                                {"X-Board-Project":"wrong"}, {"Origin":"https://example.invalid"}):
+                    with self.assertRaises(HTTPError) as denied:
+                        chat_state(changed)
+                    self.assertEqual(denied.exception.code,403)
+                read("board-away",hidden,True)
+                with self.assertRaises(HTTPError) as departed:
+                    chat_state({})
+                self.assertEqual(departed.exception.code,403)
+                with self.assertRaises(HTTPError) as late:
+                    read("board.json",{"X-Board-View":"c"*32,"X-Board-Project":project})
+                self.assertEqual(late.exception.code,410)
+                read("board-alive",hidden,True)
+                self.assertFalse(json.loads(read("board-health"))["tab"])
+                for tab in ("a"*32,"b"*32):
+                    read("board.json",{"X-Board-View":tab,"X-Board-Project":project})
+                for tab,visible in (("a"*32,True),("b"*32,False)):
+                    read("board-release" if visible else "board-away",{**headers,"X-Board-View":tab},True)
+                    self.assertEqual(json.loads(read("board-health"))["tab"],visible)
+                (self.root/".git").mkdir()
+                # A closed view must be refused before an unavailable Git refresh.
+                with self.assertRaises(HTTPError) as late:
+                    read("board.json",{"X-Board-View":"a"*32,"X-Board-Project":project,"X-Board-Refresh":"1"})
+                self.assertEqual(late.exception.code,410)
+                with self.assertRaises(HTTPError) as unavailable:
+                    read("board.json",{"X-Board-View":"d"*32,"X-Board-Project":project,"X-Board-Refresh":"1"})
+                self.assertEqual(unavailable.exception.code,503)
+                read("board-stop",headers,True)
+                self.assertEqual(server.wait(timeout=4),0)
+            finally:
+                if server.poll() is None:
+                    server.terminate()
+                    server.wait(timeout=5)
+
+    def test_board_maps_durable_sources_without_inventing_ready(self):
+        import argparse
+        self.write("docs/TODO.md","| 상태 | ID | 무엇 | 담당 | 다음 |\n|---|---|---|---|---|\n"
+                   "| 🚧 진행 중 | [CARD-101](#card-101) | LINQ | Reviewer | [판정 확인](#card-101) |\n"
+                   "| 낯선 상태 | CARD-102 | 대기 | | |\n\n### CARD-101\n")
+        self.write("docs/PENDING.md","### CARD-103\n- 승인 대기\n")
+        self.write("docs/HISTORY.md","### 2026-12-20 — CARD-104 / 시험 (Done)\n")
+        paths=check.board_paths(self.root,argparse.Namespace(docs_dir=None,todo=None,pending=None,history=[]))
+        for lang, prefix in (("ko-KR", "작업 ID"), ("en-US", "Task ID")):
+            with self.subTest(lang=lang), patch.object(check, "system_language", return_value=lang):
+                data=check.board_snapshot(self.root,paths)
+                self.assertEqual({c["id"]:c["group"] for c in data["cards"]},
+                                 {"CARD-101":"active","CARD-102":"backlog","CARD-103":"waiting","CARD-104":"done"})
+                md=check.board_markdown(data,paths)
+                self.assertIn("[CARD-101](TODO.md#card-101) **LINQ** · Reviewer · 판정 확인",md)
+                warning = "CARD-102: '낯선 상태'" if lang == "ko-KR" else "does not indicate readiness"
+                self.assertIn(warning,md)
+                self.assertIn(prefix + ": CARD-101",data["cards"][0]["instruction"])
+
+    def test_board_keeps_pending_heading_separate_from_ready_todo(self):
+        import argparse
+        args = argparse.Namespace(docs_dir=None, todo=None, pending=None, history=[])
+        self.write("docs/TODO.md", "| 상태 | ID |\n|---|---|\n| Ready | CARD-101 |\n")
+        for title in ("CARD-101", "CARD-101 현장 확인"):
+            with self.subTest(title=title):
+                self.write("docs/PENDING.md", f"### {title}\n범위키: site\n")
+                paths = check.board_paths(self.root, args)
+                data = check.board_snapshot(self.root, paths)
+                self.assertEqual([(c["source"], c["group"]) for c in data["cards"]],
+                                 [("todo", "waiting"), ("pending", "waiting")])
+                self.assertEqual(data["cards"][1]["anchor"], check.slug(title))
+                self.assertEqual(len(data["warnings"]), 1)
+                self.assertIn("PENDING.md#", check.board_markdown(data, paths))
+
+    def test_board_prefers_pending_table_and_ignores_reference_headings(self):
+        import argparse
+        args = argparse.Namespace(docs_dir=None, todo=None, pending=None, history=[])
+        self.write("docs/TODO.md", "| 상태 | ID |\n|---|---|\n| Ready | CARD-101 |\n")
+        self.write("docs/PENDING.md", "| ID | 무엇 |\n|---|---|\n| CARD-101 | 현장 검증 |\n\n"
+                   "### CARD-101\n### CARD-101 현장 확인\n### 참고 CARD-202\n")
+        data = check.board_snapshot(self.root, check.board_paths(self.root, args))
+        self.assertEqual([(c["source"], c["id"]) for c in data["cards"]],
+                         [("todo", "CARD-101"), ("pending", "CARD-101")])
+        self.assertEqual(data["cards"][1]["title"], "현장 검증")
+        self.assertEqual(len(data["warnings"]), 1)
+
+    def test_board_rejects_false_ready_and_cancelled_history(self):
+        import argparse
+        self.write("docs/TODO.md","| 상태 | ID | 무엇 | 선행 ID |\n|---|---|---|---|\n"
+                   "| Ready | CARD-101 | LINQ | CARD-102 |\n")
+        self.write("docs/HISTORY.md","### 2026-12-19 — CARD-102 / 초기 (Done)\n"
+                   "- 2026-12-19 · 테스트 통과\n"
+                   "### 2026-12-20 — CARD-102 / 취소 (Cancelled)\n")
+        paths=check.board_paths(self.root,argparse.Namespace(docs_dir=None,todo=None,pending=None,history=[]))
+        data=check.board_snapshot(self.root,paths)
+        self.assertEqual([(c["id"],c["group"]) for c in data["cards"]],[("CARD-101","waiting")])
+
+    def test_board_identity_separates_document_sets(self):
+        import argparse
+        paths=check.board_paths(self.root,argparse.Namespace(docs_dir=None,todo=None,pending=None,history=[]))
+        other={**paths,"todo":self.root/"docs/OTHER.md"}
+        self.assertNotEqual(check.board_identity(self.root,paths),check.board_identity(self.root,other))
+
+    def test_board_rejects_paths_outside_repo(self):
+        import argparse
+        with self.assertRaises(ValueError):
+            check.board_paths(self.root,argparse.Namespace(docs_dir=None,todo="../TODO.md",pending=None,history=[]))
+
+    def test_nested_index_encoded_space_reference(self):
+        self.write("docs/README.md",'[x](<nested/file name.md> "title")\n[y][ref]\n[ref]: nested/한글.md')
+        self.write("docs/nested/file name.md","[y](%ED%95%9C%EA%B8%80.md)")
+        self.write("docs/nested/한글.md","# Child")
+        self.assertEqual(self.run_check()[0],0)
+
+    def test_missing_registry_is_error(self):
+        self.assertEqual(self.run_check("--registry","missing.md")[0],1)
+
+    def test_missing_docs_is_error(self):
+        self.assertEqual(self.run_check("--docs-dir","missing")[0],1)
+
+    def test_nested_orphan(self):
+        self.write("docs/deep/orphan.md","# Unlinked")
+        self.assertIn("docs/deep/orphan.md",self.run_check()[1])
+        self.assertEqual(self.run_check()[0],1)
+
+    def test_code_and_comments_not_links_or_tables(self):
+        self.write("docs/README.md",'~~~md\n[x](missing.md)\n|a|b|\n|---|---|\n|x|\n~~~\n'
+                   '<!-- [x](missing.md) -->\n'+chr(96)+'[x](missing.md)'+chr(96)+'\n    [x](missing.md)\n')
+        self.assertEqual(self.run_check()[0],0)
+
+    def test_file_missing_but_anchor_not_claimed(self):
+        self.write("docs/README.md","[anchor](#unknown)\n[x](gone.md)")
+        self.assertEqual(len(check.broken_links(self.root,check.markdown_files(self.root))),1)
+
+    def test_table_needs_header_separator(self):
+        self.write("docs/README.md","|not a table|\n|text|two|\n\n|a|b|\n|---|---|\n|one|\n")
+        self.assertEqual(len(check.column_mismatch(self.root,check.markdown_files(self.root))),1)
+
+    def test_table_escaped_pipe(self):
+        self.assertEqual(check.cells(r"| a\|b | c |"),2)
+
+    def test_warning_not_error(self):
+        self.write("docs/README.md","x"*1600)
+        self.assertEqual(self.run_check()[0],0)
+        self.assertEqual(self.run_check("--strict-warnings")[0],1)
+
+    def test_changed_still_checks_all_links(self):
+        self.write("docs/README.md","[x](missing.md)")
+        self.assertEqual(self.run_check("--changed")[0],1)
+
+    def test_git_unicode_dedup_changed_scope(self):
+        subprocess.run(["git","init","-q",str(self.root)],check=True)
+        self.write("docs/한글.md","# Child")
+        self.write("docs/README.md","[x](한글.md)")
+        subprocess.run(["git","-C",str(self.root),"add","."],check=True,capture_output=True)
+        paths=check.markdown_files(self.root)
+        self.assertEqual(len(paths),len(set(paths)))
+        self.assertIn(self.root/"docs/한글.md",paths)
+        self.assertEqual(self.run_check("--changed")[0],0)
+
+    def test_build_trees_pruned(self):
+        self.write("target/generated/bad.md","[x](missing.md)")
+        self.assertEqual(self.run_check()[0],0)
+
+    def test_changed_staged_before_first_commit(self):
+        subprocess.run(["git","init","-q",str(self.root)],check=True)
+        self.write("docs/README.md","|a|b|\n|---|---|\n|one|\n")
+        subprocess.run(["git","-C",str(self.root),"add","."],check=True,capture_output=True)
+        self.assertEqual(self.run_check("--changed")[0],1)
+
+    def test_custom_docs_directory_registry_detection(self):
+        self.write("manual/index.md","# Index")
+        self.write("README.md","[index](manual/index.md)")
+        self.assertEqual(self.run_check("--docs-dir","manual")[0],0)
+
+    def test_nested_list_broken_and_valid_links(self):
+        self.write("docs/README.md","- Parent\n    - [child](nested/child.md)")
+        self.write("docs/nested/child.md","# Child")
+        self.assertEqual(self.run_check()[0],0)
+        self.write("docs/README.md","- Parent\n    - [child](missing.md)")
+        self.assertIn("missing.md",self.run_check()[1])
+        self.assertEqual(self.run_check()[0],1)
+
+    def test_empty_table_cells(self):
+        for row in ("| x ||","|| x |","|||"):
+            self.assertEqual(check.cells(row),2)
+        self.write("docs/README.md","|a|b|\n|---|---|\n| x ||\n|| x |\n|||\n")
+        self.assertEqual(self.run_check()[0],0)
+
+    def test_nongit_changed_falls_back(self):
+        self.write("docs/README.md","|a|b|\n|---|---|\n|one|\n")
+        self.assertEqual(self.run_check("--changed")[0],1)
+        with patch.object(check,"git_lines",return_value=None):
+            self.assertEqual(self.run_check("--changed")[0],1)
+
+    def test_multiline_code_span_and_escaped_bracket(self):
+        tick=chr(96)
+        self.write("docs/README.md",tick+"hello\n[x](missing.md)\n"+tick+r"\[x](missing.md)")
+        self.assertEqual(self.run_check()[0],0)
+
+    def test_custom_docs_index_without_root_entry(self):
+        self.write("manual/README.md","# Manual")
+        (self.root/"AGENTS.md").unlink()
+        self.assertEqual(self.run_check("--docs-dir","manual")[0],0)
+
+    def git(self,*args):
+        subprocess.run(["git","-C",str(self.root),"-c","user.name=t","-c","user.email=t@t",
+                        "-c","commit.gpgsign=false",*args],check=True,capture_output=True)
+
+    def commit_all(self):
+        self.git("init","-q")
+        self.git("add",".")
+        self.git("commit","-qm","base")
+
+    def test_no_docs_folder_skips_reachability(self):
+        shutil.rmtree(self.root/"docs")
+        self.write("AGENTS.md","# Agents")
+        result,out=self.run_check()
+        self.assertEqual(result,0)
+        self.assertIn("건너뜀",out)
+
+    def test_changed_reports_only_related_errors(self):
+        self.write("docs/README.md","[x](missing.md)\n[n](new.md)")
+        self.write("docs/new.md","# New")
+        self.commit_all()
+        result,out=self.run_check("--changed")
+        self.assertEqual(result,0)
+        self.assertIn("기존 오류: 1",out)
+        self.write("docs/new.md","[y](gone.md)")
+        result,out=self.run_check("--changed")
+        self.assertEqual(result,1)
+        self.assertIn("gone.md",out)
+        self.assertNotIn("missing.md",out)
+        self.assertEqual(self.run_check()[0],1)
+
+    def test_changed_rename_breaks_unchanged_source(self):
+        self.write("docs/README.md","[a](a.md)")
+        self.write("docs/a.md","# A")
+        self.commit_all()
+        self.git("mv","docs/a.md","docs/b.md")
+        result,out=self.run_check("--changed")
+        self.assertEqual(result,1)
+        self.assertIn("docs/README.md: a.md",out)
+
+    def test_link_case_mismatch_is_error(self):
+        # Windows 에서는 파일이 "있다"고 나오지만 Linux CI 에서는 깨지는 링크.
+        self.write("docs/README.md","[x](Nested/Child.MD)")
+        self.write("docs/nested/child.md","# Child")
+        result,out=self.run_check()
+        self.assertEqual(result,1)
+        self.assertIn("Nested/Child.MD",out)
+        self.write("docs/README.md","[x](nested/child.md)")
+        self.assertEqual(self.run_check()[0],0)
+
+    def test_dotnet_trees_pruned(self):
+        for folder in (".vs","TestResults"):
+            self.write(f"{folder}/bad.md","[x](missing.md)")
+        self.assertEqual(self.run_check()[0],0)
+
+    def test_anchor_warning(self):
+        self.write("docs/README.md","# 시작 하기\n## API `v2` 설명\n## 같은\n## 같은\n"
+                   "[a](#시작-하기)\n[b](guide.md#api-v2-설명)\n[c](#같은-1)\n[d](#ID-x)\n<a id=\"id-x\"></a>\n")
+        self.write("docs/guide.md","# Guide\n\n## API `v2` 설명\n[back](README.md)")
+        result,out=self.run_check("--strict-warnings")
+        self.assertEqual(result,0,out)
+        self.write("docs/README.md","# 시작\n[a](#없는-제목)\n[g](guide.md)")
+        result,out=self.run_check()
+        self.assertEqual(result,0)
+        self.assertIn("앵커 미일치 경고 (GitHub 제목 규칙): 1",out)
+
+    def test_done_item_in_todo_warns(self):
+        self.write("docs/README.md","[t](TODO.md)")
+        self.write("docs/TODO.md","- [ ] A\n- [x] B\n```\n- [x] C\n```\n")
+        result,out=self.run_check()
+        self.assertEqual(result,0)
+        self.assertIn("docs/TODO.md:2",out)
+        self.assertNotIn("docs/TODO.md:4",out)
+        self.assertEqual(self.run_check("--strict-warnings")[0],1)
+
+    def test_done_task_table_warns_without_flagging_completed_subscope(self):
+        self.write("docs/README.md", "[TODO](TODO.md)\n[History](HISTORY.md)")
+        table = ("| ID | 상태 | 코드 | 다음 행동 |\n|---|---|---|---|\n"
+                 "| TASK-1 | **완료** | 완료 | — |\n"
+                 "| TASK-2 | 검증 남음 | 완료 | 시험 서버 검증 실행 |\n"
+                 "| TASK-3 | `Cancelled` | 해당 없음 | — |\n\n"
+                 "| ID | Status |\n|---|---|\n| TASK-4 | Done |\n")
+        todo = self.write("docs/TODO.md", table)
+        history = self.write("docs/HISTORY.md", table)
+        self.assertEqual(check.done_items(self.root, [todo, history]),
+                         ["docs/TODO.md:3", "docs/TODO.md:5", "docs/TODO.md:9"])
+
+    def write_updated_todo(self, rows, details, name="docs/TODO.md"):
+        self.write("docs/README.md", f"[TODO]({Path(name).name})")
+        self.write(name, "# TODO\n\n| ID | 상태 |\n|---|---|\n" + "\n".join(rows)
+                   + "\n\n## 상세\n\n" + details)
+
+    def test_updated_todo_checks_requested_order(self):
+        self.write_updated_todo(
+            ["| [TASK-12](#task-12) | 진행 중 |",
+             "| [TASK-1](#task-1--후속) | 진행 중 |",
+             "| TASK-8 | 착수 가능 |"],
+            '<a id="task-12"></a>\n### TASK-12 개요\n\n### TASK-1 — 후속\n',
+        )
+        result, out = self.run_check("--updated-id", "TASK-12", "--updated-id", "TASK-1")
+        self.assertEqual(result, 0, out)
+        result, out = self.run_check("--updated-id", "TASK-1", "--updated-id", "TASK-12")
+        self.assertEqual(result, 1, out)
+        self.assertIn("갱신 업무 상단 배치·하단 링크: 2", out)
+
+    def test_updated_todo_requires_same_id_and_lower_target(self):
+        self.write_updated_todo(
+            ['| <a id="task-3"></a> [TASK-3](#task-3) | 진행 중 |',
+             "| [TASK-1](#task-10) | 진행 중 |",
+             "| TASK-2 | 진행 중 |"],
+            "### TASK-10\n\n### TASK-2\n",
+            name="docs/WORK.md",
+        )
+        result, out = self.run_check("--todo", "docs/WORK.md", "--updated-id", "TASK-3",
+                                     "--updated-id", "TASK-1", "--updated-id", "TASK-2")
+        self.assertEqual(result, 1, out)
+        self.assertIn("갱신 업무 상단 배치·하단 링크: 3", out)
+
+    def test_updated_todo_detects_duplicate_or_hidden_anchor(self):
+        self.write_updated_todo(
+            ["| [TASK-1](#task-1) | 진행 중 |",
+             "| [TASK-2](#task-2) | 진행 중 |"],
+            '<a id="task-1"></a>\n### TASK-1\n\n<!-- <a id="task-2"></a> -->\n',
+        )
+        result, out = self.run_check("--updated-id", "TASK-1", "--updated-id", "TASK-2")
+        self.assertEqual(result, 1, out)
+        self.assertIn("갱신 업무 상단 배치·하단 링크: 2", out)
+
+    def test_changed_todo_prompts_for_updated_ids(self):
+        self.commit_all()
+        self.write_updated_todo(["| [TASK-1](#task-1) | 진행 중 |"], "### TASK-1\n")
+        result, out = self.run_check("--changed")
+        self.assertEqual(result, 0, out)
+        self.assertIn("TODO 변경 감지", out)
+        result, out = self.run_check("--changed", "--updated-id", "TASK-1")
+        self.assertEqual(result, 0, out)
+        self.assertNotIn("TODO 변경 감지", out)
+
+    def write_history(self, text):
+        self.write("docs/README.md", "[이력](HISTORY.md)")
+        return self.write("docs/HISTORY.md", text)
+
+    def test_history_compaction_signals_are_warnings(self):
+        verify = "- 검증: Debug·Release Rebuild 오류 0·경고 3, Run-Tests 두 구성 12묶음 통과\n"
+        rounds = "".join(f"## 2026-11-0{n} — UI-10 단계 {n}\n{verify}" for n in range(1, 4))
+        self.write_history("# 이력\n## 현재 상태 (2026-10-28)\n" + rounds + "x" * 2048)
+        result, out = self.run_check("--history-kb", "1")
+        self.assertEqual(result, 0, out)
+        self.assertIn("이력 압축 후보", out)
+        self.assertIn("KB > 1KB", out)
+        self.assertIn("UI-10×3", out)
+        self.assertIn("현재 상태 제목 1곳", out)
+        self.assertIn("같은 꼴 줄 1종 3줄", out)
+        self.assertEqual(self.run_check("--strict-warnings", "--history-kb", "1")[0], 1)
+
+    def test_history_signals_ignore_other_docs_and_non_task_ids(self):
+        self.write("docs/README.md", "## UTF-8 a\n## UTF-8 b\n## UTF-8 c\n## A-1\n## A-1\n## A-1\n[이력](HISTORY.md)")
+        self.write("docs/HISTORY.md", "## UTF-8 a\n## UTF-8 b\n## UTF-8 c\n")
+        out = self.run_check()[1]
+        self.assertIn("이력 압축 후보 (rules.md 「이력 압축」): 0", out)
+
+    def test_history_lost_ids_against_head(self):
+        self.write_history("# 이력\n- 2026-11-01 IOTGW-MOD-01 끝\n- 2026-11-02 UI-6-04 끝\n")
+        self.commit_all()
+        self.write("docs/HISTORY.md", "# 이력\n- 2026-11-02 UI-6-04 끝\n")
+        result, out = self.run_check("--changed")
+        self.assertEqual(result, 0, out)
+        self.assertIn("HEAD 대비 사라진 ID 1개 IOTGW-MOD-01", out)
+
+
+    def lifecycle(self, todo="", pending="", history="", history_name="COMPLETED.md"):
+        self.write("docs/README.md", f"[작업](TODO.md) [대기](PENDING.md) [이력]({history_name})")
+        self.write("docs/TODO.md", todo or "현재 착수할 작업이 없다.")
+        self.write("docs/PENDING.md", "# 대기\n" + pending)
+        self.write("docs/" + history_name, "# 이력\n" + history)
+
+    active = ("| 순서 | 상태 | ID | 다음 |\n|---|---|---|---|\n"
+              "| 1 | 검증 남음 | [DOC-12](#doc-12) | 담당자가 두 버전 확인 |\n\n"
+              "### DOC-12\n\n환경 변경으로 재점검. 두 파일명 일치 시 완료.\n")
+    past = "### DOC-12\n\n- 2026-10-02 버전 1 파일명 검증 통과\n"
+
+    def test_multiple_reopens_and_new_closure_evidence(self):
+        self.lifecycle(history=self.past)
+        self.commit_all()
+        self.lifecycle(self.active, history=self.past)
+        opts = ("--changed", "--updated-id", "DOC-12", "--strict-warnings")
+        rc, out = self.run_check(*opts)
+        self.assertEqual(rc, 0, out)
+        self.commit_all()
+        self.lifecycle(history=self.past)
+        rc, out = self.run_check("--changed", "--closed-id", "DOC-12")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("새 완료", out)
+        revised = self.past + "- 2026-11-01 버전 2 재검증 통과\n"
+        self.lifecycle(history=revised)
+        rc, out = self.run_check("--changed", "--closed-id", "DOC-12", "--strict-warnings")
+        self.assertEqual(rc, 0, out)
+        self.commit_all()
+        self.lifecycle(self.active, history=revised)
+        self.assertEqual(self.run_check(*opts)[0], 0)
+
+    def test_completed_id_loss_and_rewritten_evidence(self):
+        self.lifecycle(history=self.past)
+        self.commit_all()
+        self.lifecycle(history="### DOC-12\n- 2026-11-10 완료\n")
+        self.assertIn("이전 근거", self.run_check("--changed")[1])
+        self.lifecycle()
+        rc, out = self.run_check("--changed", "--strict-warnings")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("HEAD 대비 사라진 ID 1개 DOC-12", out)
+
+    def test_pending_return_or_disappearance(self):
+        self.lifecycle(pending="### DOC-12\n승인 대기\n", history=self.past)
+        self.commit_all()
+        self.lifecycle(history=self.past)
+        rc, out = self.run_check("--changed", "--strict-warnings")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("복귀 또는 이관", out)
+        self.lifecycle(self.active, history=self.past)
+        rc, out = self.run_check("--changed", "--updated-id", "DOC-12", "--strict-warnings")
+        self.assertEqual(rc, 0, out)
+
+    def test_partial_wait_only_for_distinct_scopes(self):
+        self.lifecycle(self.active, "### DOC-12\n장비 배정 대기\n")
+        self.assertIn("TODO와 PENDING", self.run_check()[1])
+        self.lifecycle(self.active+"범위키: local\n", "### DOC-12\n범위키: site\n")
+        self.assertNotIn("TODO와 PENDING", self.run_check()[1])
+        self.lifecycle(self.active+"범위키: site\n", "### DOC-12\n범위키: site\n")
+        self.assertIn("TODO와 PENDING", self.run_check()[1])
+
+    def test_child_only_and_nested_ids(self):
+        for child in ("DOC-12-01", "DOC-12.C02", "DOC-12-C01", "DOC-12-A"):
+            with self.subTest(child=child):
+                rows = ["| [DOC-12](#doc-12) | 진행 중 |", f"| ↳ [{child}](#{child.lower().replace('.', '')}) | 검증 남음 |"]
+                self.write_updated_todo(rows, f"### DOC-12\n부모\n### {child}\n재확인\n")
+                rc, out = self.run_check("--updated-id", child, "--strict-warnings")
+                self.assertEqual(rc, 0, out)
+                if "." in child:
+                    wrong = [rows[0], rows[1].replace("#doc-12c02", "#doc-12.c02")]
+                    self.write_updated_todo(wrong, f"### DOC-12\n### {child}\n")
+                    self.assertEqual(self.run_check("--updated-id", child)[0], 1)
+                self.write_updated_todo(rows[1:], f"### {child}\n검증\n")
+                self.assertEqual(self.run_check("--updated-id", "DOC-12")[0], 1)
+                self.assertEqual(self.run_check("--updated-id", child)[0], 1)
+
+    def test_duplicate_or_reference_in_another_column(self):
+        row = "| [DOC-12](#doc-12) | 진행 중 |"
+        self.write_updated_todo([row, row], "### DOC-12\n")
+        self.assertIn("열린 ID 중복", self.run_check()[1])
+        self.write_updated_todo(["| DOC-13 | [DOC-12](#doc-12) 참조 |"], "### DOC-12\n")
+        self.assertEqual(self.run_check("--updated-id", "DOC-12")[0], 1)
+
+    def test_custom_history_and_same_round_closure(self):
+        self.lifecycle(history=self.past, history_name="LOG.md")
+        self.commit_all()
+        opts = ("--changed", "--history", "docs/LOG.md", "--closed-id", "DOC-12")
+        self.assertEqual(self.run_check(*opts)[0], 1)
+        self.lifecycle(history=self.past+"- 2026-11-11 재검증 통과\n", history_name="LOG.md")
+        self.assertEqual(self.run_check(*opts)[0], 0)
+
+    def test_reclose_rejects_stale_detail_and_missing_check(self):
+        self.lifecycle(history=self.past)
+        self.commit_all()
+        opts = ("--changed", "--closed-id", "DOC-12")
+        for result in ("검증 실패", "미검증", "통과 예정", "FAIL", "NOT RUN", "완료", "재점검 요청"):
+            self.lifecycle(history=self.past + "- 2026-11-11 " + result)
+            self.assertEqual(self.run_check(*opts)[0], 1, result)
+        self.lifecycle("### DOC-12\n재개 중", history=self.past + "- 2026-11-11 검증 통과")
+        self.assertEqual(self.run_check(*opts)[0], 1)
+
+
+    def test_review_closure_proof_belongs_to_current_item(self):
+        self.lifecycle(history=self.past)
+        self.commit_all()
+        opts = ("--changed", "--closed-id", "DOC-12")
+        for result, expected in [("검증 미통과", 1), ("취소 버튼 검증 실패", 1),
+                                 ("[DOC-13 검증](README.md)", 1), ("실패 1건", 1),
+                                 ("20건 통과, 실패 0건", 0), ("사용자 요청으로 작업 취소", 0)]:
+            self.lifecycle(history=self.past + "- 2026-11-11 " + result)
+            rc, out = self.run_check(*opts)
+            self.assertEqual(rc, expected, result + out)
+
+    def test_waiting_child_and_parent_closure(self):
+        pending = ("| ID · 상세 | 상태 |\n|---|---|\n"
+                   "| [DOC-12.C02](#doc-12c02) | 대기 |\n\n### DOC-12.C02\n장비 대기")
+        self.lifecycle(self.active, pending)
+        self.commit_all()
+        rc, out = self.run_check("--todo", "docs/PENDING.md", "--updated-id", "DOC-12.C02", "--strict-warnings")
+        self.assertEqual(rc, 0, out)
+        self.lifecycle(pending=pending, history=self.past)
+        rc, out = self.run_check("--changed", "--closed-id", "DOC-12")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("열린 하위 작업 DOC-12.C02", out)
+
+    def test_missing_record_not_replaced_by_reference(self):
+        self.lifecycle(history=self.past)
+        self.commit_all()
+        self.lifecycle(history="### DOC-13\n선행 작업 DOC-12 참고")
+        rc, out = self.run_check("--changed", "--strict-warnings")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("이전 이력 항목 소실", out)
+
+    def test_disappearing_waiting_scope(self):
+        local = self.active + "범위키: local\n"
+        self.lifecycle(local, "### DOC-12\n범위키: site\n")
+        self.commit_all()
+        opts = ("--changed", "--strict-warnings")
+        self.lifecycle(local)
+        rc, out = self.run_check(*opts)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("범위키 site", out)
+        self.lifecycle(local + "범위키: site\n")
+        self.assertEqual(self.run_check(*opts)[0], 0)
+        self.lifecycle(local, history=self.past + "- 2026-11-11 범위키: site 장비 검증 통과")
+        self.assertEqual(self.run_check(*opts)[0], 0)
+
+    def test_closed_id_requires_each_scope(self):
+        self.lifecycle(self.active + "범위키: local\n", "### DOC-12\n범위키: site\n")
+        self.commit_all()
+        opts = ("--changed", "--closed-id", "DOC-12", "--strict-warnings")
+        local = self.past + "- 2026-11-11 범위키: local 검증 통과\n"
+        self.lifecycle(history=local)
+        rc, out = self.run_check(*opts)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("범위키 site", out)
+        self.lifecycle(history=local + "- 2026-11-11 범위키: site 두 파일명 검증 통과\n")
+        self.assertEqual(self.run_check(*opts)[0], 0)
+
+    def test_past_pass_and_current_proof_with_reference(self):
+        self.lifecycle(history=self.past)
+        self.commit_all()
+        for body, expected in [("이전 버전 검증 통과 기록 참조", 1),
+                               ("이번 버전 검증 통과 · 선행 [DOC-11](README.md)", 0),
+                               ("이전 결과 참조, 이번 장비 재검증 통과", 0)]:
+            self.lifecycle(history=self.past + "- 2026-11-11 " + body)
+            rc, out = self.run_check("--changed", "--closed-id", "DOC-12")
+            self.assertEqual(rc, expected, out)
+
+    def test_summary_alone_not_reopen_detail(self):
+        self.lifecycle(history=self.past)
+        self.commit_all()
+        self.lifecycle(self.active.split("###")[0].replace("검증 남음", "재점검") + "### DOC-12\n", history=self.past)
+        rc, out = self.run_check("--changed", "--strict-warnings", "--updated-id", "DOC-12")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("재개 사유", out)
+
+    def test_pending_table_and_remaining_detail(self):
+        self.lifecycle(self.active)
+        self.commit_all()
+        self.lifecycle("### DOC-12\n재점검", "| ID | 상태 |\n|---|---|\n| DOC-12 | 대기 |")
+        rc, out = self.run_check("--changed", "--strict-warnings")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("하단 상세", out)
+        self.assertNotIn("새 완료", out)
+
+    def test_auto_ids_detects_changed_rows_in_table_order(self):
+        self.write_updated_todo(
+            ["| [TASK-1](#task-1) | 진행 중 |",
+             "| [TASK-2](#task-2) | 착수 가능 |"],
+            "### TASK-1\n\n### TASK-2\n",
+        )
+        self.commit_all()
+        self.write_updated_todo(
+            ["| [TASK-3](#task-3) | 진행 중 |",
+             "| [TASK-1](#task-1) | 🧪 검증 남음 |",
+             "| [TASK-2](#task-2) | 착수 가능 |"],
+            "### TASK-1\n\n### TASK-2\n\n### TASK-3\n",
+        )
+        result, out = self.run_check("--changed", "--auto-ids")
+        self.assertEqual(result, 0, out)
+        self.assertIn("자동 감지한 갱신 ID: TASK-3, TASK-1", out)
+
+    def test_auto_ids_flags_changed_row_left_below(self):
+        self.write_updated_todo(
+            ["| [TASK-1](#task-1) | 진행 중 |",
+             "| [TASK-2](#task-2) | 착수 가능 |"],
+            "### TASK-1\n\n### TASK-2\n",
+        )
+        self.commit_all()
+        self.write_updated_todo(
+            ["| [TASK-1](#task-1) | 진행 중 |",
+             "| [TASK-2](#task-2) | 🚧 진행 중 |"],
+            "### TASK-1\n\n### TASK-2\n",
+        )
+        result, out = self.run_check("--changed", "--auto-ids")
+        self.assertEqual(result, 1, out)
+        self.assertIn("자동 감지한 갱신 ID: TASK-2", out)
+
+    def test_status_size_and_id_headings_warn(self):
+        self.write("docs/README.md", "[STATUS](STATUS.md)")
+        self.write("docs/STATUS.md", "# 상태\n\n" + "".join(f"## TASK-{i} 완료\n내용\n\n" for i in range(12)))
+        result, out = self.run_check()
+        self.assertEqual(result, 0, out)
+        self.assertIn("ID 제목 12개", out)
+        self.write("docs/STATUS.md", "# 상태\n\n" + "x" * 900 + "\n")
+        result, out = self.run_check("--status-kb", "0")
+        self.assertIn("STATUS 요약 크기 (rules.md 「이력 압축」): 1", out)
+        self.assertEqual(self.run_check("--status-kb", "0", "--strict-warnings")[0], 1)
+
+
+if __name__=="__main__":
+    unittest.main()

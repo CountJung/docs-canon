@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# 전역 docs-canon 설치. 기존 스킬은 백업하고 명시한 경우에만 도구나 지침을 변경한다.
+set -euo pipefail
+
+fail() { echo "$*" >&2; exit 1; }
+WITH_RULES=0
+DOCTOR=0
+INSTALL_TOOLS=0
+PROJECT=""
+while (( $# )); do
+  case "$1" in
+    --with-rules) WITH_RULES=1 ;;
+    --doctor) DOCTOR=1 ;;
+    --install-tools) INSTALL_TOOLS=1 ;;
+    --project) [[ $# -ge 2 && -d "$2" ]] || fail "프로젝트 폴더가 없습니다."
+               PROJECT="$(cd "$2" && pwd -P)"; shift ;;
+    *) fail "사용법 — bash install-global.sh [--doctor | --install-tools] [--with-rules] [--project 경로]" ;;
+  esac
+  shift
+done
+if (( DOCTOR && (WITH_RULES || INSTALL_TOOLS) )); then
+  fail "--doctor는 설치나 지침 변경과 함께 사용할 수 없습니다."
+fi
+
+command -v dirname >/dev/null || fail "dirname이 필요합니다. 시스템 기본 유틸리티를 확인하세요."
+SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+for file in SKILL.md scripts/doctor.py scripts/check_docs.py scripts/board_chat.py scripts/claude_statusline.py scripts/board_chat.html scripts/test_board_chat.py scripts/init_project.py scripts/test_init_project.py scripts/board_flow.py scripts/board_flow.html scripts/test_board_flow.py; do
+  [[ -s "$SOURCE/$file" ]] || fail "스킬 패키지가 불완전합니다. 누락 파일 — $file"
+done
+TARGET="$HOME/.claude/skills/docs-canon"
+CODEX="$HOME/.agents/skills/docs-canon"
+if (( ! DOCTOR )); then
+  commands=(date mkdir diff cp mv ln readlink)
+  if (( WITH_RULES )); then commands+=(awk cmp mktemp rm); fi
+  for tool in "${commands[@]}"; do
+    command -v "$tool" >/dev/null || fail "$tool 명령이 필요합니다. 기본 유틸리티(coreutils, diffutils, awk)를 확인하세요."
+  done
+fi
+
+# Python 런처의 자동 다운로드와 macOS 개발 도구 안내 창을 진단 중 열지 않는다.
+export PYTHON_MANAGER_AUTOMATIC_INSTALL=false
+unset PYLAUNCHER_ALLOW_INSTALL PYLAUNCHER_ALWAYS_INSTALL
+available() {
+  local path
+  path=$(command -v "$1") || return 1
+  if [[ "$OSTYPE" == darwin* && "$path" == /usr/bin/* ]]; then
+    xcode-select -p >/dev/null 2>&1 || return 1
+  fi
+}
+
+find_python() {
+  local cmd version
+  for cmd in python3 python py; do
+    available "$cmd" || continue
+    PYTHON=("$cmd")
+    if [[ "$cmd" == py ]]; then PYTHON+=(-3); fi
+    if version=$("${PYTHON[@]}" -I -B -S -c 'import sys; print(int(sys.version_info >= (3,9)))' 2>/dev/null) &&
+       [[ "${version%$'\r'}" == 1 ]]; then
+      return 0
+    fi
+  done
+  PYTHON=()
+  return 1
+}
+
+missing=()
+find_python || missing+=(python3)
+available git || missing+=(git)
+if (( ${#missing[@]} )); then
+  echo "Python 3.9 이상과 Git이 필요합니다. 누락된 도구 — ${missing[*]}"
+  if [[ "$OSTYPE" == darwin* ]]; then
+    manager=(brew install)
+  elif command -v apt-get >/dev/null; then
+    manager=(apt-get install)
+  elif command -v dnf >/dev/null; then
+    manager=(dnf install)
+  elif command -v brew >/dev/null; then
+    manager=(brew install)
+  else
+    manager=()
+  fi
+  if (( ${#manager[@]} )); then echo "설치 명령 — ${manager[*]} ${missing[*]}"; fi
+  if (( INSTALL_TOOLS )); then
+    if (( ! ${#manager[@]} )) || ! command -v "${manager[0]}" >/dev/null; then
+      fail "지원 패키지 관리자가 없습니다. OS 설치 도구로 준비한 후 다시 실행하세요."
+    fi
+    "${manager[@]}" "${missing[@]}" || fail "도구 설치가 완료되지 않았습니다. 설치 권한과 저장소를 확인하세요."
+    hash -r
+    find_python && available git || fail "도구 버전과 PATH를 확인하고 새 터미널에서 다시 실행하세요."
+  elif (( ! DOCTOR )) || [[ "$OSTYPE" == darwin* ]]; then
+    fail "도구 설치를 원하면 --install-tools를 지정하세요. 스킬 설치를 중단합니다."
+  fi
+  (( ${#PYTHON[@]} )) || fail "Python 3.9 이상을 설치하고 다시 실행하세요."
+fi
+
+echo "선택한 Python — ${PYTHON[*]}"
+doctor() {
+  local folder="$1" output mark='[docs-canon:ready]'
+  shift
+  if [[ "${1:-}" == --preflight ]]; then mark='[docs-canon:preflight]'; fi
+  if [[ -n "$PROJECT" ]]; then set -- "$@" --project "$PROJECT"; fi
+  if ! output=$("${PYTHON[@]}" -I -B -S -X utf8 "$folder/scripts/doctor.py" --profile "$HOME" "$@"); then
+    fail "$output"
+  fi
+  printf '%s\n' "$output"
+  [[ "${output##*$'\n'}" == "$mark"* ]] || fail "완료 신호 누락. 패키지와 검사기를 확인하세요."
+}
+if (( DOCTOR )); then
+  if [[ "$SOURCE" == "$TARGET" ]]; then
+    doctor "$SOURCE" --adapter "$CODEX"
+  else
+    doctor "$SOURCE"
+  fi
+  exit 0
+fi
+doctor "$SOURCE" --preflight
+STAMP="$(date +%Y%m%d-%H%M%S)"
+
+backup_existing() {
+  local path="$1" suffix=0 dest
+  local base="$HOME/.docs-canon-backups/$STAMP/${path#"$HOME"/}"
+  mkdir -p "$(dirname "$base")"
+  dest="$base"
+  while [[ -e "$dest" || -L "$dest" ]]; do
+    suffix=$((suffix+1))
+    dest="$base-$suffix"
+  done
+  mv "$path" "$dest"
+  echo "기존 항목 보존: $dest"
+}
+
+mkdir -p "$(dirname "$TARGET")" "$(dirname "$CODEX")"
+if [[ "$SOURCE" != "$TARGET" ]]; then
+  if [[ -d "$TARGET" && ! -L "$TARGET" ]] && diff -qr "$SOURCE" "$TARGET" >/dev/null 2>&1; then
+    echo "스킬 원본과 설치본 일치 (재설치 생략): $TARGET"
+  else
+    if [[ -e "$TARGET" || -L "$TARGET" ]]; then backup_existing "$TARGET"; fi
+    cp -R "$SOURCE" "$TARGET"
+    echo "스킬 전역 설치: $TARGET"
+  fi
+else
+  echo "이미 전역 원본에서 실행 중: $TARGET"
+fi
+
+if [[ -L "$CODEX" && "$(readlink "$CODEX")" == "$TARGET" ]]; then
+  echo "Codex 연결 유지: $CODEX"
+elif [[ ( "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ) && -d "$CODEX" && ! -L "$CODEX" ]] &&
+     diff -qr "$TARGET" "$CODEX" >/dev/null; then
+  echo "Git Bash 복사본 일치 (재설치 생략): $CODEX"
+else
+  if [[ -e "$CODEX" || -L "$CODEX" ]]; then backup_existing "$CODEX"; fi
+  ln -s "$TARGET" "$CODEX"
+  echo "Codex 연결 설치: $CODEX -> $TARGET"
+fi
+
+echo "스킬 파일 배치 완료. 설치한 문서 검사기와 회귀 시험을 확인합니다."
+doctor "$TARGET" --adapter "$CODEX"
+
+if (( WITH_RULES )); then
+  BEGIN_MARK='<!-- docs-canon:global:start -->'
+  END_MARK='<!-- docs-canon:global:end -->'
+  BLOCK="${BEGIN_MARK}
+저장소에서 작업을 착수·재개·완료·보류하거나 TODO·PENDING·완료 이력·정본 문서를 고칠 때 설치된 \`docs-canon\` 스킬을 따른다.
+로컬 프로젝트 작업 착수·재개 시 TODO가 없어도 docs-canon의 scripts/check_docs.py에 프로젝트 루트와 --board ensure를 주어 칸반을 열고 주소를 알린다. 기존 탭을 재사용하며 원격·CI·조회 전용·명시적 비활성화는 제외한다. docs-canon -init 요청은 --init --board ensure로 처리한다. 초기화 시 현재 에이전트가 구현과 문서를 대조해 상태와 근거 있는 작업 후보를 기록한다. 사용자가 구현·검토 연계를 지정한 경우 docs-canon의 자동 검토 절차에 따라 구현·자체 검증 후 --handoff로 검토 의견을 받아 대조하고 반영 결과를 알린다.
+칸반 사용 시 같은 검사기의 --translations로 추가 문서 요청을 확인한다. 관리 대상으로 선택한 언어만 원본을 보존하며 갱신하고 완료 전에 다시 검사한다.
+프로젝트의 더 엄격한 규칙이 우선이며, 이 지침은 삭제·커밋·푸시·배포 권한을 새로 부여하지 않는다.
+${END_MARK}"
+
+  update_rules() {
+    local file="$1" tmp
+    mkdir -p "$(dirname "$file")"
+    tmp=$(mktemp)
+    if [[ -f "$file" ]]; then
+      # 마커 순서·중복과 읽기 오류를 모두 검사하고, 실패한 출력은 적용하지 않는다.
+      if ! awk -v begin="$BEGIN_MARK" -v end="$END_MARK" -v block="$BLOCK" '
+        {line=$0; sub(/\r$/, "", line)}
+        index(line, begin) {
+          if (line != begin || state != 0) exit 2
+          state=1; print block; next
+        }
+        index(line, end) {
+          if (line != end || state != 1) exit 2
+          state=2; next
+        }
+        state != 1 {print}
+        END {
+          if (state == 1) exit 2
+          if (state == 0) print "\n" block
+        }
+      ' "$file" > "$tmp"; then
+        rm "$tmp"
+        fail "전역 지침 읽기 오류 또는 잘못된 마커로 변경하지 않음 — $file"
+      fi
+    else
+      printf '%s\n' "$BLOCK" > "$tmp"
+    fi
+    if [[ -f "$file" ]] && cmp -s "$file" "$tmp"; then
+      rm "$tmp"
+      echo "전역 지침 변경 없음: $file"
+    else
+      if [[ -f "$file" ]]; then
+        local b="${file}.backup-${STAMP}" i=0
+        while [[ -e "$b" || -L "$b" ]]; do i=$((i+1)); b="${file}.backup-${STAMP}-${i}"; done
+        cp -p "$file" "$b"
+        echo "전역 지침 백업: $b"
+      fi
+      mv "$tmp" "$file"
+      echo "전역 지침 적용: $file"
+    fi
+  }
+
+  update_rules "$HOME/.claude/CLAUDE.md"
+  update_rules "$HOME/.codex/AGENTS.md"
+  update_rules "$HOME/.gemini/GEMINI.md"
+fi
+
+echo "설치 완료. 새 Claude Code / Codex / Gemini 세션에서 docs-canon 스킬을 확인하세요."

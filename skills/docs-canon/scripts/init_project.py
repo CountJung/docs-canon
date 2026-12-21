@@ -1,0 +1,314 @@
+"""One-time, local, create-only inventory. No project commands, models or credentials."""
+from collections import Counter
+from datetime import date
+import os
+from pathlib import Path
+import re
+import subprocess
+from urllib.parse import quote
+
+MARK = "<!-- docs-canon:init-v1 -->"
+LEDGERS = {"todo.md", "tasks.md", "backlog.md", "할일.md", "할 일.md"}
+EXCLUDE = {"vendor", "coverage", "out", "venv", "env", "packages-cache", "artifacts", "logs", "secrets"}
+EXT = {".cs", ".csproj", ".vbproj", ".fsproj", ".sln", ".slnx", ".xaml", ".razor", ".py", ".rs", ".go", ".ts", ".tsx",
+       ".js", ".jsx", ".vue", ".java", ".kt", ".c", ".cpp", ".h", ".swift", ".html", ".css", ".php",
+       ".rb", ".dart", ".sql", ".ps1", ".sh", ".md", ".txt", ".ipynb", ".docx", ".xlsx", ".pdf"}
+MANIFESTS = {"package.json", "pyproject.toml", "cargo.toml", "go.mod", "pom.xml", "makefile"}
+PRIVATE = re.compile(r"(?i)secret|credential|password|passwd|api[-_ ]?key|access[-_ ]?key|token|bearer|"
+                     r"private[-_ ]?key|비밀번호|인증정보|연결문자열|authorization|connectionstring|"
+                     r"(?:sk-|ghp_|AIza|github_pat_)|[A-Za-z0-9+/=_-]{26,}|://|@")
+COMMENT = re.compile(r"^\s*(?://+|#|--|/\*+|\*)\s*(TODO|FIXME)\b[\s:：-]*(.+?)\s*(?:\*/)?$", re.I)
+BOX = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+\[ \]\s+(.+)")
+SKIP = {"CI", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "DOCS_CANON_NO_BOARD", "DOCS_CANON_NO_INIT"}
+
+
+def eligible(path):
+    return path.suffix.lower() in EXT or path.name.lower() in MANIFESTS
+
+
+def project_marker(root):
+    if (root/".git").is_dir() or any((root/p).is_file() for p in
+            ("README.md","docs/README.md","TODO.md","docs/TODO.md","AGENTS.md","CLAUDE.md","GEMINI.md")):
+        return True
+    if (root/".git").is_file() and any((root/n).is_dir() for n in ("src","docs","tests")):
+        return True
+    return any((p.name.lower() in MANIFESTS or p.suffix.lower() in {".csproj",".sln",".slnx",".fsproj",".vbproj"})
+               and p.is_file() and not linked(p) for p in root.iterdir())
+
+
+def boundary(root):
+    if root == Path.home() or root == root.parent or str(root).startswith(("//", "\\\\")):
+        raise ValueError("Use a local project root.")
+    for p in (root, *root.parents):
+        if (p / ".git").exists():
+            if p != root:
+                raise ValueError("Run initialization at the repository root.")
+            break
+
+
+def linked(path):
+    return path.is_symlink() or getattr(path, "is_junction", lambda: False)() or (
+        os.name == "nt" and path.exists() and bool(path.lstat().st_file_attributes & 1024))
+
+
+def inventory(root, skip):
+    # Do not read ignored, hidden or linked trees. Never invoke a repo fsmonitor.
+    git = (root / ".git").exists()
+    def query(*args):
+        out = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
+                             cwd=root, capture_output=True, timeout=8,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if out.returncode:
+            raise ValueError("Cannot verify the local Git inventory.")
+        return {os.fsdecode(x) for x in out.stdout.split(b"\0") if x}
+    files = []
+    if git:
+        try:
+            names = query("ls-files", "-coz", "--exclude-standard")
+            removed = query("ls-files", "--deleted", "-z") | query("diff", "--cached", "--name-only", "--diff-filter=D", "-z")
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError("Cannot verify the local Git inventory.") from exc
+        if any(Path(n).name.lower() in LEDGERS or n.casefold() in {"docs/status.md", "docs/readme.md"} for n in removed):
+            raise ValueError("Pending document deletion. Check the repository before initialization.")
+        if len(names) > 100000:
+            raise ValueError("Large project. Select the existing --todo explicitly.")
+        paths = (root/n for n in sorted(names))
+    else:
+        def walk():
+            for base, dirs, names in os.walk(root):
+                folders = Path(base)
+                dirs[:] = sorted(n for n in dirs if not n.startswith(".") and n.lower() not in skip
+                                 and not linked(folders/n) and not (folders/n/".git").exists())
+                for n in sorted(names):
+                    yield folders/n
+        paths = walk()
+    for path in paths:
+        rel = path.relative_to(root)
+        if not eligible(path) or any(n.startswith(".") or n.lower() in skip for n in rel.parts):
+            continue
+        if PRIVATE.search(rel.as_posix()) or any(not n.isprintable() for n in rel.parts):
+            continue
+        if any(linked(root/parent) for parent in reversed(rel.parents) if parent != Path(".")):
+            continue
+        if linked(path) or not path.is_file() or not path.resolve().is_relative_to(root):
+            continue
+        files.append(path)
+        if len(files) > 30000:
+            raise ValueError("Large project. Check the task document location.")
+    return files
+
+
+def existing(root, files):
+    candidates = [p for p in files if p.name.lower() in LEDGERS and not
+                  any(x.lower() in ("samples", "examples", "templates", "assets", "archive") for x in p.relative_to(root).parts)]
+    if len(candidates) > 1:
+        raise ValueError("Multiple task documents. Select the canonical --todo path.")
+    return candidates[0] if candidates else None
+
+
+def summary(text):
+    if PRIVATE.search(text) or any(x in text for x in ("=", "<", ">", "\\", "|", "`", "[", "]")):
+        return ""
+    return " ".join(text.replace("*", "").split())[:96].rstrip()
+
+
+def inspect(root, files, api, ko):
+    def tr(a,b):
+        return a if ko else b
+    findings, reserved, docs = [], set(), []
+    seen_ids, protected = set(), set()
+    tested = False
+    budget = 4*1024*1024
+    scanned = 0
+    for p in sorted(files, key=lambda p: (p.suffix.lower() != ".md", len(p.parts), p.as_posix())):
+        rel = p.relative_to(root).as_posix()
+        tested |= bool(re.search(r"(?i)(^|[./_-])(?:tests?|specs?)(?:[./_-]|$)|tests?\.cs$", rel))
+        md = p.suffix.lower() == ".md"
+        if md and p.is_relative_to(root/"docs") and not api["localized_file"](p):
+            docs.append(p)
+        if not md and (p.suffix.lower() not in EXT or p.suffix.lower() in {".docx",".pdf",".xlsx",".ipynb",".txt"}):
+            continue
+        if p.name.lower() in {"agents.md","claude.md","gemini.md","skill.md"} or api["localized_file"](p):
+            continue
+        size = p.stat().st_size
+        if size > min(budget, 262144) or scanned >= 400:
+            continue
+        budget -= size
+        scanned += 1
+        with p.open("rb") as stream:
+            text = stream.read(size).decode("utf-8-sig", "replace")
+        if "\0" in text:
+            continue
+        if md:
+            text = api["visible"](text)
+            reserved.update(api["task_ids"](text))
+        if md and (p.stem.lower() in ("status","pending","history","journal","completed","decisions") or
+                   any(n.lower() in ("archive","history","samples","templates","examples") for n in p.relative_to(root).parts)):
+            protected.update(api["task_ids"](text))
+            continue
+        if len(findings) >= 30:
+            continue
+        for num, line in enumerate(text.splitlines(),1):
+            match = BOX.match(line) if md else COMMENT.match(line)
+            if not match:
+                continue
+            kind = tr("미완료 항목","Open item") if md else match[1].upper()
+            body = match[1] if md else match[2]
+            key = api["board_id"](body) if md else ""
+            if key and key in seen_ids:
+                continue
+            if key:
+                seen_ids.add(key)
+                body = re.sub(r"^[\s*_`]*"+re.escape(key)+r"[\s*_`:·-]*","",body,flags=re.I)
+            title = summary(body) or tr("원문에서 내용 확인","Review at source")
+            findings.append((kind, title, rel, num, key))
+            if len(findings) >= 30:
+                break
+    return [row for row in findings if row[-1] not in protected], reserved, docs, tested, scanned
+
+
+def render(root, files, api, ko):
+    def tr(a,b):
+        return a if ko else b
+    today = date.today().isoformat()
+    facts, reserved, docs, tested, scanned = inspect(root,files,api,ko)
+    counts = Counter(p.suffix.lower() or p.name for p in files)
+    types = ", ".join(f"{ext} ({count})" for ext,count in counts.most_common(8))
+    status = [MARK, tr("# 프로젝트 상태","# Project status"), "", tr("## 현재 상태","## Current status"),
+              tr(f"- {today} 초기 조사. 대상 파일 {len(files)}개, 내용 점검 {scanned}개.",
+                 f"- Initial inventory on {today}. {len(files)} eligible files, {scanned} inspected."),
+              "- "+types,
+              tr("- 빌드·테스트·운영 상태는 미검증. 작업 후보는 원문과 대조해야 합니다.",
+                 "- Build, tests and deployment unverified. Confirm candidates at source."), "",
+              "[TODO](TODO.md)", ""]
+    out = [MARK,tr("# 작업 후보","# Work candidates"),"", "[STATUS](STATUS.md)", "",
+           tr("초기 정적 조사 결과입니다. 원문과 현재 구현을 확인한 뒤 상태를 정합니다.",
+              "Initial static findings. Check the sources and current implementation before scheduling."), ""]
+    entries = []
+    for kind, title, path, n, source_id in facts:
+        ref = quote(path, safe="/-_.")
+        entries.append((f"{kind} · {title}",f"{ref} (L{n})",
+                        tr("현재 구현과 원문을 대조해 남은 범위를 정한다.","Compare the source with the current implementation."),
+                        tr("남은 범위와 검증 방법 또는 이미 해결된 근거를 기록한다.",
+                           "Record the remaining scope and verification, or evidence of prior resolution."),source_id))
+    if any(p.suffix.lower() in EXT- {".pdf",".docx",".xlsx",".md",".txt"} for p in files) and not tested:
+        entries.append((tr("기존 테스트와 실행 방법 확인","Locate tests and their entry point"),
+                        tr("조사한 경로에 일반적인 test·spec 이름이 없음","No conventional test or spec names in the inventory"),
+                        tr("빌드 문서와 외부 시험 경로를 확인한다.","Check build documentation and external test locations."),
+                        tr("재현 방법을 남기거나 검증 공백을 명시한다.","Document a repeatable check or identify the gap."),""))
+    if not any(p.parent==root and p.stem.lower()=="readme" for p in files):
+        entries.append((tr("프로젝트 시작 안내 위치 확인","Locate project setup instructions"),
+                        tr("루트 README 미발견","No root README in inventory"),
+                        tr("기존 문서의 시작 절차를 찾는다.","Locate the existing setup instructions."),
+                        tr("시작 절차의 위치 또는 누락 근거를 기록한다.","Record where to start or what guidance is missing."),""))
+    if entries:
+        out.extend([tr("| ID | 작업 | 상태 | 담당 | 다음 행동 | 완료 기준 | 근거 | 갱신일 |",
+                       "| ID | Task | Status | Owner | Next | Acceptance | Evidence | Updated |"),
+                    "|---|---|---|---|---|---|---|---|"])
+    else:
+        out.append(tr("열린 작업 없음. 조사 범위에서 후보를 찾지 못했습니다.","No open tasks found in the scanned scope."))
+    detail = []
+    i = 0
+    for title, ref, nxt, accept, key in entries:
+        if not key:
+            i += 1
+            while f"INIT-{i}" in reserved:
+                i += 1
+            key = f"INIT-{i}"
+        out.append(f"| [{key}](#{key.lower()}) | {title} | Backlog | {tr('에이전트','Agent')} | {nxt} | {accept} | {ref} | {today} |")
+        detail.extend(["",f"## {key}","",tr(f"초기 근거 · {ref}",f"Initial evidence · {ref}")])
+    index = [MARK,tr("# 프로젝트 문서","# Project documents"),"", "- [STATUS](STATUS.md)","- [TODO](TODO.md)"]
+    index += [f"- [{quote(p.relative_to(root/'docs').as_posix())}]({quote(p.relative_to(root/'docs').as_posix())})"
+              for p in docs if p.name.lower() not in {"status.md","todo.md","readme.md"} or p.parent!=root/"docs"]
+    if (root/"docs/README.md").is_file():
+        detail.extend(["","[README](README.md)"])
+    return {"STATUS.md":"\n".join(status), "README.md":"\n".join(index)+"\n",
+            "TODO.md":"\n".join(out+detail)+"\n"},len(entries)
+
+def prepare(root, paths, args, api):
+    explicit = args.init
+    opening = args.board in ("ensure","serve")
+    default = not (args.todo or args.docs_dir or args.pending or args.history)
+    if not default:
+        if explicit:
+            raise ValueError("Initialization uses the default docs layout. Existing custom paths are read-only.")
+        return
+    todo = paths["todo"]
+    if todo.is_file():
+        if explicit:
+            print("Existing TODO preserved. Reuse the current IDs and verify the project before adding findings.")
+        return
+    if not (explicit or opening or args.translations or args.board in ("status","stop","check","markdown")):
+        return
+    directory = root/"docs"
+    if linked(directory) or any(linked(directory/name) for name in ("TODO.md","STATUS.md","README.md")):
+        raise ValueError("Linked document targets cannot be initialized.")
+    if not explicit and opening and not project_marker(root):
+        raise ValueError("No project marker. Use --init at the intended project root.")
+    boundary(root)
+    skip = {x.lower() for x in api["SKIP_DIRS"]} | EXCLUDE
+    files = inventory(root,skip)
+    other = existing(root, files)
+    if other:
+        paths["todo"] = other
+        if explicit or opening:
+            print("Existing task document selected:",other.relative_to(root).as_posix())
+        return
+    if not explicit and (not opening or any(os.getenv(k) for k in SKIP)):
+        if opening:
+            raise ValueError("Automatic initialization disabled. TODO missing.")
+        return
+    if not any(p.name.lower() not in {"agents.md","claude.md","gemini.md","skill.md"} for p in files):
+        raise ValueError("No project files found. No documents created.")
+    if any(p.exists() and not p.is_file() for p in [todo,directory/"STATUS.md",directory/"README.md"]):
+        raise ValueError("Document target is not a regular file.")
+    if (root/".git").exists():
+        try:
+            ignored = subprocess.run(["git","--no-optional-locks","-c","core.fsmonitor=false","check-ignore","docs/TODO.md","docs/STATUS.md","docs/README.md"],
+                                     cwd=root, timeout=5, capture_output=True,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            raise ValueError("Cannot check document exclusions.") from exc
+        if ignored.returncode!=1:
+            raise ValueError("Check ignored document paths before initialization.")
+    code = api["system_language"]().lower()
+    if (directory/"kanban.json").is_file():
+        import json
+        config = directory/"kanban.json"
+        if linked(config) or config.stat().st_size>65536:
+            raise ValueError("Invalid kanban.json")
+        settings = json.loads(api["read"](config))
+        if not isinstance(settings,dict):
+            raise ValueError("Invalid kanban.json")
+        if "source" in settings:
+            code = api["language"](settings["source"])
+    output, count = render(root,files,api,code.startswith("ko"))
+    missing = [name for name in output if not (directory/name).exists()]
+    if args.dry_run:
+        print("Preview",", ".join(missing),count,"candidates")
+        print(output["TODO.md"])
+        return
+    directory.mkdir(exist_ok=True)
+    if linked(directory) or directory.resolve().parent != root:
+        raise ValueError("Unsafe document directory.")
+    lock = directory/".docs-canon-init.lock"
+    try:
+        handle = lock.open("xb")
+    except FileExistsError as exc:
+        raise ValueError("Initialization in progress. Recheck before retrying.") from exc
+    created = []
+    try:
+        with handle:
+            if todo.exists():
+                return
+            for name in missing:
+                path = directory/name
+                try:
+                    with path.open("x", encoding="utf-8", newline="\n") as stream:
+                        stream.write(output[name])
+                    created.append(name)
+                except FileExistsError:
+                    if linked(path) or not path.is_file():
+                        raise ValueError("Document target changed during initialization.")
+    finally:
+        lock.unlink(missing_ok=True)
+    print("docs-canon init:",", ".join(created),count,"Backlog. Verify candidates against project evidence.")
