@@ -718,7 +718,7 @@ def find_registry(root,files,docs_dir):
         candidates.append(generated)
     return min(candidates,key=lambda p:len(unregistered(root,p,docs_dir,files))) if candidates else root/"AGENTS.md"
 
-BOARD_VERSION = "1.4.5"
+BOARD_VERSION = "1.4.6"
 
 
 def project_init():
@@ -1508,7 +1508,7 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure"):
             return 0
         if action == "stop":
             with opener.open(url, timeout=2) as response:
-                html = response.read(128*1024).decode("utf-8")
+                html = response.read(128*1024).decode("utf-8",errors="ignore")
             token = re.search(r'name="board-control" content="([a-zA-Z0-9_-]+)"', html)
             if not token or f'project="{identity}"' not in html or not health(url):
                 raise ValueError("Cannot verify the board identity.")
@@ -1595,6 +1595,9 @@ ENGLISH = {
     "담당": "Owner",
     "조건": "Conditions",
     "세부 완료": "Steps done",
+    "중간 단계": "Middle steps",
+    "펼치기": "Expand",
+    "접기": "Collapse",
     "근거": "Evidence",
     "다음": "Next",
     "답변 작성하기": "Write an answer",
@@ -1701,7 +1704,8 @@ def board_page(root, options):
     if panel:
         workflow=Path(__file__).resolve().with_name("board_flow.html")
         if workflow.is_file():
-            panel += workflow.read_text(encoding="utf-8")
+            panel += workflow.read_text(encoding="utf-8").replace(
+                "/* board-files */",workflow.with_name("board_files.js").read_text(encoding="utf-8"))
     return (page.replace("</body>", panel + "</body>").replace("__LOCALE__", options["selected"])
             .replace("__GROUPS__", json.dumps([(key, tr(name)) for key, name in BOARD_COLUMNS])))
 
@@ -1833,7 +1837,7 @@ def serve_board(root, paths, port):
                         last["launch"] = now
                 self.send_data("text/plain", "open" if allowed else "wait")
                 return
-            if self.path not in ("/board-flow", "/board-chat", "/board-language", "/board-stop", "/board-away", "/board-alive", "/board-release", "/board-suspend"):
+            if self.path not in ("/board-flow", "/board-attachment", "/board-chat", "/board-language", "/board-stop", "/board-away", "/board-alive", "/board-release", "/board-suspend"):
                 self.send_error(404)
                 return
             host = f"127.0.0.1:{self.server.server_port}"
@@ -1841,7 +1845,7 @@ def serve_board(root, paths, port):
                     or not secrets.compare_digest(self.headers.get("X-Board-Control", "").encode("utf-8"), control.encode("ascii"))):
                 self.send_error(403)
                 return
-            if self.path in ("/board-chat", "/board-flow"):
+            if self.path in ("/board-chat", "/board-flow", "/board-attachment"):
                 self.chat_request()
                 return
             if self.path == "/board-language":
@@ -1897,12 +1901,15 @@ def serve_board(root, paths, port):
 
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= (240000 if self.path=="/board-flow" else 16384) or self.headers.get_content_type() != "application/json":
+                limit={"/board-attachment":2900000,"/board-flow":240000}.get(self.path,16384)
+                if not 0 < size <= limit or self.headers.get_content_type() != "application/json":
                     raise ValueError()
                 data = json.loads(self.rfile.read(size))
                 refresh = isinstance(data, dict) and data.get("action") in ("new", "send")
-                if self.path=="/board-flow":
-                    if not chat.flow or not isinstance(data,dict):
+                if self.path in ("/board-flow","/board-attachment"):
+                    if not isinstance(data,dict) or (self.path=="/board-attachment") != (data.get("action")=="flow-upload"):
+                        raise ValueError()
+                    if not chat.flow:
                         raise ValueError()
                     language=self.headers.get("Accept-Language","")
                     def card(key,stamp):
@@ -1929,7 +1936,7 @@ def serve_board(root, paths, port):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Security-Policy",
-                             "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+                             "default-src 'none'; connect-src 'self'; img-src data: blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'")
             self.end_headers()
             try:
                 self.wfile.write(payload)
@@ -1971,7 +1978,14 @@ button,select,summary{cursor:pointer}button{font-size:14px;font-weight:600}butto
 #notes{margin-top:9px}.tools{margin:22px 0 15px}.tools h2{margin-right:auto;font-size:20px}#search{min-width:260px}
 .warn{background:#fff2d7;color:#7d3902;border:1px solid #edc877;border-radius:8px;padding:12px 16px;margin:16px 0}.warn:empty{display:none}
 #lanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:18px;align-items:start;padding-bottom:48px}
-.lane{background:#e9edf3;border-radius:12px;padding:0 11px 11px;--tone:#475d7a;min-width:0}.lane h2{display:flex;align-items:center;padding:14px 4px;gap:8px;color:var(--tone)}.count{font-size:14px;margin-left:auto}
+.lane{background:#e9edf3;border-radius:12px;padding:0 11px 11px;--tone:#475d7a;min-width:0}.lane h2{color:var(--tone)}.count{font-size:14px;margin-left:auto}
+.fold-toggle{display:flex;align-items:center;gap:9px;min-height:32px;padding:4px 8px;font-size:13px;color:#17675e}
+.fold-toggle::before{content:"";flex:none;width:6px;height:6px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(-45deg)}
+.fold-toggle[aria-expanded=true]::before{transform:rotate(45deg) translate(-1px,-1px)}
+.lane-toggle{width:100%;font:inherit;color:inherit;background:transparent;border-color:transparent;padding:9px 5px}
+.lane-toggle:hover{background:#ffffff75;color:inherit;border-color:currentColor}
+.lane-cards{padding-top:4px}.lane:has(.lane-toggle[aria-expanded=false]){padding-bottom:0}
+#steps{margin-bottom:10px}#steps .fold-toggle{margin:5px 0;width:100%}
 .decision{--tone:#9a4507;background:#faebd8}.active{--tone:#075995;background:#e0edf9}.ready,.done{--tone:#11675c;background:#dfeeea}.review{--tone:#6d4796;background:#ebe7f7}.waiting{--tone:#973b42;background:#f4e6e9}
 .card{display:block;width:100%;padding:15px 16px;background:white;border:1px solid #d7dee7;text-align:left;font-weight:400;border-radius:8px;box-shadow:none}
 .card:hover{background:white;color:#152942}.card+.card{margin-top:10px}.key{font:700 14px/1.5 Consolas,monospace;color:var(--tone)}.pill{font-size:12px;padding:2px 7px;background:#edf1f5;border-radius:4px;font-weight:600;color:#3c526a}
@@ -2022,6 +2036,52 @@ const post=(path,signal)=>fetch(path,{method:"POST",keepalive:true,signal,header
 let data,selected,prior="",loading=null,stopped=true,starting=false,stale=false,opener,healthy=false;
 const key=c=>JSON.stringify([c.source,c.id,c.anchor]);
 const missing=value=>value||"미기록";
+// Only display preferences belong here. Search overrides expire with the query.
+const foldKey="kanban-folds-"+project, folds=new Map(), searchFolds=new Map();
+try{
+ for(const [id,value] of JSON.parse(localStorage.getItem(foldKey)||"[]")){
+  if(typeof id==="string"&&typeof value==="boolean")folds.set(id,value);
+ }
+}catch{}
+function saveFold(ids,folded){
+ for(const key of Array.isArray(ids)?ids:[ids]){
+  folds.delete(key);folds.set(key,folded);
+ }
+ while(folds.size>512)folds.delete(folds.keys().next().value);
+ try{localStorage.setItem(foldKey,JSON.stringify([...folds]))}catch{}
+}
+function setFoldButton(button,folded){
+ button.setAttribute("aria-expanded",String(!folded));
+ button.title=folded?"펼치기":"접기";
+}
+function foldButton(id,content,label,count,initial,reveal){
+ const button=node("button",label,"fold-toggle");
+ button.append(node("span",String(count),"count"));
+ button.type="button";button.setAttribute("aria-controls",content.id);
+ const update=folded=>{
+  content.hidden=folded;setFoldButton(button,folded);
+  button.setAttribute("aria-label",button.title+" · "+label+" · "+count);
+ };
+ update(reveal?searchFolds.get(id)??false:folds.get(id)??initial);
+ button.onclick=()=>{
+  update(!content.hidden);
+  if(reveal)searchFolds.set(id,content.hidden);else saveFold(id,content.hidden);
+ };
+ return button;
+}
+const queryText=()=>$("search").value.trim().toLowerCase();
+const stepProgress=c=>"세부 완료 "+c.steps.filter(s=>s.done).length+" / "+c.steps.length;
+function showSteps(c){
+ const steps=$("steps"),lines=c.steps.map(s=>node("p",(s.done?"완료 · ":"남음 · ")+s.text));
+ steps.replaceChildren();
+ if(lines.length<=4){steps.append(...lines);return}
+ const middle=node("div","");middle.id="stepMiddle";
+ middle.append(...lines.slice(2,-2));
+ const query=queryText(),reveal=!!query&&c.steps.slice(2,-2).some(s=>s.text.toLowerCase().includes(query));
+ const toggle=foldButton("steps:"+c.chatKey,middle,"중간 단계",middle.childElementCount,true,reveal);
+ toggle.classList.add("steps-toggle");
+ steps.append(node("strong",stepProgress(c)),...lines.slice(0,2),toggle,middle,...lines.slice(-2));
+}
 function changeLocale(){
  const tag=$("locale").value, lang=data.language;
  $("custom").hidden=!!tag;
@@ -2075,14 +2135,18 @@ function paint(){
 }
 function render(){
  if(!data)return;
- const view=$("lanes"), query=$("search").value.trim().toLowerCase(), focus=document.activeElement?.dataset.key;
+ const view=$("lanes"), query=queryText(), focus=document.activeElement;
  view.replaceChildren();
  for(const [g,label] of groups){
   if($("filter").value&&$("filter").value!==g)continue;
-  const items=data.cards.filter(c=>c.group===g&&(!query||(c.original+" "+c.instruction).toLowerCase().includes(query)));
+  const items=data.cards.filter(c=>c.group===g&&(!query||(c.original+" "+c.instruction).toLowerCase().includes(query)||
+   c.steps.some(s=>s.text.toLowerCase().includes(query))));
   if(!items.length)continue;
-  const lane=node("section","","lane "+g), heading=node("h2",label);
-  heading.append(node("span",String(items.length),"count"));lane.append(heading);
+  const lane=node("section","","lane "+g), heading=node("h2",""), cards=node("div","","lane-cards");
+  cards.id="cards-"+g;
+  const toggle=foldButton("lane:"+g,cards,label,items.length,false,!!query||!!$("filter").value);
+  toggle.classList.add("lane-toggle");toggle.id="lane-"+g;
+  heading.append(toggle);lane.append(heading,cards);
   for(const c of items){
    const b=node("button","","card"),head=node("span","","row");b.dataset.key=key(c);b.dataset.flow=c.chatKey;
    head.append(node("span",c.id,"key"),node("span",c.source.toUpperCase(),"pill"),node("span","","space"));
@@ -2090,14 +2154,20 @@ function render(){
    b.append(head,node("span",c.title,"title clip"),node("span",missing(c.status)+" · 담당 "+missing(c.owner)+(c.update?" · "+c.update:""),"muted"));
    if(c.scope)b.append(node("span",c.scope,"clip"));
    if(c.gate)b.append(node("span","조건  "+c.gate,"clip gate"));
-   if(c.steps.length)b.append(node("span","세부 완료 "+c.steps.filter(s=>s.done).length+" / "+c.steps.length,"muted"));
+   if(c.steps.length)b.append(node("span",stepProgress(c),"muted"));
    b.append(node("span",(g==="done"?"근거  ":"다음  ")+missing(g==="done"?c.evidence:c.next),"clip"));
    const foot=node("span","","row");foot.append(node("span",g==="decision"?"답변 작성하기":"상세 · 지시문 만들기","link"));b.append(foot);
-   b.onclick=()=>show(c,b);lane.append(b);window.boardFlowBadge?.(b,c.chatKey);
+   b.onclick=()=>show(c,b);cards.append(b);window.boardFlowBadge?.(b,c.chatKey);
   }view.append(lane);
  }
  if(!view.childElementCount)view.append(node("p","일치하는 카드가 없습니다."));
- if(focus)Array.from(view.querySelectorAll("button")).find(b=>b.dataset.key===focus)?.focus({preventScroll:true});
+ if(focus?.matches(".lane-toggle,.card"))restoreBoardFocus(focus);
+}
+function restoreBoardFocus(previous){
+ const cards=Array.from($("lanes").querySelectorAll(".card"));
+ const match=previous.id?$(previous.id):cards.find(b=>b.dataset.flow===previous.dataset.flow)||cards.find(b=>b.dataset.key===previous.dataset.key);
+ const visible=match?.closest("[hidden]")?match.closest(".lane").querySelector(".lane-toggle"):match;
+ (visible||$("search")).focus({preventScroll:true});
 }
 function show(c,b,keep=false){
  selected=c;opener=b;stale=false;
@@ -2110,7 +2180,7 @@ function show(c,b,keep=false){
   if(!c[k]&&["choice","impact","deps"].includes(k))continue;
   $("fields").append(node("dt",name),node("dd",missing(c[k])));
  }
- $("steps").replaceChildren(...c.steps.map(s=>node("p",(s.done?"완료 · ":"남음 · ")+s.text)));
+ showSteps(c);
  $("body").hidden=!c.detail;$("body").open=c.group==="decision";
  $("detail").textContent=c.detail;
  if(!keep){$("extra").value="";$("action").selectedIndex=0}
@@ -2128,7 +2198,9 @@ function preview(){
  $("chatCard").disabled=stale||!healthy;
  $("notice").textContent=!healthy?"최신 현황을 확인할 수 없습니다.":stale?"원문이 바뀌었습니다. 최신 내용을 확인하세요.":need?"구체적인 답변이나 우선순위를 입력하세요.":"";
 }
-function current(){return data.cards.find(c=>key(c)===key(selected))}
+function current(){
+ return data.cards.find(c=>c.chatKey===selected.chatKey)||data.cards.find(c=>key(c)===key(selected));
+}
 async function load(fresh=false,restarting=false){
  if(leaving||stopped||loading)return false;
  const request=loading=new AbortController();
@@ -2167,9 +2239,10 @@ $("copy").onclick=async()=>{
 };
 $("latest").onclick=()=>{const match=current();if(match)show(match,opener,true)};
 $("action").onchange=$("extra").oninput=preview;
-$("search").oninput=$("filter").onchange=render;
-$("clear").onclick=()=>{$("search").value=$("filter").value="";render()};
-$("close").onclick=()=>modal.close();modal.onclose=()=>{selected=null;(Array.from(document.querySelectorAll(".card")).find(b=>b.dataset.key===opener.dataset.key)||$("search")).focus()};
+function filterCards(){searchFolds.clear();render()}
+$("search").oninput=$("filter").onchange=filterCards;
+$("clear").onclick=()=>{$("search").value=$("filter").value="";filterCards()};
+$("close").onclick=()=>modal.close();modal.onclose=()=>{selected=null;restoreBoardFocus(opener)};
 $("reload").onclick=()=>data&&$("error").textContent.includes("다른 탭에서 언어를 변경했습니다. 새로고침하세요.")?location.reload():load(true);
 let poll,leaving=false,stopping=false;
 const stopError=node("div","","error");

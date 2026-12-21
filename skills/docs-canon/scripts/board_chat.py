@@ -1,4 +1,5 @@
 """User-initiated, local board conversations. Only vendor CLIs handle provider login."""
+import base64
 import hmac
 import json
 import math
@@ -23,6 +24,7 @@ MODELS = {
 }
 VENDORS = tuple(MODELS)
 STATUS = runpy.run_path(str(Path(__file__).resolve().with_name("claude_statusline.py")))
+IMAGES = runpy.run_path(str(Path(__file__).resolve().with_name("board_images.py")))
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PRIVATE = Path.home() / ".docs-canon" / "chat"
 MAX_TEXT = 3200
@@ -197,6 +199,27 @@ def request_args(vendor, message, model=None):
             json.dumps({"event": "user", "message": {"content": message}}, ensure_ascii=False) + "\n")
 
 
+def image_request(vendor, cwd, args, prompt, attachments):
+    """Add images only to the authorized request. No user-supplied paths or URLs."""
+    if vendor == "codex":
+        flags = []
+        for index, (mime, raw) in enumerate(attachments):
+            # Relative names also avoid the CLI's comma separator in a temp path.
+            name = f"screen-{index}" + (".png" if mime == "image/png" else ".jpg")
+            with os.fdopen(os.open(Path(cwd) / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+                f.write(raw)
+            flags.extend(["--image", name])
+        return [args[0], *flags, *args[1:]], prompt
+    if vendor == "claude":
+        content = [{"type": "text", "text": prompt}]
+        for mime, raw in attachments:
+            content.append({"type": "image", "source": {"type": "base64", "media_type": mime,
+                            "data": base64.b64encode(raw).decode("ascii")}})
+        event = {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}
+        return [*args, "--input-format", "stream-json"], json.dumps(event, ensure_ascii=False) + "\n"
+    raise Refused("unsupported")
+
+
 def reply_event(vendor, event):
     """Only display assistant text. Never relay raw provider events, tools, errors or reasoning."""
     kind = event.get("type") or event.get("event")
@@ -303,7 +326,7 @@ def run_call(job, cwd, args, payload="", authorize=False):
                                 raise Refused("login")
                             return value["result"]
                     raise Refused("login")
-                rpc(1, "initialize", {"clientInfo": {"name": "docs_canon_board", "version": "1.4.5"}})
+                rpc(1, "initialize", {"clientInfo": {"name": "docs_canon_board", "version": "1.4.6"}})
                 rpc(None, "initialized", {})
                 codex_plan(rpc(2, "account/read", {"refreshToken": False}),
                            rpc(3, "account/rateLimits/read", {}), job)
@@ -376,8 +399,17 @@ class Turn:
         if self.error:
             raise Refused(self.error)
 
-    def run(self, prompt):
+    def run(self, prompt, images=()):
         self.check()
+        try:
+            attachments = IMAGES["checked"](images)
+        except ValueError:
+            raise Refused("image") from None
+        if attachments:
+            if prompt is None:
+                raise Refused("image")
+            if not IMAGES["supports"](self.vendor, self.model):
+                raise Refused("unsupported")
         self.exe = executable(self.vendor)
         timer = threading.Timer(20 if prompt is None else 120, self.cancel, args=("timeout",))
         timer.daemon = True
@@ -396,7 +428,10 @@ class Turn:
                 if prompt is None:
                     return
                 self.phase = "waiting"
-                run_call(self, empty, *request_args(self.vendor, prompt, self.model))
+                args, payload = request_args(self.vendor, prompt, self.model)
+                if attachments:
+                    args, payload = image_request(self.vendor, empty, args, payload, attachments)
+                run_call(self, empty, args, payload)
                 self.check()
         finally:
             timer.cancel()

@@ -604,7 +604,7 @@ $("compose").onsubmit=async e=>{
   credits.checked=consent.checked=false;
   await request("send",data);
 };
-window.connectBoardFlow=callback=>callback({post:body=>chatPost(body,"/board-flow"),linked:()=>!!proof,tr,names,readPlan});
+window.connectBoardFlow=callback=>callback({post:body=>chatPost(body,body.action==="flow-upload"?"/board-attachment":"/board-flow"),linked:()=>!!proof,tr,names,readPlan});
 input.onkeydown=e=>{if(e.ctrlKey&&e.key==="Enter"&&!e.isComposing){e.preventDefault();$("compose").requestSubmit()}};
 })();
 </script>

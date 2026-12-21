@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import secrets
 import stat
 import subprocess
@@ -126,7 +127,10 @@ def rollback(path,old,new,recovery):
             recovery.append((path,backup))
 
 
-class Workflow:
+SHARING=runpy.run_path(str(Path(__file__).resolve().with_name("board_scope.py")))
+
+
+class Workflow(SHARING["Sharing"]):
     def __init__(self,root,paths,chat,api):
         self.root,self.paths,self.chat,self.api=root,paths,chat,api
         self.deny=api["Refused"]
@@ -134,6 +138,7 @@ class Workflow:
         self.store=chat.private/"workflows"
         self.skills=skill_files()
         self.job=None
+        self.uploads={}
         self.recent={}
         self.thread=None
         self.closed=False
@@ -200,7 +205,9 @@ class Workflow:
                     n["skill"]=""
         return dict(config=choices.get(which,templates["standard"]),source=which,revs=rev,saved=choices,
                     templates=templates,invalid=invalid,
-                    models=self.api["MODELS"],skills=sorted(self.skills))
+                    models=self.api["MODELS"],skills=sorted(self.skills),
+                    vision={k:[m for m in models if SHARING["IMAGE"]["supports"](k,m)]
+                            for k,models in self.api["MODELS"].items()})
 
     def save(self,data,card):
         scope=data.get("scope")
@@ -215,15 +222,19 @@ class Workflow:
         atomic(path,json.dumps(spec,ensure_ascii=False).encode(),prior)
         return self.settings(card)
 
-    def file(self,name):
+    def safe_path(self,name,folder=False):
         self.need(isinstance(name,str) and 1<=len(name)<=240 and not DENY.search(name),"path")
         parts=name.split("/")
         self.need(all(re.fullmatch(r"[\w@()+ -][\w@()+ .-]*",n) and n.strip(" .")==n and
                       not re.fullmatch(r"(?i)(?:con|prn|nul|aux|com\d|lpt\d)(?:\..*)?",n) for n in parts),"path")
         p=self.root/name
-        self.need(p.suffix.lower()[1:] in SUFFIX and p.parent.is_dir() and p.resolve()==p and
+        self.need((folder or p.suffix.lower()[1:] in SUFFIX) and p.parent.is_dir() and p.resolve()==p and
                   p.is_relative_to(self.root) and not any(linked(q) for q in (p,*p.parents) if q!=self.root.parent)
                   and p not in self.paths.values() and self.store not in p.parents,"path")
+        return p
+
+    def file(self,name):
+        p=self.safe_path(name)
         if not p.exists():
             return p,None
         self.need(p.is_file() and p.stat().st_nlink==1 and p.stat().st_size<=MAX_FILE*4,"path")
@@ -235,8 +246,14 @@ class Workflow:
         self.need(isinstance(listed,list) and len(listed)<=MAX_FILES,"path")
         raw,content,editable={}, {}, []
         seen=set()
+        names=[]
         for row in listed:
-            self.need(isinstance(row,dict) and set(row)=={"name","edit"} and type(row["edit"]) is bool)
+            self.need(isinstance(row,dict) and set(row) in ({"name","edit"},{"name","edit","access"})
+                      and type(row["edit"]) is bool,"path")
+            self.safe_path(row["name"])
+            names.append(row["name"])
+        self.need(not self.ignored(names),"path")
+        for row in listed:
             name=row["name"]
             p,body=self.file(name)
             self.need(name.casefold() not in seen and (body is not None or row["edit"]),"path")
@@ -249,10 +266,6 @@ class Workflow:
             raw[name]=body
             content[name]=self.text((body or b"").decode("utf-8-sig").replace("\r\n","\n"),MAX_FILE)
         self.need(sum(map(len,content.values()))<=MAX_TOTAL,"size")
-        if listed and any((p/".git").exists() for p in (self.root,*self.root.parents)):
-            result=subprocess.run(["git","--no-optional-locks","-c","core.fsmonitor=false","check-ignore","--no-index","--",*raw],
-                                  cwd=self.root,capture_output=True,timeout=5,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
-            self.need(result.returncode==1,"path")
         return raw,content,editable
 
     def packet(self,data,current):
@@ -265,17 +278,28 @@ class Workflow:
         self.need(not editing or card["group"] not in ("decision","waiting","done","cancelled"),"gate")
         raw,content,editable=self.inventory(data["files"])
         self.need(editing==bool(editable),"scope")
+        rights,assets=self.grants(data,spec)
         guides={}
         for n in spec["nodes"]:
             name=n["skill"]
-            if name and name not in guides:
+            if name=="docs-canon":
+                guides["docs-canon/"+n["kind"]]=SHARING["guidance"](n)
+            elif name and name not in guides:
                 p=self.skills[name]
                 self.need(not linked(p) and not linked(p.parent) and p.stat().st_size<=80000,"skill")
                 guides[name]=self.guard(p.read_text(encoding="utf-8-sig"),20000)
         hashes={name:hashlib.sha256(body).hexdigest() if body is not None else None for name,body in raw.items()}
-        key=digest([data["card"],data["stamp"],spec,task,hashes,editable,guides])
+        # A worker may synthesize any of its inputs into an edit. Sharing that
+        # edit with a narrower recipient requires separate preview consent.
+        derived=[]
+        for k,scope in rights.items():
+            for other,dest in rights.items():
+                paths=sorted(set(scope["writable"]) & set(dest["files"]))
+                if paths and not self.audience({"rights":rights},k,other):
+                    derived.append(dict(source=k,target=other,paths=paths))
+        key=digest([data["card"],data["stamp"],spec,task,hashes,rights,guides,derived])
         return dict(key=key,task=task,spec=spec,card=data["card"],stamp=data["stamp"],label=card["id"],
-                    files=data["files"],raw=raw,original=content.copy(),work=content,editable=editable,guides=guides)
+                    rights=rights,assets=assets,derived=derived,files=data["files"],raw=raw,original=content.copy(),work=content,editable=editable,guides=guides)
 
     def active(self):
         return self.job and self.job["state"] in ("running","pausing","cancelling")
@@ -304,6 +328,7 @@ class Workflow:
 
     def confirm(self,data,j):
         vendors=sorted(set(n["vendor"] for n in j["spec"]["nodes"]))
+        self.need(not j["derived"] or data.get("allowDerived") is True,"consent")
         self.need(data.get("confirmed") is True and data.get("includedOnly")==vendors and
                   ("claude" not in vendors or data.get("creditsOff") is True),"consent")
         self.need(all(time.monotonic()>=self.chat.retry_at.get(k,0) for k in vendors),"cooldown")
@@ -318,19 +343,27 @@ class Workflow:
 
     def prompt(self,j,n):
         previous=[r for r in j["log"][:-8] if r["kind"]=="plan"][-4:]+j["log"][-8:]
-        body=dict(task=j["task"],stage=n,skill=j["guides"].get(n["skill"],""),
-                  results=previous,feedback=j["feedback"],files=j["work"],
-                  writable=j["editable"] if n["access"]=="edit" else [])
+        k=n["id"]
+        scope=j["rights"][k]
+        guide="docs-canon/"+n["kind"] if n["skill"]=="docs-canon" else n["skill"]
+        body=dict(task=j["task"],stage=n,skill=j["guides"].get(guide,""),
+                  results=[r for r in previous if r["verdict"]!="revise" and self.audience(j,r["node"],k)],
+                  feedback=j["feedback"] if j.get("feedbackTarget")==k else "",
+                  files={name:j["work"][name] for name in scope["files"]},
+                  images=[x["purpose"] for x in scope["images"]],writable=scope["writable"])
         if n["access"]=="edit":
             rule=('Implement this step in the supplied working copy. Use only writable paths. '
                   'Each edit must replace one unique exact substring, keeping surrounding text unchanged. '
                   'Only for empty or new files use an empty before. Use LF. '
                   'Return {"summary":"what changed","edits":[{"path":"relative path","before":"exact old text","after":"new text"}]}.')
         elif n["kind"] in ("review","verify"):
-            body["changes"]=self.diff(j)
+            body["changes"]=self.diff(j,scope["files"])
             rule=('Review the current files and changes against the task and acceptance criteria. '
                   'Return {"summary":"findings and specific feedback","verdict":"pass" or "revise" or "blocked"}. '
                   'Use blocked for missing evidence. Never claim tests ran without evidence.')
+        elif n["kind"]=="plan":
+            rule=('Plan only. Return {"summary":"plan or precise blocker","verdict":"pass" or "blocked" or "needs-user"}. '
+                  'Use pass only for an actionable plan. Use blocked for missing evidence and needs-user for a user decision.')
         else:
             rule=('Provide a concrete plan, analysis or final report for the assigned role. '
                   'Return {"summary":"instructions, findings or report"} only.')
@@ -340,9 +373,11 @@ class Workflow:
                 "Never claim that proposed changes are already saved. Use the user's language for prose. "
                 "Output exactly one JSON object without Markdown. "+rule+"\n"+json.dumps(body,ensure_ascii=False))
 
-    def diff(self,j):
+    def diff(self,j,allowed=None):
         parts=[]
         for name in j["editable"]:
+            if allowed is not None and name not in allowed:
+                continue
             a,b=j["original"][name],j["work"][name]
             if a==b:
                 continue
@@ -371,7 +406,7 @@ class Workflow:
                 self.need(isinstance(edit,dict) and set(edit)=={"path","before","after"} and
                           all(isinstance(x,str) for x in edit.values()),"format")
                 path,before,after=edit["path"],edit["before"],edit["after"]
-                self.need(path in j["editable"],"scope")
+                self.need(path in j["rights"][n["id"]]["writable"],"scope")
                 before=before.replace("\r\n","\n")
                 after=after.replace("\r\n","\n")
                 value=work[path]
@@ -380,9 +415,10 @@ class Workflow:
                 self.need(bool(value.strip()) and "\r" not in value,"format")
                 work[path]=self.guard(value,MAX_FILE)
             self.need(sum(map(len,work.values()))<=MAX_TOTAL,"size")
-        elif n["kind"] in ("review","verify"):
+        elif n["kind"] in ("plan","review","verify"):
             verdict=obj.get("verdict")
-            self.need(set(obj)=={"summary","verdict"} and verdict in ("pass","revise","blocked"),"format")
+            allowed=("pass","blocked","needs-user") if n["kind"]=="plan" else ("pass","revise","blocked")
+            self.need(set(obj)=={"summary","verdict"} and verdict in allowed,"format")
         else:
             self.need(set(obj)=={"summary"},"format")
         return work,summary,verdict
@@ -417,7 +453,11 @@ class Workflow:
             turn.role=n["role"]
             j["calls"]+=1
         try:
-            turn.run(self.prompt(j,n))
+            media=[j["assets"][x["key"]] for x in j["rights"][n["id"]]["images"]]
+            if media:
+                turn.run(self.prompt(j,n),media)
+            else:
+                turn.run(self.prompt(j,n))
             turn.check()
         finally:
             with self.chat.lock:
@@ -430,11 +470,13 @@ class Workflow:
             idx=j["index"]
             checks,bad=self.verify(j)
             j["checks"]=checks
-            if bad and verdict!="blocked" and (n["kind"] in ("verify","review") or idx+1==len(nodes)):
+            if bad and verdict not in ("blocked","needs-user") and (n["kind"] in ("verify","review") or idx+1==len(nodes)):
+                self.need(bad in j["rights"][n["id"]]["files"],"syntax")
                 verdict="revise"
                 summary="Invalid syntax in "+bad+". "+summary
             j["log"].append(dict(node=n["id"],kind=n["kind"],vendor=n["vendor"],model=n["model"],
                                  role=n["role"],verdict=verdict,summary=summary,at=int(time.time())))
+            self.need(verdict!="needs-user","needs-user")
             self.need(verdict!="blocked","gate")
             if verdict=="revise":
                 self.need(n["failure"]!="stop","rejected")
@@ -443,7 +485,9 @@ class Workflow:
                 target=next((k for k in range(idx-1,-1,-1) if nodes[k]["access"]=="edit"
                              and (not n["target"] or nodes[k]["id"]==n["target"])),None)
                 self.need(target is not None,"route")
-                j.update(index=target,feedback=summary,retries=j["retries"]+1)
+                dest=nodes[target]["id"]
+                self.need(self.audience(j,n["id"],dest),"restricted")
+                j.update(index=target,feedback=summary,feedbackTarget=dest,retries=j["retries"]+1)
             else:
                 j["index"]+=1
                 if n["access"]=="edit":
@@ -475,6 +519,8 @@ class Workflow:
         finally:
             lease.close()
             with self.chat.lock:
+                if status!="paused" or j["cancel"]:
+                    j["assets"].clear()
                 j.update(turn=None,state="cancelled" if j["cancel"] else status,error="" if j["cancel"] else error)
 
     def apply(self,j,data):
@@ -528,6 +574,7 @@ class Workflow:
             return {}
         result={k:j[k] for k in ("id","state","error","card","label","index","spec","calls","retries",
                                    "log","checks","applied","task","files")}
+        result["derived"]=j["derived"]
         result["usage"]=dict(j["usage"])
         result["log"]=list(j["log"])
         result["applied"]=list(j["applied"])
@@ -547,6 +594,8 @@ class Workflow:
         j.update(cancel=True,state="cancelling" if self.active() else "cancelled")
         if j["turn"]:
             j["turn"].cancel()
+        elif not self.active():
+            j["assets"].clear()
 
     def away(self,view):
         j=self.job
@@ -569,6 +618,7 @@ class Workflow:
             self.away(j["view"])
             if time.monotonic()-j["away"]>12 and j["state"] in ("paused","approval"):
                 j.update(state="cancelled",cancel=True)
+                j["assets"].clear()
 
     def handle(self,data,current,view=""):
         action=data.get("action")
@@ -576,9 +626,22 @@ class Workflow:
         card=data.get("card","")
         self.need(isinstance(session,str) and re.fullmatch("[a-f0-9]{32}",session))
         self.need(isinstance(card,str) and (not card or re.fullmatch("[a-f0-9]{64}",card)))
+        # Browsing is read-only and already requires a paired, active tab.
+        # A directory search must not hold up cancellation or worker replies.
+        if action=="flow-browse":
+            self.need(not self.closed,"offline")
+            return self.browse(data)
         with self.chat.lock:
             self.need(not self.closed,"offline")
             self.owner(session,view)
+            for token,item in list(self.uploads.items()):
+                if time.monotonic()-item[0]>=600:
+                    del self.uploads[token]
+            if action=="flow-read":
+                name=data.get("name")
+                return dict(text=self.inventory([dict(name=name,edit=False)])[1][name])
+            if action=="flow-upload":
+                return self.upload(session,data)
             if action=="flow-config":
                 return self.settings(card)
             if action=="flow-save":
@@ -593,7 +656,7 @@ class Workflow:
                 self.need(not self.active() and not (j and j["state"] in ("paused","approval")),"busy")
                 packet=self.packet(data,current)
                 if action=="flow-preview":
-                    return dict(key=packet["key"],guides=packet["guides"],inputs=packet["work"],editable=packet["editable"])
+                    return dict(key=packet["key"],guides=packet["guides"],inputs=packet["work"],editable=packet["editable"],rights=packet["rights"],derived=packet["derived"])
                 self.need(packet["key"]==data.get("key"),"stale")
                 self.confirm(data,packet)
                 if j:
@@ -606,6 +669,8 @@ class Workflow:
                 j=dict(packet,session=session,view=view,away=None,usage={},recovery=[],current=current,state="ready",id=secrets.token_hex(16),
                        index=0,calls=0,retries=0,feedback="",log=[],turn=None,checks=[],applied=[])
                 self.start(j)
+                for img in data.get("images",[]):
+                    self.uploads.pop(img["token"],None)
             else:
                 self.need(j and session==j["session"] and j["id"]==data.get("runId"),"stale")
                 if action=="flow-pause":
@@ -628,6 +693,7 @@ class Workflow:
     def shutdown(self):
         with self.chat.lock:
             self.closed=True
+            self.uploads.clear()
             if self.active():
                 self.job["cancel"]=True
                 if self.job.get("turn"):

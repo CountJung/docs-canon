@@ -2,7 +2,7 @@
 
 **One local Kanban board for the people and AI agents working in your repository.**
 
-[English](#english) · [한국어](#한국어) · [简体中文](#简体中文)　|　[Download v1.4.5](https://github.com/CountJung/docs-canon/releases/download/v1.4.5/docs-canon-1.4.5.zip) · [Releases](https://github.com/CountJung/docs-canon/releases) · [MIT](LICENSE)
+[English](#english) · [한국어](#한국어) · [简体中文](#简体中文)　|　[Download v1.4.6](https://github.com/CountJung/docs-canon/releases/download/v1.4.6/docs-canon-1.4.6.zip) · [Releases](https://github.com/CountJung/docs-canon/releases) · [MIT](LICENSE)
 
 `Codex` · `Claude Code` · `Gemini CLI` · `Antigravity`　/　`Python 3.9+` · `Git` · `No pip packages`
 
@@ -14,7 +14,7 @@ docs-canon combines an [agent skill](skills/docs-canon/SKILL.md), a Markdown che
 
 ### Ask your agent to set it up
 
-[Download the skill ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.4.5/docs-canon-1.4.5.zip), extract it and give your agent the folder and the project you want to work on. If you cloned this repository, the installer is in [skills/docs-canon](skills/docs-canon/).
+[Download the skill ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.4.6/docs-canon-1.4.6.zip), extract it and give your agent the folder and the project you want to work on. If you cloned this repository, the installer is in [skills/docs-canon](skills/docs-canon/).
 
 > Inspect the docs-canon installer and check my environment. With my permission, install missing Python and Git, install the skill and verify it. In my project, run docs-canon -init, keep existing documents, open the board and show me the first ready task. Do not send project files to a model during setup.
 
@@ -52,6 +52,12 @@ Use `python3` if needed. Replace `--board ensure` with `--init --dry-run` to pre
 
 Use one provider throughout or mix Codex, Claude Code and Antigravity. The default rework limit is two. **Runs** shows feedback and file changes. Only your approval applies the diff. Local syntax checks cover Python and JSON. Run your project's required builds, tests and independent review before marking work done.
 
+### Share a file with one step
+
+Open **Project files**, search by path, select a file and choose **Assign workflow** on the task card. For example, give a worker **Edit**, a reviewer **Read** and everyone else **Do not share**. Paste a screenshot, select its purpose and click the thumbnail to crop or redact. Codex and Claude Code accept PNG and JPEG through the board. Antigravity's headless input accepts text only.
+
+Check **Preview sharing** before starting. All steps receive your task. Restricted findings stay with eligible recipients. Sharing an edit derived from narrower inputs requires a second confirmation. A planner waiting on evidence or a decision stops the run. Collapse a column or the middle of a long checklist or pipeline to keep progress in view.
+
 ### Work across languages
 
 The board uses your project preference and system language, with English and Korean menus. Select **Maintain translated documents** to request a language edition from the agent. A teammate can read Chinese documents with English menus while another reads Korean. Shared IDs connect each translation to the original. The board flags missing or outdated translations.
@@ -68,7 +74,7 @@ docs-canon은 [에이전트 스킬](skills/docs-canon/SKILL.md), Markdown 검사
 
 ### 에이전트에게 설치 맡기기
 
-[스킬 ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.4.5/docs-canon-1.4.5.zip)을 풀고 에이전트에게 스킬 폴더와 대상 프로젝트를 알려 주세요. Git으로 복제했다면 [skills/docs-canon](skills/docs-canon/)에 설치기가 있습니다.
+[스킬 ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.4.6/docs-canon-1.4.6.zip)을 풀고 에이전트에게 스킬 폴더와 대상 프로젝트를 알려 주세요. Git으로 복제했다면 [skills/docs-canon](skills/docs-canon/)에 설치기가 있습니다.
 
 > docs-canon 설치기와 내 환경을 확인해 줘. Python이나 Git이 없으면 내 동의를 받아 설치하고 스킬까지 설치·검증해 줘. 대상 프로젝트에서 docs-canon -init으로 기존 문서를 보존하면서 칸반을 열고, 지금 시작할 수 있는 첫 작업을 보여 줘. 설치 중에는 프로젝트 파일을 모델에 보내지 마.
 
@@ -108,6 +114,12 @@ python -I -B -S -X utf8 "$HOME/.claude/skills/docs-canon/scripts/check_docs.py" 
 
 한 서비스로 구성하거나 Codex·Claude Code·Antigravity를 섞을 수 있습니다. 재작업 한도는 기본 2회입니다. **실행 현황**에서 피드백과 파일 차이를 확인하고 승인해야 원본에 반영됩니다. 로컬 구문 검사는 Python과 JSON을 지원합니다. 완료 전에는 프로젝트의 필수 빌드·테스트·독립 리뷰도 진행하세요.
 
+### 단계마다 다른 자료 보내기
+
+**프로젝트 파일**에서 경로를 검색하고 파일을 선택한 뒤 카드에서 **협업 지시**를 여세요. 작업자에게 **수정**, 리뷰어에게 **읽기**를 주고 다른 단계는 **공유 안 함**으로 둘 수 있습니다. 스크린샷을 붙여넣고 용도를 고른 후 썸네일을 눌러 자르거나 민감한 내용을 가리세요. Codex와 Claude Code에는 PNG·JPEG를 첨부할 수 있습니다. Antigravity의 자동 입력은 텍스트만 지원합니다.
+
+**공유 범위 확인**에서 지시문과 단계별 자료를 점검하세요. 공통 지시문은 모든 단계로 전달됩니다. 제한된 자료를 반영한 수정본의 공유에는 별도 동의가 필요합니다. 지시자가 자료나 사용자 판단을 요청하면 다음 단계로 넘어가지 않습니다. 긴 목록에서는 열, 체크리스트 중간 또는 협업 단계를 접어 진행 상황을 확인하세요.
+
 ### 여러 언어로 협업하기
 
 프로젝트별 선택과 시스템 언어에 따라 영어 또는 한국어 메뉴를 표시합니다. **문서도 함께 관리**를 선택하면 다음 작업에서 에이전트가 해당 언어의 문서를 추가합니다. 한 팀원은 한국어 문서로, 다른 팀원은 영어 메뉴와 중국어 문서로 같은 ID를 따라갈 수 있습니다. 번역이 누락되거나 오래되면 보드가 알려 줍니다.
@@ -124,7 +136,7 @@ docs-canon 将[智能体技能](skills/docs-canon/SKILL.md)、Markdown 检查器
 
 ### 让智能体完成安装
 
-下载并解压[技能包](https://github.com/CountJung/docs-canon/releases/download/v1.4.5/docs-canon-1.4.5.zip)，把技能文件夹和目标项目的位置告诉智能体。如果你克隆了本仓库，安装脚本位于 [skills/docs-canon](skills/docs-canon/)。
+下载并解压[技能包](https://github.com/CountJung/docs-canon/releases/download/v1.4.6/docs-canon-1.4.6.zip)，把技能文件夹和目标项目的位置告诉智能体。如果你克隆了本仓库，安装脚本位于 [skills/docs-canon](skills/docs-canon/)。
 
 > 请检查 docs-canon 安装脚本和我的环境。经我同意后安装缺少的 Python 和 Git，然后安装并验证技能。在目标项目中运行 docs-canon -init，保留现有文档，打开看板并告诉我第一个可以开始的任务。安装过程中不要将项目文件发给模型。
 
@@ -163,6 +175,12 @@ python -I -B -S -X utf8 "$HOME/.claude/skills/docs-canon/scripts/check_docs.py" 
 | 最终验证 | Codex，可选 | 在用户批准变更前核对修改结果。 |
 
 可以使用同一个服务完成所有步骤，也可以组合 Codex、Claude Code 和 Antigravity。默认最多返工两次。在 **Runs** 中检查反馈和文件差异，经你批准后才会写入原文件。本地语法检查支持 Python 和 JSON。标记完成前，仍需按项目要求执行构建、测试和独立评审。
+
+### 为每个步骤分配文件
+
+打开 **Project files**，按路径搜索并选择文件，然后在任务卡中选择 **Assign workflow**。例如，给执行者编辑权限，给评审者只读权限，其他步骤保持不共享。粘贴截图，选择用途，点击缩略图裁剪或遮挡敏感内容。Codex 和 Claude Code 支持 PNG 和 JPEG。Antigravity 的无交互输入仅支持文本。
+
+启动前在 **Preview sharing** 中检查每一步的接收范围。所有步骤都会收到任务说明。共享基于受限材料的修改需要额外确认。规划者缺少证据或需要用户决策时，流程会暂停。可以折叠状态列、长清单及工作流的中间步骤。
 
 ### 多语言协作
 

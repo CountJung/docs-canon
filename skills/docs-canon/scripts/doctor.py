@@ -16,6 +16,7 @@ references/check.md references/task-list.md references/work-hygiene.md
 SKILL.md README.md install-global.ps1 install-global.sh
 scripts/check_docs.py scripts/check_copies.py scripts/doctor.py
 scripts/board_chat.py scripts/claude_statusline.py scripts/board_chat.html scripts/test_board_chat.py scripts/init_project.py scripts/test_init_project.py scripts/board_flow.py scripts/board_flow.html scripts/test_board_flow.py
+scripts/board_scope.py scripts/board_files.js scripts/board_images.py scripts/test_board_images.py
 scripts/test_check_docs.py scripts/test_check_copies.py scripts/test_doctor.py
 references/credential-protection.md references/formats.md references/rules.md
 references/skillbook-license.md references/verification-policy.md references/worked-example.md

@@ -55,10 +55,13 @@ class WorkflowTests(unittest.TestCase):
             if "answer = 1" in body["files"]["case.py"]:
                 return dict(summary="use two",verdict="revise")
             return dict(summary="looks good",verdict="pass")
-        return dict(summary="plan")
+        return dict(summary="plan",verdict="pass")
 
     def call(self,action,**kw):
-        return self.flow.handle(dict(self.data,action="flow-"+action,**kw),lambda k,s:self.card if self.valid else None)
+        data=dict(self.data,action="flow-"+action,**kw)
+        data["files"]=[dict(row,access=row.get("access",{n["id"]:"edit" if row["edit"] and n["access"]=="edit" else "read"
+                                                        for n in (data["config"] or self.data["config"])["nodes"]})) for row in data["files"]]
+        return self.flow.handle(data,lambda k,s:self.card if self.valid else None)
 
     def begin(self):
         preview=self.call("preview")
@@ -88,6 +91,139 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.file.read_bytes(),b"\xef\xbb\xbfanswer = 2\r\n")
         with self.assertRaises(chat.Refused):
             self.call("apply",apply=True,diffKey=j["diffKey"])
+
+    def test_planner_stops_before_work(self):
+        for verdict,code in (("needs-user","needs-user"),("blocked","gate"),(None,"format")):
+            self.respond=lambda b: dict(summary="Missing context",**({"verdict":verdict} if verdict else {}))
+            self.calls.clear()
+            self.begin()
+            j=self.wait()
+            self.assertEqual((j["state"],j["error"],j["retries"],len(self.calls)),("paused",code,0,1))
+            self.assertNotIn("--board",self.calls[0][2]["skill"])
+            if verdict:
+                self.assertEqual(j["log"][0]["summary"],"Missing context")
+            self.call("cancel")
+
+    def test_rights_bind_preview_and_limit_worker_edits(self):
+        a=dict(name="case.py",edit=True,access={"n2":"edit","n3":"read"})
+        b=dict(name="other.py",edit=True,access={"worker":"edit"})
+        nodes=self.data["config"]["nodes"]
+        nodes.insert(2,dict(nodes[1],id="worker"))
+        self.data["files"]=[a,b]
+        key=self.call("preview")["key"]
+        a["access"]["n4"]="read"
+        with self.assertRaisesRegex(chat.Refused,"stale"):
+            self.call("start",key=key)
+        original=self.respond
+        def attempt(body):
+            if body["stage"]["id"]=="n2":
+                return dict(summary="outside",edits=[dict(path="other.py",before="",after="blocked")])
+            return original(body)
+        self.respond=attempt
+        self.begin()
+        self.assertEqual(self.wait()["error"],"scope")
+        self.assertFalse((self.root/"other.py").exists())
+        self.assertEqual(self.calls[0][2]["files"],{})
+        self.assertEqual(self.calls[1][2]["writable"],["case.py"])
+
+    def test_scoped_diff_summary_and_targeted_rework(self):
+        nodes=self.data["config"]["nodes"]
+        nodes.insert(2,dict(nodes[1],id="second"))
+        nodes[3]["target"]="n2"
+        self.data["files"]=[dict(name="case.py",edit=True,access={"n2":"edit","n3":"read"}),
+                            dict(name="other.py",edit=True,access={"second":"edit","n4":"read"})]
+        original=self.respond
+        def reply(body):
+            if body["stage"]["id"]=="second":
+                return dict(summary="SECOND-ONLY",edits=[] if body["files"]["other.py"] else
+                            [dict(path="other.py",before="",after="flag = True\n")])
+            if body["stage"]["id"]=="n4":
+                return dict(summary="ok",verdict="pass")
+            return original(body)
+        self.respond=reply
+        self.begin()
+        self.assertEqual(self.wait()["state"],"approval")
+        for _,_,body in self.calls:
+            who=body["stage"]["id"]
+            text=json.dumps(body)
+            if who not in ("second","n4"):
+                self.assertNotIn("SECOND-ONLY",text)
+                self.assertNotIn("other.py",text)
+            else:
+                self.assertNotIn("case.py",text)
+                self.assertNotIn("use two",text)
+        self.assertEqual(self.calls[4][2]["feedback"],"use two")
+
+    def test_rework_summary_is_not_broadcast_to_equally_privileged_workers(self):
+        nodes=self.data["config"]["nodes"]
+        nodes.insert(2,dict(nodes[1],id="second"))
+        nodes[3]["target"]="n2"
+        original=self.respond
+        self.respond=lambda b: dict(summary="second",edits=[]) if b["stage"]["id"]=="second" else original(b)
+        self.begin()
+        self.assertEqual(self.wait()["state"],"approval")
+        recipients=[b["stage"]["id"] for _,_,b in self.calls if "use two" in json.dumps(b)]
+        self.assertEqual(recipients,["n2"])
+
+    def test_feedback_cannot_cross_restricted_scope(self):
+        (self.root/"note.md").write_bytes(b"private evidence")
+        self.data["files"].append(dict(name="note.md",edit=False,access={"n3":"read"}))
+        self.begin()
+        j=self.wait()
+        self.assertEqual((j["state"],j["error"],len(self.calls)),("paused","restricted",3))
+
+    def test_derived_output_requires_specific_consent(self):
+        (self.root/"reference.md").write_bytes(b"private evidence")
+        self.data["files"].append(dict(name="reference.md",edit=False,access={"n2":"read"}))
+        view=self.call("preview")
+        self.assertEqual([x["target"] for x in view["derived"]],["n1","n3","n4"])
+        with self.assertRaisesRegex(chat.Refused,"consent"):
+            self.call("start",key=view["key"])
+
+    def test_images_only_reach_selected_steps(self):
+        from test_board_images import data_url,png
+        token=self.call("upload",data=data_url(png()))["token"]
+        image=dict(token=token,purpose="original",nodes=["n3"])
+        self.data["images"]=[image]
+        with self.assertRaisesRegex(chat.Refused,"vision"):
+            self.call("preview")
+        image["nodes"]=["n1"]
+        with self.assertRaisesRegex(chat.Refused,"expired"):
+            self.call("preview",session="d"*32)
+        media=[]
+        original=chat.Turn.run
+        def record(turn,prompt,images=()):
+            media.append(images)
+            return original(turn,prompt)
+        with patch.object(chat.Turn,"run",record):
+            self.begin()
+            j=self.wait()
+        self.assertEqual(j["state"],"approval")
+        self.assertEqual(media[0],[png()])
+        self.assertFalse(any(media[1:]))
+        self.assertNotIn(token,json.dumps(j))
+        self.assertFalse(self.flow.uploads or self.flow.job["assets"])
+
+    def test_explorer_filters_before_listing_and_reading(self):
+        import subprocess
+        subprocess.run(["git","init","-q"],cwd=self.root,check=True,
+                       creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        (self.root/".gitignore").write_bytes(b"skip/\nignored.py\n")
+        for path in ("skip/no.py","ignored.py","secrets.json","lib/util.py","docs/lock.md"):
+            file=self.root/path
+            file.parent.mkdir(exist_ok=True)
+            file.write_bytes(b"hello")
+        self.flow.paths={"todo":self.root/"docs/lock.md"}
+        items=self.call("browse")["items"]
+        self.assertEqual([x["name"] for x in items],["docs","lib","case.py"])
+        self.assertEqual(self.call("browse",query="UTil")["items"],[dict(name="lib/util.py",folder=False)])
+        self.assertEqual(self.call("read",name="lib/util.py")["text"],"hello")
+        for name in ("../other.py","skip/no.py","ignored.py","secrets.json","docs/lock.md"):
+            with self.assertRaises(chat.Refused):
+                self.call("read",name=name)
+        for name in ("..",".git","skip"):
+            with self.assertRaises(chat.Refused):
+                self.call("browse",folder=name)
 
     def test_config_priority_edit_and_reset(self):
         spec=flow.builtin("solo")
