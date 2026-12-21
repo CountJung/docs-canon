@@ -18,7 +18,7 @@ git ls-files skills/docs-canon
 
 ## Hosted verification
 
-The [verification workflow](../.github/workflows/verify.yml) runs on main, codex branches, pull requests and manual dispatch. Verify the exact commit on Windows, Ubuntu, Apple silicon and Intel macOS. The [installer check](../.github/verify_release.py) compares the ZIP to Git and runs two installations in a temporary profile. The [browser check](../.github/test_board_ui.py) exercises the local board in Chromium, Firefox and WebKit. Keep provider credentials out of CI. WebKit coverage does not certify Safari or screen capture permission dialogs. Release 1.4.6 uses the requested patch increment.
+The [verification workflow](../.github/workflows/verify.yml) runs on main, codex branches, pull requests and manual dispatch. Verify the exact commit on Windows, Ubuntu, Apple silicon and Intel macOS. The [installer check](../.github/verify_release.py) compares the ZIP to Git and runs two installations in a temporary profile. The [browser check](../.github/test_board_ui.py) exercises the local board in Chromium, Firefox and WebKit. Keep provider credentials out of CI. WebKit coverage does not certify Safari or screen capture permission dialogs.
 
 ## Package and publish
 

@@ -2,7 +2,7 @@
 
 **One local Kanban board for the people and AI agents working in your repository.**
 
-[English](#english) · [한국어](#한국어) · [简体中文](#简体中文)　|　[Download v1.4.6](https://github.com/CountJung/docs-canon/releases/download/v1.4.6/docs-canon-1.4.6.zip) · [Releases](https://github.com/CountJung/docs-canon/releases) · [MIT](LICENSE)
+[English](#english) · [한국어](#한국어) · [简体中文](#简体中文)　|　[Download v1.4.7](https://github.com/CountJung/docs-canon/releases/download/v1.4.7/docs-canon-1.4.7.zip) · [Releases](https://github.com/CountJung/docs-canon/releases) · [MIT](LICENSE)
 
 `Codex` · `Claude Code` · `Gemini CLI` · `Antigravity`　/　`Python 3.9+` · `Git` · `No pip packages`
 
@@ -14,7 +14,7 @@ docs-canon combines an [agent skill](skills/docs-canon/SKILL.md), a Markdown che
 
 ### Ask your agent to set it up
 
-[Download the skill ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.4.6/docs-canon-1.4.6.zip), extract it and give your agent the folder and the project you want to work on. If you cloned this repository, the installer is in [skills/docs-canon](skills/docs-canon/).
+[Download the skill ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.4.7/docs-canon-1.4.7.zip), extract it and give your agent the folder and the project you want to work on. If you cloned this repository, the installer is in [skills/docs-canon](skills/docs-canon/).
 
 > Inspect the docs-canon installer and check my environment. With my permission, install missing Python and Git, install the skill and verify it. In my project, run docs-canon -init, keep existing documents, open the board and show me the first ready task. Do not send project files to a model during setup.
 
@@ -41,7 +41,7 @@ Use `python3` if needed. Replace `--board ensure` with `--init --dry-run` to pre
 - **Daily work** — Pick a card, review the next action and choose **Assign workflow**. In **Settings**, add, remove or reorder steps. Choose each agent, model, installed skill and rework target. A card can override the project default, which can override your personal default.
 - **Handoff** — Keep one ID when moving work into a waiting state or reopening it. The checker detects broken links, missing evidence and dependency problems. Commit the shared Markdown so teammates can open their own board from the same revision.
 
-On the development branch, choose a model on a card. **Pass message** prepares a board chat draft. **Assign workflow** applies the model to the first step. Leave files blank for local suggestions, check **Preview sharing**, then select **Run instructions**. You can drag windows by their titles and switch between them.
+Choose a model on a card. **Pass message** prepares a board chat draft. **Assign workflow** applies the model to the first step. Leave files blank for local suggestions, check **Preview sharing**, then select **Run instructions**. You can drag windows by their titles and switch between them.
 
 ### Try a review loop
 
@@ -76,7 +76,7 @@ docs-canon은 [에이전트 스킬](skills/docs-canon/SKILL.md), Markdown 검사
 
 ### 에이전트에게 설치 맡기기
 
-[스킬 ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.4.6/docs-canon-1.4.6.zip)을 풀고 에이전트에게 스킬 폴더와 대상 프로젝트를 알려 주세요. Git으로 복제했다면 [skills/docs-canon](skills/docs-canon/)에 설치기가 있습니다.
+[스킬 ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.4.7/docs-canon-1.4.7.zip)을 풀고 에이전트에게 스킬 폴더와 대상 프로젝트를 알려 주세요. Git으로 복제했다면 [skills/docs-canon](skills/docs-canon/)에 설치기가 있습니다.
 
 > docs-canon 설치기와 내 환경을 확인해 줘. Python이나 Git이 없으면 내 동의를 받아 설치하고 스킬까지 설치·검증해 줘. 대상 프로젝트에서 docs-canon -init으로 기존 문서를 보존하면서 칸반을 열고, 지금 시작할 수 있는 첫 작업을 보여 줘. 설치 중에는 프로젝트 파일을 모델에 보내지 마.
 
@@ -105,7 +105,7 @@ python -I -B -S -X utf8 "$HOME/.claude/skills/docs-canon/scripts/check_docs.py" 
 - **작업 지시** — 카드에서 다음 행동을 확인하고 **협업 지시**를 누릅니다. **협업 설정**에서 단계를 추가·삭제·이동하고 담당, 모델, 스킬, 수정 요청을 받을 작업자를 지정합니다. 카드 설정, 프로젝트 설정, 내 기본값 순으로 우선합니다.
 - **인수인계** — 보류했다가 다시 시작하거나 완료한 항목을 재점검할 때도 같은 ID를 씁니다. 검사기가 깨진 링크, 완료 근거 누락, 선행 작업 문제를 찾습니다. 팀원이 같은 상태를 보도록 Markdown을 Git으로 공유합니다.
 
-개발 브랜치에서는 카드에서 모델을 고릅니다. **메시지 전달**은 전용 대화 초안을 만들고, **협업 지시**는 첫 단계에 모델을 적용합니다. 파일 선택을 비워 두면 관련 파일을 제안합니다. **공유 범위 확인** 후 **지시 수행**을 누르세요. 제목을 끌어 창을 옮기고 아래 목록에서 창을 전환할 수 있습니다.
+카드에서 모델을 고릅니다. **메시지 전달**은 전용 대화 초안을 만들고, **협업 지시**는 첫 단계에 모델을 적용합니다. 파일 선택을 비워 두면 관련 파일을 제안합니다. **공유 범위 확인** 후 **지시 수행**을 누르세요. 제목을 끌어 창을 옮기고 아래 목록에서 창을 전환할 수 있습니다.
 
 ### 검토 후 재작업 예시
 
@@ -140,7 +140,7 @@ docs-canon 将[智能体技能](skills/docs-canon/SKILL.md)、Markdown 检查器
 
 ### 让智能体完成安装
 
-下载并解压[技能包](https://github.com/CountJung/docs-canon/releases/download/v1.4.6/docs-canon-1.4.6.zip)，把技能文件夹和目标项目的位置告诉智能体。如果你克隆了本仓库，安装脚本位于 [skills/docs-canon](skills/docs-canon/)。
+下载并解压[技能包](https://github.com/CountJung/docs-canon/releases/download/v1.4.7/docs-canon-1.4.7.zip)，把技能文件夹和目标项目的位置告诉智能体。如果你克隆了本仓库，安装脚本位于 [skills/docs-canon](skills/docs-canon/)。
 
 > 请检查 docs-canon 安装脚本和我的环境。经我同意后安装缺少的 Python 和 Git，然后安装并验证技能。在目标项目中运行 docs-canon -init，保留现有文档，打开看板并告诉我第一个可以开始的任务。安装过程中不要将项目文件发给模型。
 

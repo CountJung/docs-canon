@@ -1,6 +1,10 @@
 # Version history
 
-## Unreleased
+## v1.4.7
+
+Choose a model on the card, then prepare a message or assign a workflow. Review the proposed files and recipients before execution. Switch between open windows without losing drafts. Dashboard counts follow the active filters. The skill now explains when to update an existing procedure or create a project skill.
+
+[Release and verification results](https://github.com/CountJung/docs-canon/releases/tag/v1.4.7)
 
 The Windows package checks passed 186 tests. Local Chromium, Firefox and WebKit checks covered desktop and mobile widths, with English and Korean across the suite. Workflow replies were simulated. No subscription messages were sent.
 
@@ -34,6 +38,11 @@ The Windows package checks passed 186 tests. Local Chromium, Firefox and WebKit 
 
 - Owner: Maintainer
 - Evidence: Browser count checks passed. The working project displayed 16 cards across two populated lanes during verification. Search, filtering, zero results and folded columns matched the dashboard.
+
+### REL-2 — Prepare the 1.4.7 release (Done)
+
+- Owner: Maintainer
+- Evidence: The Windows checkout and installed package each passed 186 tests. Codex, Claude Code and Antigravity started and reused the 1.4.7 board. After restarting the project board, Firefox kept the title and both actions in view when a long card scrolled to the bottom. Both actions kept the selected model. Execution remained disabled before sharing confirmation.
 
 ## v1.4.6
 

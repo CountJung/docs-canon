@@ -326,7 +326,7 @@ def run_call(job, cwd, args, payload="", authorize=False):
                                 raise Refused("login")
                             return value["result"]
                     raise Refused("login")
-                rpc(1, "initialize", {"clientInfo": {"name": "docs_canon_board", "version": "1.4.7-dev"}})
+                rpc(1, "initialize", {"clientInfo": {"name": "docs_canon_board", "version": "1.4.7"}})
                 rpc(None, "initialized", {})
                 codex_plan(rpc(2, "account/read", {"refreshToken": False}),
                            rpc(3, "account/rateLimits/read", {}), job)
