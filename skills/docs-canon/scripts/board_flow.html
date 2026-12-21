@@ -10,6 +10,9 @@
 #flow .f-nav button{font-size:13px;border-color:transparent;padding:6px 10px}
 #flow .f-nav button[aria-pressed=true]{background:#dff3ee;color:#065f52}
 #flow .f-bottom{border:0;border-top:1px solid #d7e2ea}
+#fStart{margin-left:auto}
+#fStart:disabled{background:#e6ebef;color:#576b7a;border-color:#c7d3df;opacity:1}
+#fMsg:empty{min-width:0}
 #fMsg{flex:1;min-width:130px;color:#0a6858;font-size:14px}
 #fMsg.bad{color:#9d351a}
 #fBody{padding:18px;overflow:auto;min-height:0;overscroll-behavior:contain;scrollbar-gutter:stable}
@@ -71,7 +74,7 @@
  #flow .f-actions{grid-column:2 / -1}
 }
 @media(max-width:600px){
- #flow{width:100vw;max-width:100vw;max-height:100dvh;height:100dvh;border:0;border-radius:0}
+ #flow{width:calc(100vw - 8px);max-width:100vw;max-height:96dvh;height:96dvh;border:0;border-radius:0}
  #fBody{padding:10px}
  #flow .f-head,#flow .f-bottom,#flow .f-panel,#flow .f-node{padding:10px}
  #flow .f-nav{gap:2px}
@@ -84,6 +87,8 @@
  #flow .f-skill-hint{margin-left:0}
  #flow .f-actions{grid-column:1 / -1}
  #flow .f-bottom .row{gap:6px}
+ #flow .f-bottom button{font-size:13px;padding:7px}
+ #fSaveCard{flex-basis:100%}
  #fMsg:not(:empty){flex-basis:100%}
  #fMsg:empty{display:none}
 }
@@ -157,7 +162,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
   partial:T("일부 변경을 되돌릴 수 없습니다. 표시된 원본과 복구 파일을 대조하고 수동으로 복원한 뒤 다시 시작하세요.","Could not roll back all writes. Compare originals and recovery copies, restore manually, then restart."),
   invalid:T("모델, 역할과 입력 길이를 확인하세요.","Check model, role and field lengths."),
   path:T("파일 경로, 접근 범위 또는 인코딩을 확인하세요. 무시·설정·비밀 경로와 링크는 제외합니다.","Check file paths and encoding. Ignored files, settings, secrets and links are excluded."),
-  scope:T("자료마다 받을 단계를 선택하고 수정할 작업자마다 파일을 지정하세요.","Assign recipients to every item and a writable file to each editing worker."),
+  scope:T("선택한 자료의 수신 단계와 수정 권한을 확인하세요.","Check recipients and edit access for the selected materials."),
   consent:T("참여하는 모든 구독의 기본 한도와 공유 범위를 확인하세요.","Confirm sharing and all included allowances."),
   route:T("수정 요청을 받을 앞 단계 작업자를 지정하세요.","Select an earlier worker to receive feedback."),
   skill:T("선택된 스킬의 설치와 본문 크기를 확인하세요.","Check the selected skill and its size."),
@@ -350,7 +355,9 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
    picker.id="fScope";bar.append(field(T("적용 범위","Scope"),picker));
   }
   const spec=editing?draft.edit:draft.settings;
-  const tpl=select({"":T("유형 선택","Choose template"),...templates},"",k=>{if(k){if(editing)resetRecipients();draft[mode]=copy(cfg.templates[k]);draw();$("fTemplate").focus({preventScroll:true})}});
+  const tpl=select({"":T("유형 선택","Choose template"),...templates},"",k=>{if(k){if(editing)resetRecipients();draft[mode]=copy(cfg.templates[k]);
+    if(editing&&firstTarget)Object.assign(draft.edit.nodes[0],firstTarget);
+    draw();$("fTemplate").focus({preventScroll:true})}});
   tpl.id="fTemplate";
   const r=select(Object.fromEntries(Array.from({length:6},(_,i)=>[i,i+T("회"," times")])),String(spec.retries),v=>spec.retries=Number(v));
   r.id="fRetries";
@@ -456,7 +463,8 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
   steps.onchange=()=>{if(editing)drawGrants()};
   if(editing){
    foot.append(btn(T("이 카드에 저장","Save for card"),()=>save("card",spec),"fSaveCard"),
-    btn(T("공유 범위 확인","Preview sharing"),prepare,"fPreview","primary"));
+    btn(T("공유 범위 확인","Preview sharing"),prepare,"fPreview","primary"),runButton());
+   $("fPreview").disabled=!!document.querySelector(".dc-image-edit[open]");
   }else{
    foot.append(btn(T("상속 복원","Reset override"),()=>save(scope,null),"fReset"),
     btn(T("기본값 저장","Save default"),()=>save(scope,spec),"fSave","primary"));
@@ -478,9 +486,14 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
    draw();showMsg(scopes[where]+T(" 저장 완료"," saved"));
   });
  }
+ function runButton(){
+  const b=btn(T("지시 수행","Run instructions"),null,"fStart","primary");
+  b.disabled=true;return b;
+ }
  function prepare(){
+  if(document.querySelector(".dc-image-edit[open]"))return;
   perform(async()=>{
-   if(stale||!healthy||!card)throw Error("stale");
+   if(!healthy||!card||!data.cards.some(c=>c.chatKey===card.chatKey&&c.chatStamp===card.chatStamp))throw Error("stale");
    const token=seq,config=copy(draft.edit),snapshot=copy(attached);
    const request={...cardInfo(),config,task,...await materials(config,snapshot)};
    const view=await api("preview",request);
@@ -494,7 +507,10 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
   const add=(title,id)=>{
    const c=el("input");c.type="checkbox";c.id=id;const l=el("label","","f-check");
    l.append(c,el("span",title));p.append(l);checks.push(c);
-   c.onchange=()=>button.disabled=!checks.every(x=>x.checked);
+   c.onchange=()=>{
+    button.disabled=!checks.every(x=>x.checked);
+    if(button.id==="fStart")showMsg(button.disabled?T("남은 확인 항목을 선택하세요.","Check the remaining items."):T("공유 범위 확인 완료","Sharing confirmed"));
+   };
   };
   add(vendors(spec).map(k=>names.get(k)).join(" · ")+T("의 기본 구독 한도와 공유 범위를 확인했습니다. 지정된 단계와 재작업 전송에 동의합니다."," · I verified my included allowances and approve sharing for these steps and rework."),"fConsent");
   if(vendors(spec).includes("claude"))add(T("Claude의 잔여량과 추가 크레딧 사용 중지를 확인했습니다.","I verified remaining Claude usage and disabled extra credits."),"fCredits");
@@ -511,6 +527,15 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
  function previewPage(){
   const {request:q,view:v}=packet;
   const p=panel(T("실행 전 최종 확인","Review before starting"));
+  if(q.auto){
+   const names=v.suggestions.map(r=>r.name);
+   p.append(el("p",names.length?
+    T("자동 선택 · ","Automatic selection · ")+names.join(", "):
+    T("관련 파일이 없어 지시문과 직접 지정한 자료로만 진행합니다.","No matching files. Only the task and manual inputs are used."),"f-info"));
+   if(names.length)p.append(btn(T("선택 조정","Adjust files"),()=>{
+    suggestFiles=false;attached.push(...copy(v.suggestions));change("edit");$("materials").scrollIntoView({block:"nearest"});
+   },"fAdjust"));
+  }
   const count=q.config.nodes.length;
   p.append(el("p",T("기본 ","Base ")+count+T("단계 · 재작업 최대 "," steps · up to ")+q.config.retries+T("회 · 최대 요청 "," reworks · at most ")+count*(1+q.config.retries)+T("건 (직접 재개 제외)"," calls (excluding manual resumes)"),"f-info"));
   q.config.nodes.forEach((n,i)=>{
@@ -529,14 +554,21 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
   for(const [k,value] of Object.entries(v.inputs))detail(p,(v.editable.includes(k)?T("수정","Edit"):T("참고","Reference"))+" · "+k,value||T("빈 파일 또는 새 파일","Empty or new file"));
   for(const [k,value] of Object.entries(v.guides))detail(p,T("해당 단계에 전달할 스킬 본문 · ","Skill for assigned step · ")+k,value);
   p.append(el("p",T("공통 지시문은 모든 단계로 갑니다. 파일과 이미지는 지정한 단계로만 보냅니다. 이전 단계의 모든 자료를 볼 수 있어야 해당 요약과 피드백을 받습니다.","All steps receive the task. Only assigned steps receive files and images. Summaries and feedback require access to every input of the source step."),"f-info"));
-  const start=btn(T("작업 시작","Start run"),()=>execute("start",{...q,key:v.key,...agree()}),"fStart","primary");
+  if(q.config.nodes.some(n=>n.access==="edit"&&!v.rights[n.id].writable.length)){
+   p.append(el("p",T("수정 대상이 없는 작업자는 제안만 작성합니다.","Workers without edit targets can only offer suggestions."),"f-info"));
+  }
+  const start=runButton();
+  start.onclick=()=>{if(!start.disabled&&packet?.view===v)execute("start",{...q,key:v.key,...agree()})};
   const agree=consent(q.config,p,start,v.derived);
   foot.append(btn(T("편집으로","Back"),()=>change("edit")),start);
+  showMsg(T("아래에서 공유 범위와 구독 사용을 확인하세요.","Confirm sharing and plan usage below."));
  }
  function execute(action,extra={}){
   perform(async()=>{
    const s=await api(action,{runId:run?.id,...extra});
-   run=s.run;mode="status";badges();header();statusPage();
+   run=s.run;mode="status";badges();
+   if(!box.open){if(pending(run))poll();return}
+   header();statusPage();
    if(action==="start")body.scrollTop=0;
   });
  }
@@ -595,7 +627,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
  }
  function tips(){
   const items=[
-   [T("프로젝트 파일과 이미지","Project files and screenshots"),T("우측 탐색기에서 파일을 선택하고 카드의 협업 지시를 여세요. 이미지 붙여넣기, 드롭, 캡처 후 썸네일을 눌러 자르거나 가릴 수 있습니다. 자료마다 단계를 선택하고 전송 전 확인하세요.","Select files in the explorer, then open Assign workflow on a card. Paste, drop or capture a screenshot. Click its thumbnail to crop or redact. Choose recipients per item and review before sending.")],
+   [T("프로젝트 파일과 이미지","Project files and screenshots"),T("파일은 선택 사항입니다. 비워 두면 지시문과 일치하는 파일을 자동으로 찾습니다. 직접 고르려면 프로젝트 파일을 여세요. 이미지 붙여넣기, 드롭, 캡처 후 썸네일을 눌러 자르거나 가릴 수 있습니다. 자료마다 단계를 선택하고 전송 전 확인하세요.","Files are optional. Preview suggests matches from the task. Open Project files to pick manually. Paste, drop or capture a screenshot. Click its thumbnail to crop or redact. Choose recipients per item and review before sending.")],
    [T("진행 판단과 접기","Decisions and folding"),T("지시자가 자료나 판단을 요청하면 작업을 시작하지 않습니다. 실행 기록을 확인하세요. 열과 중간 단계 접기는 표시만 바꿉니다.","The planner stops before work if evidence or user input is missing. Check Runs. Folding a lane or middle steps only changes the view.")],
    [T("1. 기본 카드 만들기","1. Design a default card"),T("협업 설정에서 일반 개발을 불러오세요. 기본 지시자는 docs-canon을 사용하고 리뷰어는 ponytail-review를 사용합니다. 최종 검증이 필요 없으면 삭제한 뒤 내 기본값으로 저장하세요.","Load Standard in Settings. The planner uses docs-canon and the reviewer uses ponytail-review. Remove the final check if optional, then save your default.")],
    [T("2. 카드에서 작업 지시","2. Assign a task"),T("카드에서 지시문을 작성하고 협업 지시를 누르세요. 상세에서 역할, 지시, 완료 기준, 수정 요청을 받을 작업자를 지정하세요. 개인 기본값보다 프로젝트와 카드 설정이 우선합니다.","Open a card, draft the task and choose Assign workflow. Details sets the role, instructions, acceptance and rework destination. Project and card overrides take priority.")],
@@ -606,35 +638,50 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
   ];
   for(const [title,text] of items)panel(title).append(el("p",text));
  }
- async function open(which,selectedCard=null){
-  if(locked)return;
+ let originalText="",firstTarget=null;
+ async function open(which,selectedCard=null,target=null,text=""){
+  if(locked){raiseWindow(box,true);return}
+  if(box.open&&!selectedCard){
+   raiseWindow(box,true);
+   if(!cfg&&card){if(which==="tips")change(which);return}
+   if(cfg){change(which);return}
+  }
+  if(box.open&&card&&selectedCard){
+   if(card.chatKey===selectedCard.chatKey&&card.chatStamp===selectedCard.chatStamp&&
+      originalText===text&&JSON.stringify(firstTarget)===JSON.stringify(target)){
+    raiseWindow(box,true);if(!["preview","edit"].includes(mode))change("edit");return;
+   }
+   // Keep the edited workflow intact until its owner closes it.
+   raiseWindow(box,true);
+   showMsg(T("다른 지시를 열려면 현재 협업 창을 먼저 닫으세요. 작성 중인 내용은 유지했습니다.","Close this workflow before opening another instruction. Your draft is still here."),true);return;
+  }
+  originalText=text;firstTarget=target;
   const token=++seq;
   card=selectedCard;mode=which;cfg=null;packet=null;
-  task=card?$("preview").value:"";
+  task=text;drawGrants=null;suggestFiles=true;
   if(card)attached.push(...tray.splice(0));
   syncCount();
-  scope="personal";box.showModal();header();
+  scope="personal";header();
+  showWindow(box,$("fTitle"),T("협업","Workflow")+(card?" · "+card.id:""));
   if(mode==="tips")tips();
   else showMsg(T("불러오는 중…","Loading…"));
   if(!linked()){if(mode!=="tips")showMsg(explain("link"),true);return}
   try{
    const next=await api("config",cardInfo());if(token!==seq)return;
    cfg=next;draft={edit:copy(cfg.config),settings:copy(cfg.saved.personal||cfg.templates.standard)};
+   if(target)Object.assign(draft.edit.nodes[0],target);
    await poll();if(token!==seq)return;
    if(mode==="edit"&&pending(currentRun()))mode="status";
    draw();
-  }catch(e){if(mode!=="tips")fail(e)}
+  }catch(e){if(token===seq&&mode!=="tips")fail(e)}
  }
  $("fClose").textContent=T("닫기","Close");$("fClose").onclick=()=>box.close();
- box.onclose=()=>{++seq;packet=null;attached.length=0;drawGrants=null;hideDrawer(false);body.replaceChildren()};
+ box.onclose=()=>{if(box.open)return;++seq;document.querySelector(".dc-image-edit[open]")?.close();packet=null;attached.length=0;drawGrants=null;hideDrawer(false);body.replaceChildren()};
  const settingsBtn=btn(modes.settings,()=>open("settings"),"flowSettings");
  const statusBtn=btn(modes.status,()=>open("status"),"flowStatus");
  const tipsBtn=btn(modes.tips,()=>open("tips"),"flowTips");
  $("chatProject").after(settingsBtn,statusBtn,tipsBtn);
- $("chatCard").after(btn(T("협업 지시","Assign workflow"),()=>open("edit",selected),"flowCard","primary"));
- const sync=()=>{$("flowCard").disabled=$("chatCard").disabled||$("copy").disabled};
- new MutationObserver(sync).observe($("copy"),{attributes:true,attributeFilter:["disabled"]});
- sync();
+ $("flowCard").onclick=()=>routeCard((c,target,text)=>open("edit",c,target,text));
  window.syncBoardFlow=poll;
  let tries=0;
  const init=()=>{if(healthy&&!stopped)poll();else if(++tries<12)setTimeout(init,400)};

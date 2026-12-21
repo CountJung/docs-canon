@@ -718,7 +718,7 @@ def find_registry(root,files,docs_dir):
         candidates.append(generated)
     return min(candidates,key=lambda p:len(unregistered(root,p,docs_dir,files))) if candidates else root/"AGENTS.md"
 
-BOARD_VERSION = "1.4.6"
+BOARD_VERSION = "1.4.7-dev"
 
 
 def project_init():
@@ -1578,12 +1578,18 @@ ENGLISH = {
     "내 답변 또는 추가 조건": "My answer or additional conditions",
     "승인 범위, 제외할 일, 완료 기준 등을 적으세요. 비밀번호는 입력하지 마세요.": "Include scope, exclusions or acceptance criteria. Leave out passwords.",
     "보낼 지시문 미리보기": "Preview instructions",
-    "복사한 내용을 검토하고 원하는 에이전트에 붙여넣으세요. 복사만으로 작업이 실행되거나 승인되지는 않습니다.": "Review before pasting into your agent. Copying does not run or approve work.",
+    "협업은 첫 단계에, 메시지는 선택한 모델의 전용 대화에 전달합니다. 전송 전에 확인하세요.": "The model receives the first workflow step or a draft in board chat. Review before sending.",
+    "지시할 모델": "Target model",
+    "협업 지시": "Assign workflow",
+    "메시지 전달": "Pass message",
+    "열린 창": "Open windows",
+    "창 접기": "Minimize",
+    "제목을 끌거나 방향키로 이동": "Drag the title or use arrow keys to move",
     "변경 확인": "Review changes",
-    "지시문 복사": "Copy instructions",
     "미기록": "Not recorded",
     "현재 상태": "Current status",
-    "열린 작업": "Open tasks",
+    "전체 카드": "All cards",
+    "검색·필터 결과": "Matching cards",
     "진행 중": "In progress",
     "사용자 판단": "Decision",
     "차단·보류": "On hold",
@@ -1591,7 +1597,7 @@ ENGLISH = {
     "브랜치 미확인": "Unknown branch",
     "버전 미확인": "Unknown revision",
     "로컬 변경 있음": "Local changes",
-    "열린 작업은 범위별 카드 수입니다. 사용자 판단과 완료 기록은 별도입니다. 완료는 명시된 기록만 집계합니다.": "Open tasks count cards by scope. Decisions and documented completions are counted separately.",
+    "검색과 상태 필터를 적용한 카드 수입니다. 접어 둔 카드도 포함합니다.": "Counts follow search and status filters, including folded cards.",
     "담당": "Owner",
     "조건": "Conditions",
     "세부 완료": "Steps done",
@@ -1627,8 +1633,6 @@ ENGLISH = {
     "주소의 프로젝트가 변경되었습니다. 이 탭을 닫고 작업 보드를 다시 여세요.": "The project at this address changed. Close this tab and reopen the board.",
     "최신 문서를 읽지 못했습니다. 마지막 표시 내용을 사용하지 마세요.": "Cannot load the latest documents. Do not use the previous information.",
     "갱신 중입니다. 잠시 후 다시 시도하세요.": "Refreshing. Try again shortly.",
-    "지시문을 복사했습니다.": "Instructions copied.",
-    "자동 복사를 사용할 수 없습니다. 선택된 내용을 직접 복사하세요.": "Copy the selected instructions manually.",
     "착수 가능": "Ready",
     "검토·검증": "Review",
     "예정·확인 필요": "Backlog",
@@ -1702,6 +1706,7 @@ def board_page(root, options):
     except OSError:
         panel = ""
     if panel:
+        panel = panel.replace("__BOARD_MODELS__", json.dumps(chat_module()["MODELS"]))
         workflow=Path(__file__).resolve().with_name("board_flow.html")
         if workflow.is_file():
             panel += workflow.read_text(encoding="utf-8").replace(
@@ -1789,6 +1794,8 @@ def serve_board(root, paths, port):
                         self.send_error(503, "Cannot refresh Git status.")
                         return
                     data = board_snapshot(root, paths, state, self.options())
+                    if chat and chat.flow and self.headers.get("X-Board-Restart")=="1":
+                        chat.flow.resume_view(self.headers.get("X-Board-View",""))
                 except (ValueError, OSError):
                     self.send_error(503, "Task documents are not readable.")
                     return
@@ -1980,8 +1987,8 @@ h1,h2,h3,p,dl{margin:0}h1{font-size:21px;letter-spacing:-.5px}h2{font-size:17px}
 header small,#sync{color:#c1d8e9;font-size:13px}.space{flex:1}button,input,select,textarea{font:inherit;color:inherit;border:1px solid #c5cfdb;background:#fff;border-radius:8px;padding:8px 12px;max-width:100%}
 button,select,summary{cursor:pointer}button{font-size:14px;font-weight:600}button:hover,button[aria-pressed=true]{background:#e7f3f2;border-color:#128375;color:#065c52}button:disabled{opacity:.65;cursor:default}
 :focus-visible{outline:3px solid #2f8ee9;outline-offset:3px}header button{background:transparent;border-color:#61788a}a,.link{color:#00675f;font-weight:600;text-decoration:underline;text-underline-offset:3px}
-#summary{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));background:white;border:1px solid #dbe2eb;border-radius:12px;padding:17px 0;margin-top:22px}
-.metric{padding:0 clamp(12px,2vw,32px);border-right:1px solid #dde4eb}.metric:last-child{border:0}.metric b{font-size:27px;display:block;line-height:1.25}.metric span{font-size:14px;color:#465972}.metric:nth-child(2) b{color:#096657}.metric:nth-child(3) b{color:#a14506}
+#summary{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));background:white;border:1px solid #dbe2eb;border-radius:12px;padding:17px 0;margin-top:22px}
+.metric{padding:0 clamp(7px,1vw,22px);overflow-wrap:anywhere;border-right:1px solid #dde4eb}.metric:last-child{border:0}.metric b{font-size:27px;display:block;line-height:1.25}.metric span{font-size:14px;color:#465972}.metric:first-child b{color:#096657}.metric[data-group=decision] b{color:#a14506}
 #notes{margin-top:9px}.tools{margin:22px 0 15px}.tools h2{margin-right:auto;font-size:20px}#search{min-width:260px}
 .warn{background:#fff2d7;color:#7d3902;border:1px solid #edc877;border-radius:8px;padding:12px 16px;margin:16px 0}.warn:empty{display:none}
 #lanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:18px;align-items:start;padding-bottom:48px}
@@ -1998,10 +2005,33 @@ button,select,summary{cursor:pointer}button{font-size:14px;font-weight:600}butto
 .card:hover{background:white;color:#152942}.card+.card{margin-top:10px}.key{font:700 14px/1.5 Consolas,monospace;color:var(--tone)}.pill{font-size:12px;padding:2px 7px;background:#edf1f5;border-radius:4px;font-weight:600;color:#3c526a}
 .title{display:block;font-size:16px;font-weight:600;letter-spacing:-.2px;margin:8px 0}.clip{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}.card .muted{display:block;margin:6px 0}.card .link{font-size:13px}.card .row:last-child{border-top:1px solid #e1e7ee;padding-top:10px;margin-top:11px}
 .gate{color:#8a4113}.primary{background:#00695d;color:white;border-color:#00695d}.primary:hover{background:#004e48;color:white}
-dialog{width:min(970px,96vw);max-height:92dvh;border:0;border-radius:12px;padding:0;color:inherit}dialog::backdrop{background:#0c1c30a8}
+dialog{width:min(970px,96vw);max-height:92dvh;border:0;border-radius:12px;padding:0;color:inherit}body:has(#windowList:not(:empty)) dialog[open]{max-height:calc(100dvh - 56px)!important}
+dialog[open]{position:fixed;inset:auto;margin:0;box-shadow:0 12px 44px #10294238,0 0 0 1px #9fb3c4}
+dialog[open][hidden]{display:none!important}
+.dc-move{cursor:move;touch-action:none;user-select:none}
+.dc-move:before{content:"⠿";color:#6a8192;margin-right:8px}
+.dc-min{flex:none;line-height:1.1}
+#windowList{position:fixed;bottom:6px;left:50%;transform:translateX(-50%);z-index:100;display:flex;gap:4px;max-width:96vw;overflow:auto;padding:4px;background:#17354a;border-radius:10px}
+#windowList:empty,body:has(main[hidden]) #windowList{display:none}
+#windowList button{font-size:13px;padding:5px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:66px;max-width:30vw;color:#17354a}
+#windowList button[aria-pressed=true]{background:#b7efe1}
+#modal footer{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#cardModel{max-width:min(330px,100%);min-width:0;font-size:14px}
+#modal footer label{font-size:13px;margin:0}
+#modal #notice:empty{min-width:0}
+#modal #notice:not(:empty){flex-basis:100%;order:-1}
+#modal #flowCard{margin-left:auto}
+@media(max-width:1050px){#summary{grid-template-columns:repeat(4,minmax(0,1fr));row-gap:12px}.metric:nth-child(4){border:0}}
+@media(max-width:600px){
+ #modal footer{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px}
+ #modal footer label{grid-column:1;grid-row:1;align-self:center;width:82px;line-height:1.1}
+ #cardModel{grid-column:1/-1;grid-row:1;width:calc(100% - 84px);max-width:none;margin-left:84px}
+ #modal #notice,#modal #latest{grid-column:1/-1;order:0}
+ #modal #flowCard{margin:0}
+ #modal #notice:empty{display:none}#modal .head h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#modal .head{flex-wrap:nowrap}#modal .head a,#modal .head button{flex:none}}
 .head,footer{position:sticky;background:white;z-index:1;padding:15px 22px;border-bottom:1px solid #dbe3ec;top:0}footer{top:auto;bottom:0;border-top:1px solid #dbe3ec;border-bottom:0}.inside{display:grid;grid-template-columns:1fr 1fr;gap:23px;padding:18px 22px}.inside>div{min-width:0}
 dt{font-weight:600}dd{margin:0 0 9px}dl{margin:15px 0;display:grid;grid-template-columns:95px 1fr;gap:5px}label{display:block;font-weight:600;margin:0 0 6px}textarea,#action{width:100%;margin-bottom:10px;font-size:14px;resize:vertical}#preview{background:#f3f6f9}pre{white-space:pre-wrap;font:inherit;font-size:14px}summary{font-weight:600;color:#245278}#notice{flex:1;font-size:14px}
-@media(max-width:780px){#summary{grid-template-columns:repeat(3,1fr);row-gap:16px}.metric{padding:0 9px}.metric:nth-child(3){border:0}.metric b{font-size:23px}.metric span{font-size:12px}.inside{grid-template-columns:1fr;padding:16px}#search{width:100%;min-width:0;order:3}.top{gap:8px}.top .space{display:none}#sync{width:100%}.head,footer{padding:11px 14px}.head h2{font-size:14px}.head{gap:6px}.head button{padding:6px 9px}.head a{font-size:13px}.tools{gap:6px}#filter{max-width:47%}.logo{display:none}h1{font-size:19px}}
+@media(max-width:780px){#summary{grid-template-columns:repeat(4,minmax(0,1fr));row-gap:12px}.metric{padding:0 9px}.metric b{font-size:23px}.metric span{font-size:12px}.inside{grid-template-columns:1fr;padding:16px}#search{width:100%;min-width:0;order:3}.top{gap:8px}.top .space{display:none}#sync{width:100%}.head,footer{padding:11px 14px}.head h2{font-size:14px}.head{gap:6px}.head button{padding:6px 9px}.head a{font-size:13px}.tools{gap:6px}#filter{max-width:47%}.logo{display:none}h1{font-size:19px}}
 .controls{display:flex;gap:8px;margin-left:auto;align-items:center}.controls button{white-space:nowrap}
 #start:enabled{background:#79ecce;color:#10384a;border-color:#79ecce}#start:enabled:hover{background:#acf6e3}
 .controls button:disabled{background:transparent;color:#adc0cf;border-color:#455f73;opacity:1}
@@ -2031,12 +2061,97 @@ dt{font-weight:600}dd{margin:0 0 9px}dl{margin:15px 0;display:grid;grid-template
 <div class="inside"><div><h3 id="title"></h3><dl id="fields"></dl><div id="steps"></div><details id="body"><summary>문서 상세 펼치기</summary><pre id="detail"></pre></details></div>
 <div><label for="action">지시할 내용</label><select id="action"><option value="">상태에 맞는 다음 단계</option><option>조건이 충족된 범위만 이어서 진행해 주세요.</option><option>기존 근거를 보존하고 같은 ID로 재검증해 주세요.</option><option>이 작업은 보류하고 재개 조건과 담당을 기록해 주세요.</option><option>아래 요청에 따라 우선순위를 조정해 주세요.</option><option>아래 답변을 해당 질문과 대상 작업에 반영해 주세요.</option></select>
 <label for="extra">내 답변 또는 추가 조건</label><textarea id="extra" rows="3" placeholder="승인 범위, 제외할 일, 완료 기준 등을 적으세요. 비밀번호는 입력하지 마세요."></textarea>
-<label for="preview">보낼 지시문 미리보기</label><textarea id="preview" rows="11" readonly></textarea><p class="muted">복사한 내용을 검토하고 원하는 에이전트에 붙여넣으세요. 복사만으로 작업이 실행되거나 승인되지는 않습니다.</p></div></div>
-<footer><span id="notice" role="status"></span><button id="latest" hidden>변경 확인</button><button id="chatCard">AI 대화</button><button class="primary" id="copy">지시문 복사</button></footer></dialog>
+<label for="preview">보낼 지시문 미리보기</label><textarea id="preview" rows="11" readonly></textarea><p class="muted">협업은 첫 단계에, 메시지는 선택한 모델의 전용 대화에 전달합니다. 전송 전에 확인하세요.</p></div></div>
+<footer><label for="cardModel">지시할 모델</label><select id="cardModel"></select>
+<span id="notice" role="status"></span><button id="latest" hidden>변경 확인</button>
+<button class="primary" id="flowCard" disabled>협업 지시</button><button id="chatCard" disabled>메시지 전달</button></footer></dialog>
+<nav id="windowList" aria-label="열린 창"></nav>
 <script>
 "use strict";
 const $=id=>document.getElementById(id), groups=__GROUPS__, modal=$("modal");
 const node=(tag,text,cls)=>{const el=document.createElement(tag);el.textContent=text;if(cls)el.className=cls;return el};
+// Keep the board, card, chat, editor and workflow independently reachable.
+const windowsOpen=[],dock=$("windowList");
+const windowSize=new ResizeObserver(entries=>{
+ for(const {target:d} of entries)if(d.open&&!d.hidden)placeWindow(d,d.offsetLeft,d.offsetTop);
+});
+function topWindow(){return windowsOpen.filter(d=>d.open&&!d.hidden).at(-1)}
+function windowTabs(){
+ dock.replaceChildren();
+ const front=topWindow();
+ for(const [index,d] of windowsOpen.entries()){
+  d.style.zIndex=String(20+index);
+  if(!d.open||windowsOpen.length===1&&!d.hidden)continue;
+  const b=node("button",d.dataset.caption);
+  b.title=b.textContent;b.setAttribute("aria-pressed",String(front===d));
+  b.onclick=()=>raiseWindow(d,true);
+  dock.append(b);
+ }
+}
+function placeWindow(d,x,y){
+ const margin=4,manual=d.dataset.moved==="yes",bottom=dock.childElementCount?46:0;
+ const right=innerWidth-(manual?Math.min(d.offsetWidth,175):d.offsetWidth)-margin;
+ const low=innerHeight-(manual?Math.min(d.offsetHeight,94):d.offsetHeight)-margin-bottom;
+ d.style.left=Math.max(margin,Math.min(right,x))+"px";
+ d.style.top=Math.max(margin,Math.min(low,y))+"px";
+}
+function raiseWindow(d,focus=false){
+ if(!d.open)return;
+ if(d!==topWindow()){
+  d.hidden=false;
+  const i=windowsOpen.indexOf(d);
+  if(i>=0)windowsOpen.splice(i,1);
+  windowsOpen.push(d);windowTabs();
+ }
+ placeWindow(d,d.offsetLeft,d.offsetTop);
+ if(focus)d.querySelector(".dc-move").focus({preventScroll:true});
+}
+function showWindow(d,handle,title){
+ d.dataset.caption=title;
+ if(d.open){raiseWindow(d,true);windowTabs();return}
+ if(!handle.classList.contains("dc-move")){
+  handle.tabIndex=0;handle.classList.add("dc-move");
+  handle.title="제목을 끌거나 방향키로 이동";
+  const min=node("button","−","dc-min");min.title="창 접기";min.setAttribute("aria-label",min.title);
+  handle.after(min);
+  min.onclick=()=>{d.hidden=true;windowTabs();topWindow()?.querySelector(".dc-move").focus({preventScroll:true})};
+  let drag;
+  handle.onpointerdown=e=>{
+   if(e.button!==0)return;
+   drag=[e.clientX-d.offsetLeft,e.clientY-d.offsetTop];handle.setPointerCapture(e.pointerId);
+  };
+  handle.onpointermove=e=>{
+   if(drag&&handle.hasPointerCapture(e.pointerId)){
+    d.dataset.moved="yes";placeWindow(d,e.clientX-drag[0],e.clientY-drag[1]);
+   }
+  };
+  handle.ondblclick=()=>{delete d.dataset.moved;placeWindow(d,(innerWidth-d.offsetWidth)/2,(innerHeight-d.offsetHeight)/2)};
+  handle.onkeydown=e=>{
+   const delta={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]}[e.key];
+   if(delta){e.preventDefault();d.dataset.moved="yes";placeWindow(d,d.offsetLeft+delta[0]*24,d.offsetTop+delta[1]*24)}
+  };
+  for(const type of ["pointerdown","focusin"])d.addEventListener(type,()=>{if(topWindow()!==d)raiseWindow(d)},true);
+  windowSize.observe(d);
+  d.addEventListener("close",()=>{
+   if(d.open)return;
+   if(d.classList.contains("dc-image-edit"))windowSize.unobserve(d);
+   const i=windowsOpen.indexOf(d);
+   if(i>=0)windowsOpen.splice(i,1);
+   windowTabs();
+   if(!document.activeElement.closest("dialog[open]"))topWindow()?.querySelector(".dc-move").focus({preventScroll:true});
+  });
+ }
+ delete d.dataset.moved;d.hidden=false;d.show();raiseWindow(d);
+ const shift=(windowsOpen.length-1)*24;
+ placeWindow(d,d.id==="chat"?innerWidth-d.offsetWidth-16:(innerWidth-d.offsetWidth)/2+shift,(innerHeight-d.offsetHeight)/2+shift);
+ windowTabs();
+}
+window.addEventListener("resize",()=>{for(const d of windowsOpen)if(!d.hidden)placeWindow(d,d.offsetLeft,d.offsetTop)});
+document.addEventListener("keydown",e=>{
+ if(e.key==="Escape"&&!e.defaultPrevented&&!e.repeat&&!e.isComposing&&topWindow()){
+  e.preventDefault();topWindow().close();
+ }
+});
 const control=document.querySelector('meta[name="board-control"]').content;
 const project="__BOARD_PROJECT__", tab="__BOARD_TAB__";
 const post=(path,signal)=>fetch(path,{method:"POST",keepalive:true,signal,headers:{"X-Board-Control":control,"X-Board-View":tab}});
@@ -2126,28 +2241,31 @@ $("preferences").onsubmit=async event=>{
 };
 function paint(){
  showLanguage(data.language);
- const rows=data.cards, count=g=>rows.filter(c=>c.group===g).length, open=rows.filter(c=>!["decision","done"].includes(c.group));
  $("overview").hidden=!data.overview;
  $("phase").textContent="현재 상태  ·  "+data.overview.split("\n")[0].replace(/^[-*] +/,"");
  $("current").textContent=data.overview;
- const metrics=[["열린 작업",open.length],["진행 중",count("active")],["사용자 판단",count("decision")],["차단·보류",count("waiting")],["완료 기록",count("done")]];
- $("summary").replaceChildren(...metrics.map(([name,value])=>{const box=node("div","","metric");box.append(node("span",name),node("b",String(value)));return box}));
  $("project").textContent=document.title=data.project+" · 작업 칸반";
  $("revision").textContent=(data.branch||"브랜치 미확인")+"  /  "+(data.revision||"버전 미확인")+(data.dirty?"  · 로컬 변경 있음":"");
- $("notes").textContent="열린 작업은 범위별 카드 수입니다. 사용자 판단과 완료 기록은 별도입니다. 완료는 명시된 기록만 집계합니다.";
+ $("notes").textContent="검색과 상태 필터를 적용한 카드 수입니다. 접어 둔 카드도 포함합니다.";
  $("warnings").replaceChildren(...data.warnings.map(w=>node("p",w)));
- const f=$("filter"), prev=f.value;
- f.replaceChildren(new Option("모든 상태",""),...groups.map(([g,label])=>new Option(label+" ("+count(g)+")",g)));f.value=prev;
  render();
 }
 function render(){
  if(!data)return;
  const view=$("lanes"), query=queryText(), focus=document.activeElement;
+ const f=$("filter"),prev=f.value, buckets=new Map(groups.map(([g])=>[g,[]]));
+ for(const c of data.cards){
+  if(!query||(c.original+" "+c.instruction).toLowerCase().includes(query)||c.steps.some(s=>s.text.toLowerCase().includes(query)))buckets.get(c.group)?.push(c);
+ }
+ f.replaceChildren(new Option("모든 상태",""),...groups.map(([g,label])=>new Option(label+" ("+buckets.get(g).length+")",g)));f.value=prev;
+ const visible=groups.map(([g,label])=>[g,label,prev&&prev!==g?[]:buckets.get(g)]);
+ const total=visible.reduce((sum,[,,items])=>sum+items.length,0);
+ const metrics=[["all",query||prev?"검색·필터 결과":"전체 카드",total],...visible.map(([g,label,items])=>[g,label,items.length])];
+ $("summary").replaceChildren(...metrics.map(([g,name,value])=>{
+  const box=node("div","","metric");box.dataset.group=g;box.append(node("span",name),node("b",String(value)));return box;
+ }));
  view.replaceChildren();
- for(const [g,label] of groups){
-  if($("filter").value&&$("filter").value!==g)continue;
-  const items=data.cards.filter(c=>c.group===g&&(!query||(c.original+" "+c.instruction).toLowerCase().includes(query)||
-   c.steps.some(s=>s.text.toLowerCase().includes(query))));
+ for(const [g,label,items] of visible){
   if(!items.length)continue;
   const lane=node("section","","lane "+g), heading=node("h2",""), cards=node("div","","lane-cards");
   cards.id="cards-"+g;
@@ -2177,6 +2295,7 @@ function restoreBoardFocus(previous){
  (visible||$("search")).focus({preventScroll:true});
 }
 function show(c,b,keep=false){
+ if(selected&&!keep)saveCardDraft();
  selected=c;opener=b;stale=false;
  const label=groups.find(pair=>pair[0]===c.group)[1];
  $("task").textContent=c.id+" · "+label+" · "+c.source.toUpperCase();
@@ -2190,9 +2309,13 @@ function show(c,b,keep=false){
  showSteps(c);
  $("body").hidden=!c.detail;$("body").open=c.group==="decision";
  $("detail").textContent=c.detail;
- if(!keep){$("extra").value="";$("action").selectedIndex=0}
+ if(!keep){
+  const draft=cardDrafts.get(c.chatKey);
+  $("extra").value=draft?.extra||"";$("action").selectedIndex=draft?.action||0;
+  $("cardModel").value=draft?.model||"";
+ }
  $("latest").hidden=true;
- preview();if(!modal.open)modal.showModal();modal.scrollTop=0;
+ preview();showWindow(modal,$("task"),c.id);modal.scrollTop=0;
 }
 function preview(){
  if(!selected)return;
@@ -2201,8 +2324,7 @@ function preview(){
  if(extra)text.push("내 요청 · "+extra);
  text.push("외부 변경·배포는 별도의 명시적 승인 범위를 지켜 주세요.","",selected.instruction);
  $("preview").value=text.join("\n");
- $("copy").disabled=need||stale||!healthy;
- $("chatCard").disabled=stale||!healthy;
+ $("flowCard").disabled=$("chatCard").disabled=need||stale||!healthy;
  $("notice").textContent=!healthy?"최신 현황을 확인할 수 없습니다.":stale?"원문이 바뀌었습니다. 최신 내용을 확인하세요.":need?"구체적인 답변이나 우선순위를 입력하세요.":"";
 }
 function current(){
@@ -2212,7 +2334,7 @@ async function load(fresh=false,restarting=false){
  if(leaving||stopped||loading)return false;
  const request=loading=new AbortController();
  try{
-  const reply=await fetch("/board.json",{signal:request.signal,cache:"no-store",headers:{"X-Board-View":tab,"X-Board-Project":project,"X-Board-Refresh":fresh?"1":"0"}});
+  const reply=await fetch("/board.json",{signal:request.signal,cache:"no-store",headers:{"X-Board-View":tab,"X-Board-Project":project,"X-Board-Refresh":fresh?"1":"0","X-Board-Restart":restarting?"1":"0"}});
   if(reply.status===409)throw Error("project");
   if(!reply.ok)throw Error();
   const text=await reply.text(), changed=text!==prior, recovered=!healthy;
@@ -2226,6 +2348,7 @@ async function load(fresh=false,restarting=false){
    data=next;paint();prior=text;
   }
   healthy=true;$("error").textContent="";
+  window.syncRoom?.();
   if(modal.open&&(changed||recovered)){
    const match=current();
    stale=!match||JSON.stringify(match)!==JSON.stringify(selected);
@@ -2238,18 +2361,27 @@ async function load(fresh=false,restarting=false){
   healthy=false;$("sync").textContent="갱신 중단";$("error").textContent=e.message==="locale"?"다른 탭에서 언어를 변경했습니다. 새로고침하세요.":e.message==="project"?"주소의 프로젝트가 변경되었습니다. 이 탭을 닫고 작업 보드를 다시 여세요.":"최신 문서를 읽지 못했습니다. 마지막 표시 내용을 사용하지 마세요.";preview();return false;
  }finally{if(loading===request)loading=null}
 }
-$("copy").onclick=async()=>{
+const cardDrafts=new Map();
+function saveCardDraft(){
+ if(!selected)return;
+ const k=selected.chatKey;
+ cardDrafts.delete(k);
+ cardDrafts.set(k,{extra:$("extra").value,action:$("action").selectedIndex,model:$("cardModel").value});
+ if(cardDrafts.size>32)cardDrafts.delete(cardDrafts.keys().next().value);
+}
+async function routeCard(open){
+ const card=selected;
  if(loading){$("notice").textContent="갱신 중입니다. 잠시 후 다시 시도하세요.";return}
- if(!await load(true)||$("copy").disabled||!modal.open)return;
- try{await navigator.clipboard.writeText($("preview").value);$("notice").textContent="지시문을 복사했습니다."}
- catch{$("preview").focus();$("preview").select();$("notice").textContent="자동 복사를 사용할 수 없습니다. 선택된 내용을 직접 복사하세요."}
-};
+ if(!await load(true)||card!==selected||$("chatCard").disabled||!modal.open||stopped||stopping)return;
+ const [vendor,model]=$("cardModel").value.split(":");
+ open(card,vendor?{vendor,model}:null,$("preview").value);
+}
 $("latest").onclick=()=>{const match=current();if(match)show(match,opener,true)};
 $("action").onchange=$("extra").oninput=preview;
 function filterCards(){searchFolds.clear();render()}
 $("search").oninput=$("filter").onchange=filterCards;
 $("clear").onclick=()=>{$("search").value=$("filter").value="";filterCards()};
-$("close").onclick=()=>modal.close();modal.onclose=()=>{selected=null;restoreBoardFocus(opener)};
+$("close").onclick=()=>modal.close();modal.onclose=()=>{if(modal.open)return;saveCardDraft();selected=null;if(!topWindow())restoreBoardFocus(opener)};
 $("reload").onclick=()=>data&&$("error").textContent.includes("다른 탭에서 언어를 변경했습니다. 새로고침하세요.")?location.reload():load(true);
 let poll,leaving=false,stopping=false;
 const stopError=node("div","","error");
@@ -2286,6 +2418,7 @@ $("stop").onclick=()=>{
  post("/board-suspend",request.signal).then(async response=>{
   if(!response.ok||await response.text()!=="ok")throw Error();
   stopped=true;healthy=false;
+  for(const w of windowsOpen.slice().reverse())w.close();
   $("sync").textContent="종료됨 · 시작을 누르면 다시 열립니다.";
  }).catch(()=>{
   stopError.textContent="종료를 확인하지 못했습니다. 종료를 다시 누르거나 실행 현황에서 협업을 중단하세요.";

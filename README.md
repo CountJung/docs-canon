@@ -41,6 +41,8 @@ Use `python3` if needed. Replace `--board ensure` with `--init --dry-run` to pre
 - **Daily work** — Pick a card, review the next action and choose **Assign workflow**. In **Settings**, add, remove or reorder steps. Choose each agent, model, installed skill and rework target. A card can override the project default, which can override your personal default.
 - **Handoff** — Keep one ID when moving work into a waiting state or reopening it. The checker detects broken links, missing evidence and dependency problems. Commit the shared Markdown so teammates can open their own board from the same revision.
 
+On the development branch, choose a model on a card. **Pass message** prepares a board chat draft. **Assign workflow** applies the model to the first step. Leave files blank for local suggestions, check **Preview sharing**, then select **Run instructions**. You can drag windows by their titles and switch between them.
+
 ### Try a review loop
 
 | Step | Example assignment | Result |
@@ -102,6 +104,8 @@ python -I -B -S -X utf8 "$HOME/.claude/skills/docs-canon/scripts/check_docs.py" 
 - **처음 여는 프로젝트** — 기존 작업 목록부터 찾습니다. 없으면 `docs/TODO.md`, `docs/STATUS.md`, `docs/README.md` 중 누락된 파일만 만듭니다. 에이전트가 프로젝트 구현과 문서를 대조해 작업 후보를 확인합니다.
 - **작업 지시** — 카드에서 다음 행동을 확인하고 **협업 지시**를 누릅니다. **협업 설정**에서 단계를 추가·삭제·이동하고 담당, 모델, 스킬, 수정 요청을 받을 작업자를 지정합니다. 카드 설정, 프로젝트 설정, 내 기본값 순으로 우선합니다.
 - **인수인계** — 보류했다가 다시 시작하거나 완료한 항목을 재점검할 때도 같은 ID를 씁니다. 검사기가 깨진 링크, 완료 근거 누락, 선행 작업 문제를 찾습니다. 팀원이 같은 상태를 보도록 Markdown을 Git으로 공유합니다.
+
+개발 브랜치에서는 카드에서 모델을 고릅니다. **메시지 전달**은 전용 대화 초안을 만들고, **협업 지시**는 첫 단계에 모델을 적용합니다. 파일 선택을 비워 두면 관련 파일을 제안합니다. **공유 범위 확인** 후 **지시 수행**을 누르세요. 제목을 끌어 창을 옮기고 아래 목록에서 창을 전환할 수 있습니다.
 
 ### 검토 후 재작업 예시
 

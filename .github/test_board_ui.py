@@ -1,5 +1,6 @@
 """Real loopback UI with synthetic files. Stop at preview. No provider access."""
 import json
+import re
 from pathlib import Path
 import runpy
 import socket
@@ -19,11 +20,31 @@ def exercise(browser, url, locale):
     page.set_default_timeout(6500)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def block_delivery(route):
+        if route.request.post_data_json.get("action") in ("send", "flow-start"):
+            errors.append("Unexpected provider dispatch")
+            route.abort()
+        else:
+            route.continue_()
+
+    page.route(re.compile(r"/board-(chat|flow)$"), block_delivery)
     page.goto(url)
     find = page.locator
+    # Dashboard, status filter, search and lanes share the same scope.
+    total = find('.metric[data-group="all"] b')
+    expect(total).to_have_text("2")
+    find("#search").fill("UI-2")
+    expect(total).to_have_text("1")
+    expect(find(".card")).to_have_count(1)
+    find("#filter").select_option("ready")
+    expect(total).to_have_text("0")
+    expect(find(".card")).to_have_count(0)
+    find("#clear").click()
     lane = find(".lane-toggle").first
     lane.click()
     expect(lane).to_have_attribute("aria-expanded", "false")
+    expect(total).to_have_text("2")
     page.reload()
     expect(lane).to_have_attribute("aria-expanded", "false")
     lane.click()
@@ -38,8 +59,38 @@ def exercise(browser, url, locale):
     expect(find("#stepMiddle")).to_be_hidden()
     find(".steps-toggle").click()
     expect(find("#stepMiddle")).to_be_visible()
+    expect(find("#copy")).to_have_count(0)
+    find("#extra").fill("Only this card")
+    find("#cardModel").select_option("claude:sonnet")
+    find("#chatCard").click()
+    expect(find("#chatModel")).to_have_value("sonnet")
+    expect(find("#vendor")).to_have_value("claude")
+    expect(find("#message")).to_have_value(find("#preview").input_value())
+    expect(find("#send")).to_be_disabled()
+    # Click a visible part of the card behind chat. Move it by pointer and keyboard.
+    title = find("#task")
+    before = title.bounding_box()
+    title.hover()
+    page.mouse.down()
+    page.mouse.move(before["x"] + before["width"]/2 + 45, before["y"] + 20, steps=5)
+    page.mouse.up()
+    assert title.bounding_box()["x"] > before["x"] + 25
+    title.press("ArrowLeft")
+    assert title.bounding_box()["x"] < before["x"] + 40
+    expect(find("#chat")).to_be_visible()
+    find("#windowList button").first.click()
+    find("#message").fill(find("#message").input_value() + "\nMy notes")
+    find("#chat .dc-min").click()
+    expect(find("#chat")).to_be_hidden()
+    find("#extra").fill("Only this card, amended")
+    find("#chatCard").click()
+    expect(find("#message")).to_have_value(find("#preview").input_value() + "\nMy notes")
+    find("#chat .dc-min").click()
     find("#flowCard").click()
+    expect(find('#fSteps [data-node-id="n1"] [data-field="model"]')).to_have_value("sonnet")
+    expect(find("#fStart")).to_be_disabled()
     find("#fTemplate").select_option("thorough")
+    expect(find('#fSteps [data-node-id="n1"] [data-field="model"]')).to_have_value("sonnet")
     toggle = find("#fMiddle")
     expect(toggle).to_have_attribute("aria-expanded", "false")
     toggle.click()
@@ -62,18 +113,57 @@ def exercise(browser, url, locale):
     find('#grants [data-recipient="n1"]').last.select_option("read")
     find(".dc-thumb").first.click()
     expect(find(".dc-image-edit")).to_be_visible()
+    expect(find("#fPreview")).to_be_disabled()
     find(".dc-image-edit button.primary").click()
     find("#fPreview").click()
     expect(find("#fStart")).to_be_disabled()
     expect(find("#fBody")).to_contain_text("src/example.py")
     expect(find("#fBody .dc-thumb")).to_have_count(1)
     expect(find("#fBody")).not_to_contain_text("--board ensure")
+    expect(find("#fBody")).to_contain_text("Sonnet")
+    find("#fConsent").check()
+    expect(find("#fStart")).to_be_disabled()
+    find("#fCredits").check()
+    if find("#fDerived").count():
+        find("#fDerived").check()
+    expect(find("#fStart")).to_be_enabled()
+    find("#fTab-edit").click()
+    expect(find("#fStart")).to_be_disabled()
     find("#fClose").click()
     find("#close").click()
+    # Second card starts with a clean draft, discovers matching files locally,
+    # and cannot run on the first card's approval.
+    find(".card").last.click()
+    expect(find("#extra")).to_have_value("")
+    expect(find("#cardModel")).to_have_value("")
+    find("#extra").fill("Update src/example.py")
+    find("#flowCard").click()
+    expect(find("#grants .f-unit")).to_have_count(0)
+    find("#fPreview").click()
+    expect(find("#fAdjust")).to_be_visible()
+    expect(find("#fConsent")).not_to_be_checked()
+    expect(find("#fStart")).to_be_disabled()
+    find("#fAdjust").click()
+    expect(find('#grants [data-recipient="n2"]')).to_have_value("edit")
+    expect(find("#suggestFiles")).not_to_be_checked()
+    page.keyboard.press("Escape")
+    expect(find("#flow")).to_be_hidden()
+    expect(find("#modal")).to_be_visible()
+    find("#close").click()
+    find("#windowList button").first.click()
+    expect(find("#message")).to_have_value(re.compile("Only this card"))
+    find("#exitChat").click()
     page.set_viewport_size({"width": 375, "height": 740})
     find("#fileToggle").click()
     expect(find("#fileClose")).to_be_in_viewport()
     find("#fileClose").click()
+    find(".card").first.click()
+    expect(find("#cardModel")).to_be_in_viewport()
+    expect(find("#chatCard")).to_be_in_viewport()
+    assert find("#cardModel").bounding_box()["width"] > 185
+    find("#flowCard").click()
+    expect(find("#fPreview")).to_be_in_viewport()
+    expect(find("#fStart")).to_be_in_viewport()
     assert not errors, errors
     page.close()
 
@@ -90,7 +180,9 @@ def main():
         (project / "docs/TODO.md").write_text(
             "# Tasks\n\n| Status | ID | Task | Next | Owner | Acceptance | Evidence |\n"
             "| --- | --- | --- | --- | --- | --- | --- |\n"
-            "| Ready | [UI-1](#ui-1) | Example | Inspect | Tester | Works | Pending |\n\n"
+            "| Ready | [UI-1](#ui-1) | Example | Inspect | Tester | Works | Pending |\n"
+            "| Backlog | [UI-2](#ui-2) | Layout | Inspect | Tester | Works | Pending |\n\n"
+            "### UI-2\n\nInspect the layout.\n\n"
             "### UI-1\n\n" + "".join(f"- [ ] Check example number {i}\n" for i in range(9)),
             encoding="utf8")
         with socket.socket() as sock:

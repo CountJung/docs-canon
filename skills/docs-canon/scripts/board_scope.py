@@ -2,6 +2,7 @@
 import hashlib
 import os
 from pathlib import Path
+import re
 import runpy
 import secrets
 import subprocess
@@ -33,7 +34,7 @@ class Sharing:
         self.need(result.returncode in (0,1),"path")
         return {os.fsdecode(v) for v in result.stdout.split(b"\0") if v}
 
-    def browse(self,data):
+    def browse(self,data,*,rank=None):
         name=data.get("folder","")
         self.need(isinstance(name,str),"path")
         folder=self.safe_path(name,folder=True) if name else self.root
@@ -44,7 +45,7 @@ class Sharing:
         results=[]
         queue=[folder]
         inspected=0
-        while queue and inspected<10000 and len(results)<=offset+120:
+        while queue and inspected<10000 and (rank or len(results)<=offset+120):
             # Filter a whole breadth of directories per Git invocation. Do not
             # descend into ignored subtrees or spawn one process per folder.
             batch={}
@@ -81,12 +82,75 @@ class Sharing:
             for key in sorted(batch,key=lambda k:(not batch[k],k.casefold())):
                 if key in skip:
                     continue
-                if query and batch[key]:
+                if (query or rank) and batch[key]:
                     queue.append(self.root/key)
-                if not query or query in key.casefold():
+                if rank:
+                    if not batch[key]:
+                        score=rank(key)
+                        if score:
+                            results.append((-score,key))
+                elif not query or query in key.casefold():
                     results.append(dict(name=key,folder=batch[key]))
+        if rank:
+            return [key for _,key in sorted(results)]
         return dict(items=results[offset:offset+120],more=len(results)>offset+120,
                     limited=inspected>=10000)
+
+    def candidates(self,task,listed,spec,limit,budget):
+        """Rank names locally. Never grant extra rights on a user-selected path."""
+        remaining=limit-len(listed)
+        if remaining<=0:
+            return []
+        reserved={r["name"].casefold() for r in listed}
+        query=task.casefold().replace("\\","/")
+        words=set(re.findall(r"[^\W_]{3,}",query))
+        words-=set(("the and for this with you task tasks project docs src test tests todo status history readme "
+                    "board user work file files code main index data next ready owner evidence updated scope "
+                    "review current document changes local branch instructions approval source pending action").split())
+        def rank(name):
+            if name.casefold() in reserved:
+                return 0
+            path=Path(name.casefold())
+            if name.casefold() in query:
+                return 100
+            if path.name in query:
+                return 80
+            tokens=set(re.findall(r"[^\W_]{3,}",path.stem))
+            return len(tokens & words)
+        candidates=self.browse({},rank=rank)
+        # A specific new path in the request can be prepared as an empty draft.
+        # No directory creation, guessing a target, or writing during preview.
+        for clause in re.split(r"[\n,;!?]|[.](?=\s|$)",task.replace("\\","/"))[:120]:
+            if not re.search(r"(?i)\b(?:add|create|new)\b|생성|추가|새 파일",clause):
+                continue
+            paths=re.findall(r"(?<![\w./:-])(?:[\w-]+/)*[\w.-]+\.\w+(?![\w./-])",clause)
+            # Multiple names in one clause are ambiguous (e.g. create X from Y).
+            if len(paths)!=1:
+                continue
+            name=paths[0]
+            if (name.casefold() not in reserved and name not in candidates
+                    and not any(Path(k).name.casefold()==name.casefold() for k in candidates)):
+                candidates.append(name)
+        access={n["id"]:n["access"] for n in spec["nodes"]}
+        edit="edit" in access.values()
+        extra=[]
+        for name in candidates[:24]:
+            if name.casefold() in reserved:
+                continue
+            row=dict(name=name,edit=edit,access=access)
+            try:
+                _,text,_=self.inventory([row])
+            except (self.deny,OSError,UnicodeError):
+                continue
+            size=len(text[name])
+            if size>budget:
+                continue
+            budget-=size
+            reserved.add(name.casefold())
+            extra.append(row)
+            if len(extra)>=min(remaining,6):
+                break
+        return extra
 
     def upload(self,session,data):
         now=time.monotonic()
@@ -126,8 +190,6 @@ class Sharing:
                 if right=="edit":
                     self.need(nodes[k]["access"]=="edit","scope")
                     writers[k].append(row["name"])
-        for k,n in nodes.items():
-            self.need(n["access"]!="edit" or writers[k],"scope")
         images=data.get("images",[])
         self.need(isinstance(images,list) and len(images)<=4,"image")
         assets={}

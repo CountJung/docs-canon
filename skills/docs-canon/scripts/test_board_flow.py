@@ -350,6 +350,76 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse((self.root/"outside.py").exists())
 
 
+    def test_automatic_scope_review_rework_and_apply(self):
+        self.data.update(task="Update case.py",files=[])
+        preview=self.call("preview")
+        self.assertEqual(preview["editable"],["case.py"])
+        self.assertEqual(preview["rights"]["n3"]["writable"],[])
+        with self.assertRaisesRegex(chat.Refused,"consent"):
+            self.call("start",key=preview["key"],confirmed=False)
+        with self.assertRaisesRegex(chat.Refused,"stale"):
+            self.call("start",key=preview["key"],auto=False)
+        self.begin()
+        job=self.wait()
+        self.assertEqual((job["state"],job["retries"]),("approval",1))
+        self.assertEqual(self.file.read_bytes(),b"\xef\xbb\xbfanswer = 0\r\n")
+        self.call("apply",diffKey=job["diffKey"],apply=True)
+        self.assertEqual(self.file.read_bytes(),b"\xef\xbb\xbfanswer = 2\r\n")
+
+    def test_automatic_scope_preserves_exclusions_and_explicit_reference(self):
+        for name in ("settings.json","secret.md","other.py","bad.py","note.md"):
+            (self.root/name).write_text("password=example" if name=="bad.py" else "safe",encoding="utf8")
+        self.data.update(auto=True,task="Check settings.json secret.md other.py bad.py note.md case.py",
+                         files=[dict(name="case.py",edit=False,access={"n3":"read"})])
+        first=self.call("preview")
+        self.assertEqual(set(first["editable"]),{"note.md","other.py"})
+        self.assertNotIn("case.py",first["rights"]["n2"]["files"])
+        self.assertIn("case.py",first["rights"]["n3"]["files"])
+        (self.root/"other.py").write_text("changed",encoding="utf8")
+        with self.assertRaisesRegex(chat.Refused,"stale"):
+            self.call("start",key=first["key"])
+        self.assertFalse(self.calls)
+
+    def test_automatic_scope_no_match_proposes_without_writes(self):
+        self.data.update(files=[],task="Recommend a layout")
+        self.assertEqual(self.call("preview")["inputs"],{})
+        self.respond=lambda b: (dict(summary="propose a path",edits=[]) if b["stage"]["kind"]=="work"
+                                else dict(summary="ok",verdict="pass"))
+        self.begin()
+        self.assertEqual(self.wait()["state"],"complete")
+        self.assertFalse(self.calls[1][2]["writable"])
+
+    def test_automatic_scope_cannot_expand_explicit_edits(self):
+        with self.assertRaisesRegex(chat.Refused,"scope"):
+            self.call("preview",auto=True)
+        self.assertFalse(self.calls)
+
+    def test_stop_during_discovery_prevents_late_dispatch_even_after_restart(self):
+        self.data.update(files=[],task="Update case.py")
+        preview=self.call("preview")
+        original=self.flow.suggest
+        def interrupted(data):
+            self.flow.stop_view("")
+            self.flow.resume_view("")
+            return original(data)
+        with patch.object(self.flow,"suggest",side_effect=interrupted):
+            with self.assertRaisesRegex(chat.Refused,"offline"):
+                self.call("start",key=preview["key"])
+        self.assertFalse(self.calls)
+        self.assertIsNone(self.flow.job)
+        self.flow.stop_view("")
+        with self.assertRaisesRegex(chat.Refused,"offline"):
+            self.call("start",key=preview["key"])
+        self.flow.resume_view("")
+        self.assertEqual(self.call("preview")["key"],preview["key"])
+
+    def test_automatic_scope_new_path_is_only_a_draft(self):
+        self.data.update(files=[],task="Create result.py.\nReview prior.py")
+        self.assertEqual(self.call("preview")["editable"],["result.py"])
+        self.assertFalse((self.root/"result.py").exists())
+        self.assertEqual(self.call("preview",auto=False)["editable"],[])
+        self.assertFalse(self.calls)
+
     def test_settings_extensions_and_mixed_endings(self):
         for name in ["settings.json","config.yaml","Settings.local.json","config.dev.toml","secrets.xml"]:
             with self.assertRaisesRegex(chat.Refused,"path"):

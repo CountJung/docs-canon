@@ -1,5 +1,39 @@
 # Version history
 
+## Unreleased
+
+The Windows package checks passed 186 tests. Local Chromium covered English and Korean at desktop and mobile widths. Workflow replies were simulated. No subscription messages were sent.
+
+### BOARD-4 — Route a card to the selected agent and model (Done)
+
+- Owner: Maintainer
+- Evidence: Card and model routing passed in both languages. A repeated handoff preserved the user’s notes and the workflow kept its first model after a template change.
+
+### FLOW-3 — Review the sharing scope before running a workflow (Done)
+
+- Owner: Maintainer
+- Evidence: Sharing checks passed. The execution button stayed disabled until all relevant confirmations were checked. Changing the scope invalidated approval. Stopping a tab during discovery prevented a late start.
+
+### FLOW-4 — Make reference and editable files optional (Done)
+
+- Owner: Maintainer
+- Evidence: File scope tests passed. Local selection preserved explicit read access. Tests covered ignored or sensitive files, no match, a proposed new path, preview changes and reviewed edits before applying.
+
+### BOARD-5 — Move and switch between open board windows (Done)
+
+- Owner: Maintainer
+- Evidence: Pointer and keyboard movement, focus switching, minimization, Escape and isolated drafts passed. The narrow screen keeps model selection above the two actions.
+
+### SKILL-1 — Preserve reusable fixes in relevant skills (Done)
+
+- Owner: Maintainer
+- Evidence: The document checks passed. The entry point and task checklist link to the existing skill update and new project skill procedure. Reviewed first discovery, duplicate, permission and repeat cases.
+
+### BOARD-6 — Match dashboard totals with the current lanes (Done)
+
+- Owner: Maintainer
+- Evidence: Browser count checks passed. The working project displayed 16 cards across two populated lanes during verification. Search, filtering, zero results and folded columns matched the dashboard.
+
 ## v1.4.6
 
 [Hosted verification](https://github.com/CountJung/docs-canon/actions/runs/50748196252) ran against package commit `296b933`. Chromium, Firefox and WebKit passed the browser checks. Provider replies were simulated. No subscription messages were sent.

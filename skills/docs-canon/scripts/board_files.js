@@ -1,6 +1,7 @@
  // One in-memory tray. Opening a card transfers its selection exactly once.
  const purpose={reference:T("참고","Reference"),original:T("원본 화면","Original"),current:T("현재 화면","Current"),error:T("오류 증상","Error")};
  const tray=[], attached=[];
+ let suggestFiles=true;
  function resetRecipients(){for(const row of attached)row.access={}}
  const trayBtn=btn(T("프로젝트 파일","Project files"),()=>toggleDrawer(false),"fileToggle");
  trayBtn.setAttribute("aria-expanded","false");
@@ -26,7 +27,7 @@
   if(restore)lastFocus?.focus();
  }
  function toggleDrawer(editing){
-  if(!drawer.hidden){hideDrawer();return}
+  if(!drawer.hidden){const same=editing===inCard;hideDrawer(false);if(same)return}
   inCard=editing;lastFocus=editing?$("pickFiles"):trayBtn;
   lastFocus.setAttribute("aria-expanded","true");
   if(inCard)box.append(drawer);
@@ -149,13 +150,14 @@
  }
  document.addEventListener("paste",e=>{
   if(locked||!e.clipboardData?.files.length||document.querySelector(".dc-image-edit[open]"))return;
-  if(!drawer.hidden||box.open&&mode==="edit"){
+  const inDrawer=!drawer.hidden&&drawer.contains(e.target);
+  if(inDrawer||box.open&&mode==="edit"&&box.contains(e.target)){
    e.preventDefault();
-   addImages([...e.clipboardData.files],drawer.hidden?attached:trayItems(),drawer.hidden?msg:drawer.querySelector("[role=status]"));
+   addImages([...e.clipboardData.files],inDrawer?trayItems():attached,inDrawer?drawer.querySelector("[role=status]"):msg);
   }
  });
  async function addImages(files,items,notice){
-  const originalCard=card;
+  const originalCard=card,opening=seq;
   for(const file of files){
    try{
     if(!["image/png","image/jpeg"].includes(file.type)||file.size>2*1024*1024)throw Error("image");
@@ -164,7 +166,7 @@
     });
     if(items.some(x=>x.url===url))throw Error("duplicate");
     if(items.filter(x=>x.url).length>=4||items.reduce((n,x)=>n+(x.bytes||0),file.size)>5*1024*1024)throw Error("size");
-    if(locked||items===attached&&(!box.open||mode!=="edit"||originalCard!==card))return;
+    if(locked||items===attached&&(!box.open||mode!=="edit"||originalCard!==card||opening!==seq))return;
     items.push({url,bytes:file.size,name:file.name||"Screenshot",purpose:"reference",access:{}});
     syncCount();
    }catch(e){notice.textContent=explain(e.message)}
@@ -175,6 +177,8 @@
   const img=el("img");img.src=row.url;img.alt=row.name;img.className="dc-thumb";return img;
  }
  function redact(row){
+  const prior=document.querySelector(".dc-image-edit[open]");
+  if(prior){raiseWindow(prior,true);return}
   const dialog=el("dialog","","dc-image-edit"),canvas=el("canvas"),rect=el("div","","dc-selection"),stage=el("div","","dc-canvas");
   const context=canvas.getContext("2d"),img=thumb(row);
   let start,area;
@@ -202,31 +206,40 @@
    for(const [i,k] of ["left","top","width","height"].entries())rect.style[k]=(100*area[i]/(i%2?canvas.height:canvas.width))+"%";
    rect.hidden=false;crop.disabled=cover.disabled=!(area[2]&&area[3]);
   };
+  const title=el("strong",T("이미지 편집","Edit image"));
   const note=el("p",T("드래그로 범위를 지정하고 자르거나 가리세요.","Drag over a region to crop or redact."));
   const bar=el("div","","row");
-  bar.append(crop,cover,btn(T("취소","Cancel"),()=>dialog.close()),save);stage.append(canvas,rect);dialog.append(note,stage,bar);
+  bar.append(crop,cover,btn(T("취소","Cancel"),()=>dialog.close()),save);stage.append(canvas,rect);dialog.append(title,note,stage,bar);
   reset();save.disabled=true;
   img.onload=()=>{
    if(img.naturalWidth*img.naturalHeight>16777216){note.textContent=explain("image");return}
    canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;context.drawImage(img,0,0);save.disabled=false;
   };
-  dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();
+  dialog.onclose=()=>{dialog.remove();if($("fPreview"))$("fPreview").disabled=!!document.querySelector(".dc-image-edit[open]")};
+  dialog.setAttribute("aria-label",T("이미지 편집","Edit image"));
+  document.body.append(dialog);showWindow(dialog,title,T("이미지 편집","Edit image"));
+  if($("fPreview"))$("fPreview").disabled=true;
  }
  function paintMaterials(spec){
   assetBox=panel(T("파일 · 스크린샷","Files and screenshots"));assetBox.id="materials";
+  assetBox.append(el("p",T("파일 지정은 선택 사항입니다. 수정 대상을 비우면 지시문에 맞는 후보를 찾습니다. 직접 지정한 읽기 권한은 유지됩니다. 공유 전에 목록을 조정할 수 있습니다.","Files are optional. With no edit targets, preview suggests files from the task. Your read-only choices stay read-only. Adjust the list before sharing."),"muted"));
+  const suggest=el("input");suggest.id="suggestFiles";suggest.type="checkbox";suggest.checked=suggestFiles;
+  suggest.onchange=()=>suggestFiles=suggest.checked;
+  const auto=el("label","","f-check");
+  auto.append(suggest,el("span",T("수정 대상이 없을 때 관련 파일 자동 선택","Suggest related files when no edit targets are assigned")));assetBox.append(auto);
   const bar=el("div","","f-compact"),picker=imageInput(attached,msg);
   const choose=btn(T("프로젝트 파일","Project files"),()=>toggleDrawer(true),"pickFiles");choose.setAttribute("aria-expanded","false");
   bar.append(choose,picker,btn(T("이미지 추가","Add image"),()=>picker.click(),"imagePick"));
   if(navigator.mediaDevices?.getDisplayMedia){
    const screen=btn(T("화면 캡처","Capture screen"),async()=>{
-    let stream;
+    let stream;const opening=seq;
     try{
      stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:false});
      const v=el("video");v.muted=true;v.srcObject=stream;await v.play();
      const canvas=el("canvas");canvas.width=v.videoWidth;canvas.height=v.videoHeight;
      canvas.getContext("2d").drawImage(v,0,0);
      const blob=await new Promise(done=>canvas.toBlob(done));
-     if(blob&&box.open&&mode==="edit")addImages([new File([blob],"Screenshot.png",{type:blob.type})],attached,msg);
+     if(blob&&opening===seq&&box.open&&mode==="edit")addImages([new File([blob],"Screenshot.png",{type:blob.type})],attached,msg);
     }catch{showMsg(T("캡처가 취소되었거나 지원되지 않습니다.","Capture cancelled or unavailable."))}
     finally{stream?.getTracks().forEach(x=>x.stop())}
    });
@@ -245,8 +258,12 @@
   const slots=el("div");slots.id="grants";
   assetBox.append(bar,entry,el("small",T("PNG·JPEG 붙여넣기/드롭 · 최대 4장, 각 2 MiB, 합계 5 MiB. 새 파일은 수정할 작업자를 지정하세요.","Paste or drop PNG/JPEG · up to 4, 2 MiB each, 5 MiB total. New files need an editor.")),slots);
   bindDrop(assetBox,attached,msg,addPath);
+  function syncSuggestion(){
+   suggest.disabled=attached.some(r=>!r.url&&Object.values(assigned(r,spec)).includes("edit"));
+   suggest.checked=suggestFiles&&!suggest.disabled;
+  }
   drawGrants=()=>{
-   slots.replaceChildren();
+   syncSuggestion();slots.replaceChildren();
    attached.forEach((row,i)=>{
     const box=el("section","","f-unit"),head=el("div","","dc-entry");
     if(row.url){
@@ -261,7 +278,7 @@
      const opts={"":T("공유 안 함","Do not share"),read:T("읽기","Read")};
      if(n.access==="edit"&&!row.url)opts.edit=T("수정","Edit");
      const ok=!row.url||allowedImage(n);
-     const sel=select(ok?opts:{"":T("이미지 미지원","Images unavailable")},row.access[n.id]||"",value=>row.access[n.id]=value);
+     const sel=select(ok?opts:{"":T("이미지 미지원","Images unavailable")},row.access[n.id]||"",value=>{row.access[n.id]=value;syncSuggestion()});
      sel.disabled=!ok;sel.dataset.recipient=n.id;
      if(!ok)sel.title=T("이 연결은 텍스트 입력만 지원합니다.","This connection supports text input only.");
      grid.append(field((j+1)+" · "+(n.role||labels[n.kind])+" / "+names.get(n.vendor),sel));
@@ -282,5 +299,5 @@
     images.push({token,purpose:row.purpose,nodes:Object.keys(access)});
    }else files.push({name:row.name,edit:Object.values(access).includes("edit"),access});
   }
-  return {files,images};
+  return {files,images,auto:suggestFiles&&!files.some(f=>f.edit)};
  }

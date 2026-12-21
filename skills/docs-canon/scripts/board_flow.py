@@ -143,6 +143,7 @@ class Workflow(SHARING["Sharing"]):
         self.thread=None
         self.closed=False
         self.alive=lambda view:True
+        self.view_epochs={}
 
     def need(self,ok,code="invalid"):
         if not ok:
@@ -268,7 +269,14 @@ class Workflow(SHARING["Sharing"]):
         self.need(sum(map(len,content.values()))<=MAX_TOTAL,"size")
         return raw,content,editable
 
-    def packet(self,data,current):
+    def suggest(self,data):
+        spec=self.validate(data["config"])
+        task=self.guard(data["task"],8000)
+        _,content,editable=self.inventory(data["files"])
+        self.need(not editable,"scope")
+        return self.candidates(task,data["files"],spec,MAX_FILES,MAX_TOTAL-sum(map(len,content.values())))
+
+    def packet(self,data,current,suggestions):
         self.need(not self.settings(data["card"])["invalid"],"settings")
         spec=self.validate(data["config"])
         task=self.guard(data["task"],8000)
@@ -276,8 +284,11 @@ class Workflow(SHARING["Sharing"]):
         self.need(card,"stale")
         editing=any(n["access"]=="edit" for n in spec["nodes"])
         self.need(not editing or card["group"] not in ("decision","waiting","done","cancelled"),"gate")
+        automatic=data.get("auto",not data["files"])
+        self.need(type(automatic) is bool,"scope")
+        data=dict(data,files=data["files"]+suggestions)
         raw,content,editable=self.inventory(data["files"])
-        self.need(editing==bool(editable),"scope")
+        self.need(editing or not editable,"scope")
         rights,assets=self.grants(data,spec)
         guides={}
         for n in spec["nodes"]:
@@ -297,8 +308,8 @@ class Workflow(SHARING["Sharing"]):
                 paths=sorted(set(scope["writable"]) & set(dest["files"]))
                 if paths and not self.audience({"rights":rights},k,other):
                     derived.append(dict(source=k,target=other,paths=paths))
-        key=digest([data["card"],data["stamp"],spec,task,hashes,rights,guides,derived])
-        return dict(key=key,task=task,spec=spec,card=data["card"],stamp=data["stamp"],label=card["id"],
+        key=digest([data["card"],data["stamp"],spec,task,hashes,rights,guides,derived,automatic,suggestions])
+        return dict(key=key,automatic=automatic,suggestions=suggestions,task=task,spec=spec,card=data["card"],stamp=data["stamp"],label=card["id"],
                     rights=rights,assets=assets,derived=derived,files=data["files"],raw=raw,original=content.copy(),work=content,editable=editable,guides=guides)
 
     def active(self):
@@ -356,6 +367,9 @@ class Workflow(SHARING["Sharing"]):
                   'Each edit must replace one unique exact substring, keeping surrounding text unchanged. '
                   'Only for empty or new files use an empty before. Use LF. '
                   'Return {"summary":"what changed","edits":[{"path":"relative path","before":"exact old text","after":"new text"}]}.')
+            if not scope["writable"]:
+                rule=('No editable candidate matched. Suggest a concrete approach and the files or evidence '
+                      'needed to continue. Do not claim edits. Return {"summary":"proposal","edits":[]}.')
         elif n["kind"] in ("review","verify"):
             body["changes"]=self.diff(j,scope["files"])
             rule=('Review the current files and changes against the task and acceptance criteria. '
@@ -584,8 +598,18 @@ class Workflow(SHARING["Sharing"]):
             result["diffKey"]=digest(result["diff"])
         return result
 
+    def resume_view(self,view):
+        with self.chat.lock:
+            if view in self.view_epochs:
+                self.view_epochs[view]=object()
+
     def stop_view(self,view):
         with self.chat.lock:
+            # A stopped tab still sends heartbeats. Revoke its pending requests
+            # even if the user restarts the tab before discovery returns.
+            self.view_epochs[view]=None
+            if len(self.view_epochs)>128:
+                del self.view_epochs[next(iter(self.view_epochs))]
             j=self.job
             if j and j["view"]==view and (self.active() or j["state"] in ("paused","approval")):
                 self.cancel(j)
@@ -598,6 +622,7 @@ class Workflow(SHARING["Sharing"]):
             j["assets"].clear()
 
     def away(self,view):
+        self.view_epochs.pop(view,None)
         j=self.job
         if j and j["view"]==view:
             if j["away"] is None:
@@ -631,8 +656,23 @@ class Workflow(SHARING["Sharing"]):
         if action=="flow-browse":
             self.need(not self.closed,"offline")
             return self.browse(data)
+        suggestions=[]
+        dispatch=action in ("flow-preview","flow-start","flow-resume","flow-apply")
+        if dispatch:
+            with self.chat.lock:
+                epoch=self.view_epochs.get(view,0)
+                self.need(epoch is not None and self.alive(view),"offline")
+        if action in ("flow-preview","flow-start"):
+            self.need(isinstance(data.get("files"),list),"scope")
+            if data.get("auto",not data["files"]) is True:
+                # Local discovery can be slow. Do not hold up other sessions or
+                # cancellation. Recheck the full inventory and digest under lock.
+                self.need(not self.closed,"offline")
+                suggestions=self.suggest(data)
         with self.chat.lock:
             self.need(not self.closed,"offline")
+            if dispatch:
+                self.need(self.view_epochs.get(view,0)==epoch and self.alive(view),"offline")
             self.owner(session,view)
             for token,item in list(self.uploads.items()):
                 if time.monotonic()-item[0]>=600:
@@ -654,9 +694,9 @@ class Workflow(SHARING["Sharing"]):
                             history=list(self.recent.get(session,{}).values()))
             if action in ("flow-preview","flow-start"):
                 self.need(not self.active() and not (j and j["state"] in ("paused","approval")),"busy")
-                packet=self.packet(data,current)
+                packet=self.packet(data,current,suggestions)
                 if action=="flow-preview":
-                    return dict(key=packet["key"],guides=packet["guides"],inputs=packet["work"],editable=packet["editable"],rights=packet["rights"],derived=packet["derived"])
+                    return dict(key=packet["key"],suggestions=packet["suggestions"],guides=packet["guides"],inputs=packet["work"],editable=packet["editable"],rights=packet["rights"],derived=packet["derived"])
                 self.need(packet["key"]==data.get("key"),"stale")
                 self.confirm(data,packet)
                 if j:
