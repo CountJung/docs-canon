@@ -178,6 +178,24 @@ class CheckerTests(unittest.TestCase):
             self.assertIn("--board stop", output.getvalue())
             self.assertEqual(client.return_value.open.call_count,1)
 
+    def test_open_tab_of_an_older_server_is_reported_beside_the_current_board(self):
+        import json
+        paths = self.language_fixture()
+        shared = {"protocol":2,"project":check.board_identity(self.root,paths)}
+        current = {**shared,"version":check.BOARD_VERSION,"build":check.board_build(),"tab":True}
+        for tab in (True,False):
+            def reply(request, *args, **kwargs):
+                url = getattr(request,"full_url",request)
+                old = {**shared,"version":"1.4.7","tab":tab}
+                stream = unittest.mock.MagicMock()
+                stream.__enter__.return_value.read.return_value = json.dumps(old if ":8765/" in url else current).encode()
+                return stream
+            with patch("urllib.request.build_opener") as client, contextlib.redirect_stdout(io.StringIO()) as output:
+                client.return_value.open.side_effect = reply
+                self.assertEqual(check.ensure_board(self.root, paths, 8765),0)
+            self.assertEqual("http://127.0.0.1:8765/" in output.getvalue(),tab)
+            self.assertIn("열린 탭 유지",output.getvalue())
+
     def test_translation_never_completes_original(self):
         self.kanban_fixture("| Ready | CARD-102 | CARD-101 |\n","### CARD-101\n- 2026-12-20 · 검증 미실시\n")
         for name in ("JOURNAL-en.md","JOURNAL.ko.md"):
@@ -465,6 +483,50 @@ class CheckerTests(unittest.TestCase):
             self.assertEqual(state(),ok)
             self.assertEqual(state(True),("","",False))
             self.assertEqual(state(),ok)
+
+    def test_session_note_covers_repository_folders_and_compacted_conversations(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        event = {"cwd":folder.name,"hook_event_name":"SessionStart","source":"startup"}
+        env = {"DISPLAY":":1"}
+        self.assertEqual(check.session_note(event,env),"")
+        for name in ("one","two"):
+            (Path(folder.name)/name/".git").mkdir(parents=True)
+        note = check.session_note(event,env)
+        self.assertIn("several repositories",note)
+        self.assertIn('"<repository>" --board ensure',note)
+        python = Path(check.sys.executable).as_posix()
+        self.assertIn(f'`"{python}" -I' if " " in python else f"`{python} -I",note)   # Without quotes it runs in PowerShell as is
+        self.assertIn("Replace <repository>",check.session_note({**event,"source":"compact"},env))
+        self.assertEqual(check.session_note({**event,"cwd":"//server/share"},env),"")
+        self.write("docs/TODO.md","- [ ] CARD-201 work\n")
+        self.write("README.md","project")
+        event["cwd"] = str(self.root)
+        self.assertEqual(check.session_note(event,env),"")   # The board itself opened.
+        for source in ("compact","clear","resume"):
+            note = check.session_note({**event,"source":source},env)
+            self.assertIn((Path(check.__file__).resolve().parents[1]/"SKILL.md").as_posix(),note)
+            self.assertIn(f'"{self.root.resolve().as_posix()}" --board ensure',note)
+        # A board opens as before on resume, never on compact.
+        self.assertIsNone(check.board_project({**event,"source":"compact"},env))
+        for change in ({"hook_event_name":"UserPromptSubmit"},{"agent_id":"sub"},{"read_only":True},{"source":"subagent"}):
+            self.assertEqual(check.session_note({**event,"source":"compact",**change},env),"")
+        self.assertEqual(check.session_note({**event,"source":"compact"},{**env,"DOCS_CANON_NO_BOARD":"1"}),"")
+
+    def test_session_hook_returns_the_note_as_agent_context(self):
+        import json, os, sys
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name in ("one","two"):
+            (Path(folder.name)/name/".git").mkdir(parents=True)
+        env = {k:v for k,v in os.environ.items() if not k.startswith(("SSH_","DOCS_CANON_")) and k!="CI"}
+        result = subprocess.run([sys.executable,"-I","-B","-S","-X","utf8",str(Path(check.__file__).resolve()),"--session-start"],
+                                env={**env,"DISPLAY":":1"},
+                                input=json.dumps({"cwd":folder.name,"hook_event_name":"SessionStart","source":"startup"}),
+                                capture_output=True,encoding="utf8",timeout=10)
+        output = json.loads(result.stdout)["hookSpecificOutput"]
+        self.assertEqual(output["hookEventName"],"SessionStart")
+        self.assertIn("--board ensure",output["additionalContext"])
 
     def test_session_start_silent_when_disabled(self):
         import sys, json, os

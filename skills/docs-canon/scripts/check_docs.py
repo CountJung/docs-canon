@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from itertools import islice
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -632,7 +633,7 @@ def transition_issues(root, todo, pending, histories, paths, updated, closed):
             parent = child_parent(parent)
     for key in sorted(ended):
         if not new_results(key):
-            report(key, "TODO·PENDING에서 빠졌으나 새 완료·취소 근거 없음. 복귀 또는 이관 확인")
+            report(key, "TODO·PENDING에서 빠졌으나 새 완료·취소 근거 없음. 복귀 또는 이관 확인 (근거로 읽는 것: 이 ID의 이력 줄 중 통과·확인함·취소 또는 커밋 해시 7자 이상이 있고 실패·보류·예정 같은 말이 없는 줄. 보지 못한 것은 다른 줄에)")
     for key in sorted(closing & (active | wait.keys())):
         errors.append(f"{key} 종료 요청과 열린 작업이 겹침")
     for key in sorted(old_history.keys() - history.keys()):
@@ -1773,6 +1774,11 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
         if found:
             link_app(address(found[0][0]), found[0][1])
         return 0
+    if action == "ensure":
+        for candidate, state in found:
+            # Repeat while the old tab stays open. The session hook discards the first output.
+            if state.get("version") and not state.get("build") and state.get("tab"):
+                print(f"이전 버전({state['version']}) 보드 탭이 아직 열려 있습니다. 작성한 답변을 보관한 뒤 닫고 새 주소를 쓰세요: {address(candidate)}")
     handover = None
     for candidate, state in found:
         url = address(candidate)
@@ -2984,12 +2990,13 @@ startBoard(true);
 </script></body></html>"""
 
 
-def board_project(data, env):
+def hook_folder(data, env):
+    """Folder of a local session that may use a board, otherwise None."""
     if not isinstance(data, dict) or data.get("hook_event_name", "SessionStart") != "SessionStart":
         return None
     if data.get("read_only") or data.get("readonly"):
         return None
-    if data.get("source") in ("compact", "clear", "subagent") or data.get("agent_id") or data.get("subagent_id"):
+    if data.get("source") == "subagent" or data.get("agent_id") or data.get("subagent_id"):
         return None
     if any(env.get(k) for k in ("CI", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "DOCS_CANON_NO_BOARD")):
         return None
@@ -2999,7 +3006,12 @@ def board_project(data, env):
     if not isinstance(raw, str) or raw.startswith(("//", "\\\\")) or not Path(raw).is_absolute():
         return None
     cwd = Path(raw).resolve(strict=True)
-    if not cwd.is_dir() or str(cwd).startswith(("//", "\\\\")):
+    return cwd if cwd.is_dir() and not str(cwd).startswith(("//", "\\\\")) else None
+
+
+def board_project(data, env):
+    cwd = hook_folder(data, env)
+    if cwd is None or data.get("source") in ("compact", "clear"):
         return None
     # A nested README or source file must not redirect a repository session.
     roots = (cwd, *cwd.parents)
@@ -3022,9 +3034,39 @@ def board_project(data, env):
     return None
 
 
+def session_note(data, env):
+    """Context returned to the agent. It opens nothing and never reads the conversation."""
+    cwd = hook_folder(data, env)
+    if cwd is None:
+        return ""
+    project = board_project(dict(data, source="startup"), env)
+    several = False
+    if not project and cwd != Path.home() and cwd != cwd.parent:
+        # A parent folder of repositories is not a project, so nothing opened. Say so.
+        found = (p for p in islice(cwd.iterdir(), 500) if os.path.exists(p/".git"))
+        several = len(list(islice(found, 2))) == 2
+    if not project and not several:
+        return ""
+    # A leading quote is a string, not a command, in PowerShell. Quote only when needed.
+    python, checker = Path(sys.executable).as_posix(), Path(__file__).resolve()
+    shell = ""
+    if " " in python:
+        python, shell = f'"{python}"', " (PowerShell: put & before it)"
+    command = f'`{python} -I -B -S -X utf8 "{checker.as_posix()}" "{project.as_posix() if project else "<repository>"}" --board ensure`{shell}.'
+    choose = "" if project else " Replace <repository> with the repository you are changing."
+    if data.get("source") in ("compact", "clear", "resume"):
+        return (f"docs-canon {BOARD_VERSION}: rules read earlier in this conversation may be missing or from an older version. "
+                f"Before the next change, read {(checker.parents[1]/'SKILL.md').as_posix()} again and run: {command}{choose}")
+    if several:
+        return (f"docs-canon {BOARD_VERSION}: this folder holds several repositories, so no board was opened. "
+                f"Once the task names a repository, run this before changing it and tell the user the address: {command}{choose}")
+    return ""
+
+
 def board_session_start(work=False, vendor=None):
     """Only typed application events may include user and final assistant text."""
     import json
+    note = ""
     try:
         event=json.loads(sys.stdin.buffer.read(1024*1024).decode("utf-8-sig"))
         if vendor == "agy" and isinstance(event,dict) and "hookEventName" in event:
@@ -3038,6 +3080,8 @@ def board_session_start(work=False, vendor=None):
                 name = "BeforeAgent"
             event=dict(event,session_id=ref,hook_event_name=name,prompt=event.get("lastUserInput"))
         kind = event.get("hook_event_name") if isinstance(event,dict) else None
+        if kind == "SessionStart" and vendor != "agy":
+            note = session_note(event, os.environ)
         if work and (kind in ("UserPromptSubmit","BeforeAgent") or
                      vendor and kind in ("Stop","AfterAgent")):
             event=dict(event,hook_event_name="SessionStart")
@@ -3062,7 +3106,7 @@ def board_session_start(work=False, vendor=None):
                            timeout=16, check=False, creationflags=NO_WINDOW)
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
         pass
-    print("{}")
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}} if note else {}))
     return 0
 
 
