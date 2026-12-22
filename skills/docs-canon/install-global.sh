@@ -24,7 +24,7 @@ fi
 
 command -v dirname >/dev/null || fail "dirname이 필요합니다. 시스템 기본 유틸리티를 확인하세요."
 SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-for file in SKILL.md scripts/doctor.py scripts/check_docs.py scripts/board_chat.py scripts/claude_statusline.py scripts/board_chat.html scripts/test_board_chat.py scripts/init_project.py scripts/test_init_project.py scripts/board_flow.py scripts/board_flow.html scripts/test_board_flow.py scripts/board_queue.py scripts/queue_cli.py scripts/queue_store.py scripts/board_queue.html scripts/test_board_queue.py scripts/skill_intake.py scripts/test_skill_intake.py references/office.md references/office/office-accounting.md references/office/office-general.md references/office/office-legal.md references/office/office-medical.md references/office/office-reporting.md; do
+for file in SKILL.md scripts/doctor.py scripts/check_docs.py scripts/board_chat.py scripts/claude_statusline.py scripts/board_chat.html scripts/test_board_chat.py scripts/init_project.py scripts/test_init_project.py scripts/board_flow.py scripts/board_flow.html scripts/test_board_flow.py scripts/board_queue.py scripts/queue_cli.py scripts/queue_store.py scripts/board_queue.html scripts/test_board_queue.py scripts/skill_intake.py scripts/test_skill_intake.py scripts/skill_review.py scripts/test_skill_review.py references/office.md references/office/office-accounting.md references/office/office-general.md references/office/office-legal.md references/office/office-medical.md references/office/office-reporting.md; do
   [[ -s "$SOURCE/$file" ]] || fail "스킬 패키지가 불완전합니다. 누락 파일 — $file"
 done
 TARGET="$HOME/.claude/skills/docs-canon"

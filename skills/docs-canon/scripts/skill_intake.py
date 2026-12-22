@@ -14,6 +14,7 @@ from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Requ
 HERE=Path(__file__).resolve().parent
 FLOW=runpy.run_path(str(HERE/"board_flow.py"))
 CHAT=runpy.run_path(str(HERE/"board_chat.py"))
+REVIEW=runpy.run_path(str(HERE/"skill_review.py"))
 OFFICIAL=("anthropics/knowledge-work-plugins","anthropics/skills","openai/skills")
 SOURCES=OFFICIAL+("github/awesome-copilot",)
 # Explicit verification only. These catalogs never participate in discovery.
@@ -27,28 +28,23 @@ TERMS={"회계":"finance accounting reconciliation","대사":"reconciliation","�
        "구매":"procurement vendor","정산":"reconciliation","감사":"audit"}
 ENTRY=re.compile(r"(?:[.a-zA-Z0-9_-]+/)+SKILL\.md")
 COMMIT=re.compile("[0-9a-f]{40}")
-# Unseen on screen, so a reviewer cannot approve it. Joiners and presentation marks in emoji are ordinary text.
-EMOJI="\u2190-\u21ff\u2300-\u23ff\u25a0-\u27bf\u2934\u2935\u2b00-\u2bff\U0001f000-\U0001faff"
-STYLED=EMOJI+"0-9#*\u00a9\u00ae\u203c\u2049\u2122\u2139\u24c2\u3030\u303d\u3297\u3299"
-HIDDEN=re.compile("[\x01-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f"
-                  "\u200b\u200c\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0d\ufeff\uffa0\ufff0-\ufffb"
-                  "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
-                  "|(?<!["+STYLED+"])[\ufe0e\ufe0f]|(?<!["+EMOJI+"\ufe0f])\u200d|\u200d(?!["+EMOJI+"])")
-
-
-class Hidden(ValueError):
-    pass
-
-
-def readable(text,name):
-    match=HIDDEN.search(text)
-    if match:
-        raise Hidden(f"{name} line {text.count(chr(10),0,match.start())+1} U+{ord(match[0]):04X}")
 
 
 def require(condition):
     if not condition:
         raise ValueError()
+
+
+def redact(text):
+    """Do not repeat something that looks like a credential in a report."""
+    try:
+        return CHAT["guarded_text"](text,400)
+    except CHAT["Refused"]:
+        return "[redacted]"
+
+
+class Undecided(ValueError):
+    pass
 
 
 def sha(body):
@@ -139,7 +135,7 @@ def guide_name(text):
     require(re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*",name) and len(name)<=64)
     require(not re.fullmatch(r"con|prn|aux|nul|com[0-9]|lpt[0-9]",name))
     require(fields["description"] and any(v.strip() for v in lines[stop+1:]))
-    readable(text,"SKILL.md")
+    REVIEW["readable"](text,"SKILL.md")
     return name
 
 
@@ -168,14 +164,13 @@ def inspect(root,ref):
     require(folder.split("/")[-1]==name)
     license_text=CHAT["guarded_text"](read(licenses[0]),40000)
     # Older license texts can start with a BOM or contain page breaks.
-    readable(license_text.removeprefix("\ufeff").replace("\f"," "),licenses[0])
-    receipt=dict(ref=ref,name=name,licensePath=licenses[0],guideSha256=sha(text.encode()),
+    REVIEW["readable"](license_text.removeprefix("\ufeff").replace("\f"," "),licenses[0])
+    check=REVIEW["summary"](REVIEW["scan"]("SKILL.md",text,redact))
+    receipt=dict(ref=ref,name=name,review=dict(verdict=check["verdict"],findings=len(check["findings"])),licensePath=licenses[0],guideSha256=sha(text.encode()),
                  licenseSha256=sha(license_text.encode()))
-    # Rendered Markdown omits comments. Point the reviewer to the source lines.
-    comments=[text.count("\n",0,m.start())+1 for m in re.finditer("<!--",text)]
-    result=dict(receipt=receipt,untrustedGuide=text,license=license_text,hiddenComments=comments,
+    result=dict(receipt=receipt,review=check,untrustedGuide=text,license=license_text,
                 candidateOnly=repo not in OFFICIAL)
-    if repo in OFFICIAL:
+    if repo in OFFICIAL and check["verdict"]!="reject":
         result["approval"]=FLOW["digest"]([str(root),receipt])
     return result
 
@@ -215,8 +210,11 @@ def verify_book(url,archive):
                 sha256=digest.hexdigest(),state="checksum-matched",reviewRequired=True)
 
 
-def link(root,proposal,approval):
+def link(root,proposal,approval,accepted=False):
     receipt=proposal["receipt"]
+    verdict=receipt["review"]["verdict"]
+    if verdict=="reject" or (verdict!="no-findings" and not accepted):
+        raise Undecided()
     require(receipt["ref"].partition("@")[0] in OFFICIAL)
     name=receipt["name"]
     guide=proposal["untrustedGuide"].encode()
@@ -236,8 +234,12 @@ def link(root,proposal,approval):
         require(existing.get(name)==entry and {p.name for p in target.iterdir()}==set(files))
         for filename,expected in files.items():
             p=target/filename
-            require(not FLOW["linked"](p) and p.is_file() and p.stat().st_nlink==1 and p.stat().st_size==len(expected))
-            require(p.read_bytes()==expected)
+            require(not FLOW["linked"](p) and p.is_file() and p.stat().st_nlink==1 and p.stat().st_size<=80000)
+            body=p.read_bytes()
+            if filename=="source.json":
+                # Review rules change between versions. The source and its hashes identify the guide.
+                body,expected=({k:v for k,v in json.loads(raw).items() if k!="review"} for raw in (body,expected))
+            require(body==expected)
         return dict(name=name,state="unchanged")
     require(name not in {k.casefold() for k in existing})
     target.parent.mkdir(parents=True,exist_ok=True)
@@ -254,18 +256,26 @@ def link(root,proposal,approval):
 
 def main(root,args):
     parser=argparse.ArgumentParser(prog="check_docs.py <root> --skills",allow_abbrev=False)
-    parser.add_argument("action",choices=["find","inspect","link","verify-book"])
-    parser.add_argument("target",help="Keywords, exact public ref or pinned SkillBook download URL")
+    parser.add_argument("action",choices=["find","inspect","link","review","verify-book"])
+    parser.add_argument("target",help="Keywords, exact public ref, local path to review or pinned SkillBook download URL")
     sources=parser.add_mutually_exclusive_group()
     sources.add_argument("--online",action="store_true",help="Search the public upstream directories")
     sources.add_argument("--repo",choices=SOURCES,help="Search just one public directory")
     parser.add_argument("--archive",help="Local file to check against a specific published SkillBook version")
     parser.add_argument("--approve",help="Reviewed digest for this project and source")
+    parser.add_argument("--accept-findings",action="store_true",help="Link after the user decided on the listed findings")
     a=parser.parse_args(args)
     try:
         root=Path(root).resolve()
         require(root.is_dir() and (a.action=="link")==bool(a.approve))
         require((a.action=="verify-book")==bool(a.archive))
+        require(a.action=="link" or not a.accept_findings)
+        if a.action=="review":
+            # Opening a network path could send this account's credentials.
+            require(not a.repo and not a.online and not a.target.replace("\\","/").startswith("//"))
+            result=REVIEW["review"](a.target,redact)
+            print(json.dumps(result,ensure_ascii=False,indent=2))
+            return 0 if result["verdict"]=="no-findings" else 2
         if a.action=="verify-book":
             require(not a.repo and not a.online)
             result=verify_book(a.target,a.archive)
@@ -277,10 +287,14 @@ def main(root,args):
                 require(a.target.partition("@")[0] in OFFICIAL)
             result=inspect(root,a.target)
             if a.action=="link":
-                result=link(root,result,a.approve)
+                result=link(root,result,a.approve,a.accept_findings)
         print(json.dumps(result,ensure_ascii=False,indent=2))
         return 0
-    except Hidden as exc:
+    except Undecided:
+        print("Skill intake stopped. Show the review findings to the user. Rejected guides cannot be linked. "
+              "For other findings, add --accept-findings only after the user approves them.",file=sys.stderr)
+        return 1
+    except REVIEW["Hidden"] as exc:
         print("Skill intake stopped. Hidden character in",exc,file=sys.stderr)
         return 1
     except (ValueError,KeyError,IndexError,TypeError,OSError,RuntimeError,CHAT["Refused"]):
