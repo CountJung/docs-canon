@@ -1251,6 +1251,26 @@ def board_git_reader(root):
             close(handle)
 
 
+def earlier_cards(cards, today):
+    """Separate older work for display only. Uncertain waiting dates stay in view."""
+    from datetime import date
+    completed = 0
+    for card in cards:
+        if card["group"] not in ("waiting", "done"):
+            continue
+        old = False
+        try:
+            stamp = date.fromisoformat(card["update"])
+            old = (today - stamp).days >= 30
+        except (ValueError, TypeError):
+            pass
+        if card["group"] == "done":
+            completed += 1
+            old = old or completed > 10
+        if old:
+            yield card["chatStamp"]
+
+
 def snapshot_cards(docs, issues):
     cards, warnings = {}, []
     for source in ("todo", "pending"):
@@ -1399,7 +1419,9 @@ def board_snapshot(root, paths, git_state=None, options=None):
         lines.extend(tr("주의") + ": " + tr(w) for w in warnings if task in task_ids(w))
         c["instruction"] = "\n".join(lines)
         c["chatStamp"] = chat_digest(c)
+    from datetime import date
     return {"project": root.name, "branch": branch, "revision": revision, "dirty": dirty,
+            "earlier": list(earlier_cards(results, date.today())),
             "verifiedDependencies": sorted(verified), "cards": results, "language": options, "warnings": [tr(w) for w in warnings], "historyCount": len(done), "overview": "\n".join(overview)}
 
 
@@ -1611,6 +1633,10 @@ ENGLISH = {
     "담당": "Owner",
     "조건": "Conditions",
     "세부 완료": "Steps done",
+    "장기 대기·보류": "Long-term holds",
+    "이전 완료": "Earlier completions",
+    "마지막 갱신 후 30일 이상": "Last updated at least 30 days ago",
+    "30일 이상 경과 또는 최근 10건 이전": "At least 30 days old or outside the latest 10",
     "중간 단계": "Middle steps",
     "펼치기": "Expand",
     "접기": "Collapse",
@@ -1964,7 +1990,7 @@ def serve_board(root, paths, port):
                 if not 0 < size <= limit or self.headers.get_content_type() != "application/json":
                     raise ValueError()
                 data = json.loads(self.rfile.read(size))
-                refresh = isinstance(data, dict) and data.get("action") in ("new", "send")
+                refresh = isinstance(data, dict) and data.get("action") in ("new", "send", "relay")
                 if self.path in ("/board-flow","/board-attachment"):
                     if not isinstance(data,dict) or (self.path=="/board-attachment") != (data.get("action")=="flow-upload"):
                         raise ValueError()
@@ -2049,6 +2075,13 @@ button,select,summary{cursor:pointer}button{font-size:14px;font-weight:600}butto
 .metric{padding:0 clamp(7px,1vw,22px);overflow-wrap:anywhere;border-right:1px solid #dde4eb}.metric:last-child{border:0}.metric b{font-size:27px;display:block;line-height:1.25}.metric span{font-size:14px;color:#465972}.metric:first-child b{color:#096657}.metric[data-group=decision] b{color:#a14506}
 #notes{margin-top:9px}.tools{margin:22px 0 15px}.tools h2{margin-right:auto;font-size:20px}#search{min-width:260px}
 .warn{background:#fff2d7;color:#7d3902;border:1px solid #edc877;border-radius:8px;padding:12px 16px;margin:16px 0}.warn:empty{display:none}
+#earlier{display:grid;gap:10px;padding-bottom:48px}
+#earlier:empty{display:none}
+#earlier .lane{border-radius:10px;border:1px solid color-mix(in srgb,var(--tone) 22%,white)}
+#earlier h2{margin:0;font-size:16px}
+#earlier .criterion{font-size:13px;font-weight:400;text-align:left}
+#earlier .lane-toggle{text-align:left;flex-wrap:wrap}
+#earlier .lane-cards:not([hidden]){max-height:55dvh;overflow-y:auto}
 #lanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:18px;align-items:start;padding-bottom:48px}
 .lane{background:#e9edf3;border-radius:12px;padding:0 11px 11px;--tone:#475d7a;min-width:0}.lane h2{color:var(--tone)}.count{font-size:14px;margin-left:auto}
 .fold-toggle{display:flex;align-items:center;gap:9px;min-height:32px;padding:4px 8px;font-size:13px;color:#17675e}
@@ -2119,7 +2152,7 @@ dt{font-weight:600}dd{margin:0 0 9px}dl{margin:15px 0;display:grid;grid-template
 <p id="saveError" role="alert"></p>
 </form><div id="error" class="warn" role="alert"></div><details id="overview" style="margin-top:16px" hidden><summary id="phase"></summary><pre id="current"></pre></details><div id="summary"></div><p id="notes" class="muted"></p><div id="warnings" class="warn"></div>
 <div class="tools"><h2>작업 칸반</h2><button class="primary" id="chatProject">AI 대화</button><input type="search" id="search" aria-label="작업 검색" placeholder="ID, 작업명, 담당자 검색"><select id="filter" aria-label="상태 필터"><option value="">모든 상태</option></select><button id="clear">초기화</button></div>
-<div id="lanes"></div></main>
+<div id="lanes"></div><div id="earlier"></div></main>
 <dialog id="modal" aria-labelledby="task"><div class="row head"><h2 id="task"></h2><div class="space"></div><a id="original" target="_blank" rel="noopener noreferrer">원문 보기</a><button id="close" autofocus>닫기</button></div>
 <div class="inside"><div><h3 id="title"></h3><dl id="fields"></dl><div id="steps"></div><details id="body"><summary>문서 상세 펼치기</summary><pre id="detail"></pre></details></div>
 <div><label for="action">지시할 내용</label><select id="action"><option value="">상태에 맞는 다음 단계</option><option>조건이 충족된 범위만 이어서 진행해 주세요.</option><option>기존 근거를 보존하고 같은 ID로 재검증해 주세요.</option><option>이 작업은 보류하고 재개 조건과 담당을 기록해 주세요.</option><option>아래 요청에 따라 우선순위를 조정해 주세요.</option><option>아래 답변을 해당 질문과 대상 작업에 반영해 주세요.</option></select>
@@ -2327,15 +2360,30 @@ function render(){
  $("summary").replaceChildren(...metrics.map(([g,name,value])=>{
   const box=node("div","","metric");box.dataset.group=g;box.append(node("span",name),node("b",String(value)));return box;
  }));
- view.replaceChildren();
+ const lower=$("earlier"), earlier=new Set(data.earlier);
+ view.replaceChildren();lower.replaceChildren();
  for(const [g,label,items] of visible){
-  if(!items.length)continue;
-  const lane=node("section","","lane "+g), heading=node("h2",""), cards=node("div","","lane-cards");
-  cards.id="cards-"+g;
-  const toggle=foldButton("lane:"+g,cards,label,items.length,false,!!query||!!$("filter").value);
-  toggle.classList.add("lane-toggle");toggle.id="lane-"+g;
-  heading.append(toggle);lane.append(heading,cards);
+  const current=[],old=[];
   for(const c of items){
+   const archived=(g==="waiting"||g==="done")&&earlier.has(c.chatStamp);
+   (archived?old:current).push(c);
+  }
+  laneFor(g,label,current,false);
+  laneFor(g,g==="waiting"?"장기 대기·보류":"이전 완료",old,true);
+ }
+ function laneFor(g,label,items,archive){
+  if(!items.length)return;
+  const lane=node("section","","lane "+g), heading=node("h2",""), cards=node("div","","lane-cards");
+  const id=(archive?"earlier-":"")+g;
+  cards.id="cards-"+id;
+  const toggle=foldButton("lane:"+id,cards,label,items.length,archive,!!query||!!prev);
+  toggle.classList.add("lane-toggle");toggle.id="lane-"+id;
+  if(archive)toggle.insertBefore(node("span",g==="waiting"?"마지막 갱신 후 30일 이상":"30일 이상 경과 또는 최근 10건 이전","criterion"),toggle.lastChild);
+  heading.append(toggle);lane.append(heading,cards);
+  (archive?lower:view).append(lane);
+  function fillCards(){
+   if(cards.hidden&&archive||cards.childElementCount)return;
+   for(const c of items){
    const b=node("button","","card"),head=node("span","","row");b.dataset.key=key(c);b.dataset.flow=c.chatKey;
    head.append(node("span",c.id,"key"),node("span",c.source.toUpperCase(),"pill"),node("span","","space"));
    if(c.priority)head.append(node("span",c.priority,"pill"));
@@ -2346,13 +2394,16 @@ function render(){
    b.append(node("span",(g==="done"?"근거  ":"다음  ")+missing(g==="done"?c.evidence:c.next),"clip"));
    const foot=node("span","","row");foot.append(node("span",g==="decision"?"답변 작성하기":"상세 · 지시문 만들기","link"));b.append(foot);
    b.onclick=()=>show(c,b);cards.append(b);window.boardFlowBadge?.(b,c.chatKey);
-  }view.append(lane);
+   }
+  }
+  fillCards();
+  if(archive)toggle.addEventListener("click",fillCards);
  }
- if(!view.childElementCount)view.append(node("p","일치하는 카드가 없습니다."));
+ if(!total)view.append(node("p","일치하는 카드가 없습니다."));
  if(focus?.matches(".lane-toggle,.card"))restoreBoardFocus(focus);
 }
 function restoreBoardFocus(previous){
- const cards=Array.from($("lanes").querySelectorAll(".card"));
+ const cards=Array.from(document.querySelectorAll("#lanes .card,#earlier .card"));
  const match=previous.id?$(previous.id):cards.find(b=>b.dataset.flow===previous.dataset.flow)||cards.find(b=>b.dataset.key===previous.dataset.key);
  const visible=match?.closest("[hidden]")?match.closest(".lane").querySelector(".lane-toggle"):match;
  (visible||$("search")).focus({preventScroll:true});
@@ -2599,8 +2650,57 @@ def agent_review(argv):
     return 1
 
 
+def agent_relay(argv):
+    """Run the same ordered text relay as the board, with no file or history access."""
+    import json
+    parser = argparse.ArgumentParser(prog="check_docs.py --relay", allow_abbrev=False)
+    parser.add_argument("--dry-run", action="store_true", help="Validate only, no providers")
+    parser.add_argument("--included-only", action="store_true")
+    parser.add_argument("--credits-off", action="store_true", help="Claude usage credits verified off")
+    flags = parser.parse_args(argv)
+    api = chat_module()
+    job = partial = None
+
+    def remember(step, replies, combined):
+        nonlocal partial
+        partial = dict(steps=replies, reply=combined, complete=False)
+
+    try:
+        raw = sys.stdin.buffer.read(16385)
+        if len(raw) > 16384:
+            raise ValueError()
+        data = json.loads(raw.decode("utf-8-sig"))
+        if not isinstance(data, dict) or set(data) != {"message", "steps", "seedOnly"}:
+            raise ValueError()
+        question = api["guarded_text"](data["message"])
+        steps = data["steps"]
+        approved = [s["vendor"] for s in steps] if flags.included_only or flags.dry_run else None
+        route = api["relay_plan"](steps, data["seedOnly"], approved, flags.credits_off or flags.dry_run)
+        if flags.dry_run:
+            print(json.dumps(dict(providers=approved, calls=len(route), seedOnly=data["seedOnly"], sent=0)))
+            return 0
+        job = api["Turn"](*route[0][:2])
+        job.relay, job.seed_only = route, data["seedOnly"]
+        replies, result = api["run_relay"](job, question, remember)
+        print(json.dumps(dict(steps=replies, reply=result, complete=True), ensure_ascii=True))
+        return 0
+    except KeyboardInterrupt:
+        if job:
+            job.cancel()
+        reason, code = "cancelled", 130
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, api["Refused"]) else "failed"
+        code = 1
+    if partial:
+        print(json.dumps(partial, ensure_ascii=True))
+    print("Relay stopped", job.position if job else 0, reason, file=sys.stderr)
+    return code
+
+
 def main(argv=None):
     args=sys.argv[1:] if argv is None else argv
+    if args[:1]==["--relay"]:
+        return agent_relay(args[1:])
     if args[:1]==["--handoff"]:
         return agent_review(args[1:])
     if args in (["--session-start"],["--agent-work"]):

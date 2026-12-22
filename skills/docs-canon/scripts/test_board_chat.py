@@ -330,6 +330,121 @@ class ConversationTests(unittest.TestCase):
         return dict(dict(vendor="agy",model="gemini-4-neon-low",role="UX review",
                          confirmed=True,includedOnly="agy"),**changes)
 
+    def relay(self, **changes):
+        steps = [dict(vendor=v, model=m, role=r) for v,m,r in (
+            ("codex","default",""), ("claude","haiku","Hello"),
+            ("agy","gemini-4-neon-low","Greet"), ("codex","gpt-6.2-sol","Finish"))]
+        spec = dict(steps=steps, seedOnly=True, creditsOff=True, approved=[s["vendor"] for s in steps])
+        return self.request("relay", **dict(spec, **changes))
+
+    def test_cumulative_relay_one_submission(self):
+        calls = []
+        def respond(job, prompt):
+            calls.append((job.vendor, job.role, json.loads(prompt.splitlines()[-1])))
+            job.answer = ["안녕", "Welcome", "Hi", "Hello"][len(calls)-1]
+            if job.vendor == "claude":
+                job.reported = "claude-haiku-4-5"
+        with patch.object(chat.Turn, "run", respond):
+            self.relay()
+            self.wait()
+        state = self.request("state")
+        result = state["turns"][0]
+        self.assertEqual([v for v,_,_ in calls], ["codex","claude","agy","codex"])
+        self.assertEqual([r for _,r,_ in calls], ["","Hello","Greet","Finish"])
+        self.assertEqual(calls[1][2]["user"], "안녕")
+        self.assertTrue(all(not payload["previous"] for _,_,payload in calls))
+        self.assertEqual(calls[2][2]["user"], "claude-haiku-4-5 · Welcome")
+        self.assertEqual(calls[3][2]["user"], result["reply"].rsplit("\n",1)[0])
+        self.assertIn("gemini-4-neon-low", calls[3][2]["user"])
+        self.assertTrue(result["reply"].endswith("[gpt-6.2-sol, requested] · Hello"))
+        self.assertTrue(result["complete"])
+        self.assertEqual(len(result["relay"]),4)
+        self.assertEqual((state["position"], state["phase"]), (4,"done"))
+        self.assertFalse(self.request("state", session="d"*32)["turns"])
+        with self.assertRaisesRegex(chat.Refused, "stale"):
+            self.relay()
+
+    def test_relay_checks_all_consent_and_steps_before_calling(self):
+        step = dict(vendor="codex", model="default", role="")
+        with patch.object(chat.Turn, "run") as run:
+            for bad in (dict(steps=[]), dict(steps=[step]*9), dict(creditsOff=False),
+                        dict(approved=["codex","agy"]), dict(partner=self.pair()),
+                        dict(steps=[step,dict(step, model="bad")]), dict(steps=[step,dict(step, role="token=abc")]),
+                        dict(confirmed=False),dict(seedOnly="false"),dict(role="changed")):
+                with self.assertRaises(chat.Refused):
+                    self.relay(**bad)
+            with self.assertRaises(chat.Refused):
+                self.request(steps=[step,step])
+            run.assert_not_called()
+
+    def test_relay_preserves_first_and_stops_on_sensitive_reply(self):
+        calls = []
+        def respond(job, prompt):
+            calls.append(json.loads(prompt.splitlines()[-1])["user"])
+            job.answer = "Greeting" if len(calls)==1 else "token=private"
+        with patch.object(chat.Turn, "run", respond):
+            self.relay(seedOnly=False)
+            self.wait()
+        state = self.request("state")
+        self.assertEqual(state["error"], "sensitive")
+        self.assertEqual(state["position"],2)
+        self.assertEqual(len(calls),2)
+        self.assertEqual(calls[1], state["turns"][0]["reply"])
+        self.assertNotIn("token=private", str(state))
+        self.assertFalse(state["turns"][0]["complete"])
+        with self.assertRaisesRegex(chat.Refused, "cooldown"):
+            self.relay(rev=state["rev"])
+
+    def test_relay_limit_stops_before_next_provider(self):
+        calls = []
+        def respond(job, prompt):
+            calls.append(job.vendor)
+            job.answer = "x"*9000
+        with patch.object(chat.Turn, "run", respond):
+            self.relay(seedOnly=False)
+            self.wait()
+        self.assertEqual(self.request("state")["error"],"overflow")
+        self.assertEqual(calls,["codex","claude"])
+
+    def test_relay_cancel_ignores_late_reply(self):
+        started, release = threading.Event(), threading.Event()
+        calls = []
+        def respond(job,prompt):
+            calls.append(job.vendor)
+            job.answer = "hello"
+            if job.vendor=="claude":
+                started.set()
+                release.wait(2)
+        with patch.object(chat.Turn,"run",respond):
+            first = self.relay()
+            try:
+                self.assertTrue(started.wait(1))
+                with self.assertRaisesRegex(chat.Refused,"busy"):
+                    self.relay()
+                self.request("cancel", turn=first["turn"])
+            finally:
+                release.set()
+                self.wait()
+        self.assertEqual(calls,["codex","claude"])
+        self.assertEqual(self.request("state")["error"],"cancelled")
+        partial = self.request("state")["turns"][0]
+        self.assertEqual(len(partial["relay"]),1)
+        self.assertEqual(partial["relay"][0]["reply"],"hello")
+        self.assertEqual(partial["reply"],"")
+
+    def test_model_ids_come_only_from_structured_fields(self):
+        for vendor, event, value in (
+            ("claude", {"type":"assistant","message":{"model":"claude-haiku-4-5"}}, "claude-haiku-4-5"),
+            ("agy", {"event":"result","result":{"model_id":"gemini-4-neon-low"}}, "gemini-4-neon-low"),
+            ("codex", {"type":"turn.completed","model":"gpt-6.2-sol"}, "gpt-6.2-sol"),
+            ("codex", {"type":"item.completed","item":{"text":"gpt-6.2-sol"}}, ""),
+            ("codex", {"type":"item.completed","item":{"type":"reasoning","model":"gpt-wrong"}}, ""),
+            ("agy", {"event":"step_update","step_update":{"step_type":"user_input","model":"gemini-4"}}, ""),
+            ("agy", {"event":"step_update","step_update":{"step_type":"agent_response","modelId":"gemini-4"}}, "gemini-4"),
+            ("agy", {"event":"result","result":{"model":"gemini-x token=unsafe"}}, ""),
+            ("claude", {"type":"system","model":"claude-test"}, "")):
+            self.assertEqual(chat.response_model(vendor,event),value)
+
     def test_automatic_single_roundtrip(self):
         calls = []
         def respond(job,prompt):

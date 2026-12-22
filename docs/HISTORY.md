@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### RELAY-1 — Ordered chat · 2026-12-22 (Done)
+
+[Ordered relay](../skills/docs-canon/README.md#순차-자동-전달) collects text from 2–8 steps. The first reply went only to Claude. The final three greetings included one reported model ID and two explicitly requested IDs.
+
+| Field | Result |
+| --- | --- |
+| Owner | Codex |
+| Evidence | Passed one live submission with four replies in order from Codex → Claude Code → Antigravity → Codex. Offline tests passed for cancellation, partial results, consent, sensitive text, model attribution and redraws. |
+
+### ARCHIVE-1 — Earlier completions and holds · 2026-12-22 (Done)
+
+[Older cards](../skills/docs-canon/README.md#오래된-카드-찾기) stay searchable in separate sections for earlier completions and long-term holds. Dates and workflow states stay in the original documents.
+
+| Field | Result |
+| --- | --- |
+| Owner | Codex |
+| Evidence | English and Korean Chromium checks passed for totals, expansion, search and opening a card. Regression tests passed for date boundaries and unknown dates. |
+
 ### OFFICE-1 (Done)
 
 Start an [office workflow](../skills/docs-canon/references/office.md) in a document folder without Git. Accounting, reporting, legal, medical and general office work each start with four cards. The owner decides whether to approve the result. Tests cover all five workflows, existing files, translated views and unfinished prerequisites.

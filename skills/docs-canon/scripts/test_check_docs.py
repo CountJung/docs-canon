@@ -187,6 +187,57 @@ class CheckerTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.run_check("--kanban","--history","docs/JOURNAL-en.md")
 
+    def test_relay_command_preflight_and_consent(self):
+        import json
+        from types import SimpleNamespace
+        plan = dict(message="Hello", seedOnly=False, steps=[
+            dict(vendor="claude",model="haiku",role="Start"),
+            dict(vendor="codex",model="gpt-6.2-sol",role="Finish")])
+        api = check.chat_module()
+        def command(*flags):
+            stream = SimpleNamespace(buffer=io.BytesIO(json.dumps(plan).encode()))
+            with patch.object(check.sys, "stdin", stream), contextlib.redirect_stdout(io.StringIO()) as out, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                code = check.main(["--relay", *flags])
+                return code, out.getvalue()
+        with patch.object(check, "chat_module", return_value=api), patch.object(api["Turn"], "run") as run:
+            code, output = command("--dry-run")
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(output), dict(providers=["claude","codex"], calls=2, seedOnly=False, sent=0))
+            for flags in [(), ("--included-only",), ("--credits-off",)]:
+                self.assertEqual(command(*flags), (1, ""))
+            run.assert_not_called()
+            def reply(job, prompt):
+                job.answer = job.role
+            with patch.object(api["Turn"], "run", reply):
+                code, output = command("--included-only", "--credits-off")
+                self.assertEqual(code, 0)
+                self.assertEqual([s["reply"] for s in json.loads(output)["steps"]], ["Start", "Finish"])
+                self.assertTrue(json.loads(output)["complete"])
+            for error, status in ((api["Refused"]("quota"), 1), (KeyboardInterrupt(), 130)):
+                def stop(job, prompt):
+                    if job.vendor == "codex":
+                        raise error
+                    job.answer = "First"
+                with patch.object(api["Turn"], "run", stop):
+                    code, output = command("--included-only", "--credits-off")
+                    self.assertEqual(code, status)
+                    part = json.loads(output)
+                    self.assertFalse(part["complete"])
+                    self.assertEqual(len(part["steps"]), 1)
+                    self.assertIn("First",part["reply"])
+
+    def test_archive_thresholds_and_uncertain_holds(self):
+        from datetime import date
+        def card(key, group, stamp=""):
+            return dict(chatKey="same", chatStamp=key, group=group, update=stamp)
+        cards = [card("old","waiting","2026-11-22"), card("new","waiting","2026-11-23"),
+                 card("unknown","waiting"), card("invalid","waiting","2026-02-31"),
+                 card("active","active","2025-01-01"), card("decision","decision","2025-01-01"),
+                 card("dated","done","2026-11-20")] + [card(i,"done") for i in range(11)]
+        self.assertEqual(list(check.earlier_cards(cards,date(2026,12,22))),["old","dated",9,10])
+        self.assertEqual(cards[0]["group"],"waiting")
+
     def test_board_stop_does_not_touch_other_projects(self):
         import io
         paths = self.language_fixture()

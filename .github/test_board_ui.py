@@ -15,15 +15,10 @@ from verify_release import ROOT, PYTHON, isolated_env
 SCRIPTS = ROOT / "skills/docs-canon/scripts"
 
 
-def exercise(browser, url, locale):
-    page = browser.new_page(locale=locale, viewport={"width": 1280, "height": 820})
-    page.set_default_timeout(6500)
-    errors = []
-    page.on("pageerror", lambda error: errors.append(str(error)))
-
+def prevent_delivery(page, errors):
     def block_delivery(route):
         payload=route.request.post_data_json
-        if payload.get("action") in ("send", "flow-start", "queue-resume") or (
+        if payload.get("action") in ("send", "relay", "flow-start", "queue-resume") or (
                 payload.get("action")=="queue-start" and payload.get("agents") is not False):
             errors.append("Unexpected provider dispatch")
             route.abort()
@@ -31,6 +26,15 @@ def exercise(browser, url, locale):
             route.continue_()
 
     page.route(re.compile(r"/board-(chat|flow)$"), block_delivery)
+
+
+def exercise(browser, url, locale):
+    page = browser.new_page(locale=locale, viewport={"width": 1280, "height": 820})
+    page.set_default_timeout(6500)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    prevent_delivery(page, errors)
     page.goto(url)
     find = page.locator
     expect(find("#qOpen")).to_be_visible()
@@ -226,6 +230,120 @@ def exercise(browser, url, locale):
     page.close()
 
 
+def relay_and_archive(browser, url, locale, project):
+    (project/"docs/PENDING.md").write_text(
+        "| ID | Task | Updated | Status |\n| --- | --- | --- | --- |\n"
+        "| HOLD-7 | Long wait | 2000-01-02 | Deferred |\n"
+        "| HOLD-8 | Unknown | | Blocked |\n", encoding="utf8")
+    (project/"docs/HISTORY.md").write_text(
+        "### 2000-01-01 — PAST-7 / Previous (Done)\n\nVerified.\n", encoding="utf8")
+    page = browser.new_page(locale=locale, viewport={"width": 1280, "height": 820})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    prevent_delivery(page, errors)
+    page.goto(url)
+    find = page.locator
+    expect(find("html")).to_have_attribute("lang", locale.split("-")[0])
+    expect(find("#lane-earlier-waiting")).to_contain_text("장기 대기·보류" if locale == "ko-KR" else "Long-term holds")
+    total = find('.metric[data-group="all"] b')
+    expect(total).to_have_text("5")
+    expect(find("#lanes .card")).to_have_count(3)
+    expect(find("#lanes")).to_contain_text("HOLD-8")
+    for group, task in (("waiting", "HOLD-7"), ("done", "PAST-7")):
+        toggle = find("#lane-earlier-" + group)
+        expect(toggle).to_have_attribute("aria-expanded", "false")
+        toggle.click()
+        expect(find("#cards-earlier-" + group + " .card")).to_contain_text(task)
+        toggle.click()
+        find("#search").fill(task)
+        expect(total).to_have_text("1")
+        expect(toggle).to_have_attribute("aria-expanded", "true")
+        find("#earlier .card").click()
+        expect(find("#task")).to_contain_text(task)
+        find("#close").click()
+        find("#clear").click()
+        expect(total).to_have_text("5")
+    find("#chatProject").click()
+    find("#autoRelay").check()
+    find("#relayGreeting").click()
+    steps = find("#relayList .relayStep")
+    expect(steps).to_have_count(3)
+    expect(find("#seedOnly")).to_be_checked()
+    expect(find("#chatModel")).to_have_value("gpt-6.2-sol")
+    for index, model in enumerate(("haiku", "gemini-4-neon-low", "gpt-6.2-sol")):
+        expect(steps.nth(index).locator("select").last).to_have_value(model)
+    find("#consent").check()
+    expect(find("#send")).to_be_disabled()
+    find("#creditsOff").check()
+    expect(find("#send")).to_be_enabled()
+    steps.first.locator("button").nth(1).click()
+    expect(steps.first.locator("select").first).to_have_value("agy")
+    expect(find("#consent")).not_to_be_checked()
+    expect(find("#creditsOff")).not_to_be_checked()
+    expect(find("#send")).to_be_disabled()
+    steps.first.locator("button").last.click()
+    expect(steps).to_have_count(2)
+    find("#relayAdd").click()
+    expect(steps).to_have_count(3)
+    page.set_viewport_size({"width": 390, "height": 820})
+    find("#send").scroll_into_view_if_needed()
+    expect(find("#send")).to_be_in_viewport()
+    for selector in ("#chat", "#relayList"):
+        assert find(selector).evaluate("e => e.scrollWidth <= e.clientWidth + 1"), selector
+    find("#autoPair").check()
+    expect(find("#autoRelay")).not_to_be_checked()
+    expect(steps).to_have_count(0)
+    # Serve progressive responses entirely in the test. One request must replace
+    # the visible partial answer instead of appending a copy at each poll.
+    page.set_viewport_size({"width": 1280, "height": 820})
+    find("#message").fill("")
+    find("#autoRelay").check()
+    find("#relayGreeting").click()
+    find("#creditsOff").check()
+    find("#consent").check()
+    requests = []
+    finish = False
+
+    def respond(route):
+        body = route.request.post_data_json
+        if body["action"] not in ("relay", "state"):
+            route.fallback()
+            return
+        if body["action"] == "relay":
+            requests.append(body)
+        spec = requests[0]
+        done = finish and body["action"] == "state"
+        parts = [dict(step, reply=text, reported="") for step, text in
+                 zip(spec["steps"], ("Seed", "Hello", "Hi", "Welcome"))]
+        parts[1]["reported"] = "claude-haiku-4-5"
+        history = dict(user=spec["message"], relay=parts if done else parts[:1], total=4,
+                       seedOnly=True, complete=done, reply="Hello Hi Welcome" if done else "")
+        route.fulfill(json=dict(rev="test", turns=[history], total=4, position=4 if done else 2,
+                                busy=not done, phase="done" if done else "waiting", role="",
+                                models={"gpt-6.2-sol":"GPT-6.2 Sol"}, activeVendor="codex" if done else "claude",
+                                relayLimit=8, checks={}))
+    page.route("**/board-chat", respond)
+    find("#send").click()
+    expect(find("#chatStatus")).to_contain_text("2 / 4")
+    expect(find(".relayTrace")).to_have_count(1)
+    expect(find(".relayAnswer")).to_have_count(0)
+    expect(find("#pasteLast")).to_be_hidden()
+    finish = True
+    expect(find("#chatStatus")).to_contain_text("4 / 4")
+    assert len(requests) == 1
+    assert requests[0]["approved"] == ["codex", "claude", "agy", "codex"]
+    assert requests[0]["seedOnly"] and requests[0]["creditsOff"]
+    expect(find(".relayAnswer")).to_have_count(1)
+    expect(find(".relayAnswer .messageText")).to_have_text("Hello Hi Welcome")
+    expect(find(".relayTrace")).to_have_count(1)
+    find(".relayTrace summary").click()
+    expect(find(".relayTrace article")).to_have_count(4)
+    for model in ("claude-haiku-4-5", "gemini-4-neon-low", "gpt-6.2-sol"):
+        expect(find(".relayTrace")).to_contain_text(model)
+    assert not errors, errors
+    page.close()
+
+
 def main():
     with sync_playwright() as pw:
         for engine in (pw.chromium, pw.firefox, pw.webkit):
@@ -239,6 +357,8 @@ def trial(engine, locale):
         project = root / "project"
         home.mkdir()
         (project / "docs").mkdir(parents=True)
+        (project / "docs/kanban.json").write_text(
+            json.dumps({"default":locale.split("-")[0]}), encoding="utf8")
         (project / "src").mkdir()
         (project / "src/example.py").write_bytes(b"ready = True\n")
         (project / "docs/TODO.md").write_text(
@@ -275,6 +395,7 @@ def trial(engine, locale):
                 browser = engine.launch()
                 try:
                     exercise(browser, url + "#chat=" + proof, locale)
+                    relay_and_archive(browser, url + "#chat=" + proof, locale, project)
                     print(engine.name, "board checks passed", flush=True)
                 finally:
                     browser.close()
