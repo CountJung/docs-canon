@@ -4,6 +4,15 @@
 
 [View open work](TODO.md)
 
+### SEC-3 — 받은 스킬의 악성 여부 검수 · 2026-12-23 (완료)
+
+| 항목 | 결과 |
+| --- | --- |
+| 담당 | Claude |
+| 근거 | 사용자 요청에 따라 [검수 절차](../skills/docs-canon/references/office.md#악성-여부-검수)와 `--skills review`를 추가했다. 받은 파일을 실행하거나 압축을 풀지 않고 위치와 원문을 붙여 세 단계로 판정한다. `inspect`에도 같은 검사를 적용하고 `hiddenComments`를 `review` 결과로 합쳤다. |
+| 검증 | 악성 유형, 우회 표현, 정상 지침 시험을 포함해 `e07aa08`의 [운영체제별 검사](https://github.com/CountJung/docs-canon/actions/runs/51200595980) 통과. Windows 회귀 시험 303건 통과. |
+| 한계 | 알려진 문구와 명령만 찾는다. 표현을 바꾸거나 여러 파일로 나눈 공격은 사람이 원문을 읽어야 한다. |
+
 ### INST-1 — macOS·Linux 설치기의 재설치와 지침 링크 · 2026-12-23 (완료)
 
 | 항목 | 결과 |
