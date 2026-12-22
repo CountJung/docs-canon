@@ -1,6 +1,7 @@
 """형식 검사기의 오탐·누락 회귀 테스트."""
 import contextlib
 import io
+import re
 import shutil
 import subprocess
 import tempfile
@@ -298,6 +299,69 @@ class CheckerTests(unittest.TestCase):
         self.assertEqual(cards[2]["owner"],"사용자")
         self.assertNotEqual(cards[2]["anchor"],cards[3]["anchor"])
         self.assertIn("웹 준비",cards[3]["instruction"])
+
+    @patch.object(check, "system_language", return_value="ko-KR")
+    def test_board_reads_marker_only_status_and_letter_columns(self, _language):
+        example = re.search(r"```md\n(\| 순서 .*?)```",
+                            (Path(check.__file__).parent.parent/"references/formats.md").read_text(encoding="utf-8"), re.S)[1]
+        # The documented example must land where its markers say, with or without the words.
+        for text in (example, re.sub(r"(🚧|⏳|🧪|🔎) [가-힣 ]+(?= \|)", r"\1", example)):
+            self.write("docs/TODO.md", text)
+            data = self.board_data()
+            cards = {c["id"]: c for c in data["cards"]}
+            self.assertEqual({k: c["group"] for k, c in cards.items()},
+                             {"UI-10": "active", "UI-10-02": "ready", "UI-11": "waiting",
+                              "NET-4": "review", "UI-12": "ready", "SEC-9": "backlog"})
+            self.assertEqual(data["warnings"], [])
+            self.assertEqual(cards["UI-10"]["priority"], "P1")
+            self.assertEqual(cards["UI-10"]["status"], "🚧 진행 중")
+            self.assertIn("c 코드: 진행 중 — 걸음 ④", cards["UI-10"]["scope"])
+            self.assertIn("v 로컬 검증: 완료", cards["NET-4"]["scope"])
+            self.assertIn("s 시험 서버: 미착수", cards["UI-10"]["scope"])
+            self.assertEqual(cards["UI-10-02"]["priority"], "")
+            self.assertTrue(cards["UI-10-02"]["accept"].startswith("행 선택"))
+
+    @patch.object(check, "system_language", return_value="ko-KR")
+    def test_board_reads_dated_status_and_common_column_names(self, _language):
+        self.write("docs/TODO.md", "| 상태 | ID | 할 일 | 다음 행동·주체 |\n|---|---|---|---|\n"
+                   "| 진행 중 · 2026-12-14 | CARD-101 | 수신 정리 | 에이전트 |\n"
+                   "| 🚧 · 2026-12-14 | CARD-107 | 표식과 날짜 | |\n"
+                   "| 보류(2026-12-01) | CARD-102 | 자료 | 사용자 — 준비 |\n"
+                   "| ⬜ | CARD-103 | 시험 | |\n"
+                   "| 🙋 | CARD-104 | 결정 | |\n"
+                   "| 🔎 확인 필요 | CARD-105 | 판정 | |\n"
+                   "| 진행 중 아님 | CARD-106 | 낯선 글 | |\n")
+        data = self.board_data()
+        cards = data["cards"]
+        self.assertEqual([c["group"] for c in cards],
+                         ["active", "active", "waiting", "backlog", "decision", "backlog", "backlog"])
+        self.assertEqual(cards[0]["title"], "수신 정리")
+        self.assertEqual([c["owner"] for c in (cards[0], cards[2])], ["에이전트", "사용자"])
+        self.assertEqual(len(data["warnings"]), 1)
+        self.assertIn("진행 중 아님", data["warnings"][0])
+
+    def test_kanban_every_started_status_needs_finished_prerequisite(self):
+        for status in ("🚧", "🧪 · 2026-12-14", "진행", "검증 중"):
+            with self.subTest(status=status):
+                self.kanban_fixture(f"| {status} | CARD-101 | CARD-102 |\n| ⏳ | CARD-102 | |\n")
+                self.assertIn("CARD-101: 선행 CARD-102 완료 근거 없음", self.run_check("--kanban")[1])
+
+    def test_done_row_warning_reads_marker_and_date(self):
+        self.write("docs/TODO.md", "| 상태 | ID |\n|---|---|\n| ✅ | CARD-101 |\n| 완료 2026-12-14 | CARD-102 |\n"
+                   "| 완료됨 | CARD-103 |\n| 취소 | CARD-104 |\n| 🚧 | CARD-105 |\n")
+        todo = self.root/"docs/TODO.md"
+        self.assertEqual(check.done_items(self.root, [todo], todo), [f"docs/TODO.md:{n}" for n in (3, 4, 5, 6)])
+
+    def test_marked_status_survives_translation_and_english_ui(self):
+        row = "| {} | ID |\n|---|---|\n| 🚧 {} | CARD-101 |\n"
+        self.assertEqual(check.task_signature(row.format("상태", "진행 중"), "todo"),
+                         check.task_signature(row.format("Status", "In progress"), "todo"))
+        self.assertNotEqual(check.task_signature(row.format("상태", "진행 중"), "todo"),
+                            check.task_signature(row.format("Status", "Ready"), "todo"))
+        paths = self.language_fixture()
+        self.write("docs/TODO.md", "| 상태 | ID |\n|---|---|\n| 🚧 | CARD-101 |\n| 🧪 검증 남음 | CARD-102 |\n")
+        data = check.board_snapshot(self.root, paths, options=check.language_settings(self.root, paths, override="en"))
+        self.assertEqual([c["status"] for c in data["cards"]], ["🚧 In progress", "🧪 Verification left"])
 
     def test_board_real_status_only_and_nested_steps(self):
         self.write("docs/TODO.md","- [ ] CARD-201 작업\n  - [x] 준비\n  - [ ] 검사\n")
@@ -1151,6 +1215,86 @@ class CheckerTests(unittest.TestCase):
         result, out = self.run_check("--status-kb", "0")
         self.assertIn("STATUS 요약 크기 (rules.md 「이력 압축」): 1", out)
         self.assertEqual(self.run_check("--status-kb", "0", "--strict-warnings")[0], 1)
+
+    def test_priority_bands_and_children_keep_detail_targets(self):
+        self.write("docs/README.md","[tasks](TODO.md)")
+
+        def write(rows):
+            body = "| ID | Priority | Status |\n|---|---|---|\n"
+            for key, rank in rows:
+                body += f"| [{key}](#{key.lower()}) | {rank} | Ready |\n"
+            self.write("docs/TODO.md",body + "\n" + "".join(f"### {key}\n" for key,_ in rows))
+        rows=[("TASK-W17","P0"),("TASK-W17-1",""),("TASK-2","P2"),("TASK-3","P2"),("TASK-4","")]
+        write(rows)
+        self.assertEqual(check.child_parent("TASK-W17-1"), "TASK-W17")
+        for key in ("TASK-W17-1","TASK-2","TASK-4"):
+            code,out=self.run_check("--updated-id",key)
+            self.assertEqual(code,0,out)
+        self.assertEqual(self.run_check("--updated-id","TASK-3")[0],1)
+        self.assertEqual(self.run_check("--updated-id","TASK-W17","--updated-id","TASK-2")[0],0)
+        write(rows[2:] + rows[:2])
+        self.assertIn("우선순위 순서",self.run_check("--updated-id","TASK-2")[1])
+
+    def test_declared_id_completion_cycle_and_gate(self):
+        self.kanban_fixture("| Ready | TASK-W17 | TASK-MOD |\n",
+                            "### TASK-MOD · verified (Done)\n- 2026-12-20 PASS\n")
+        self.assertEqual(self.run_check("--kanban")[0],0)
+        data=self.board_data()
+        self.assertEqual(data["verifiedDependencies"],["TASK-MOD"])
+        self.assertEqual([c["group"] for c in data["cards"]],["ready","done"])
+        self.kanban_fixture("| Ready | TASK-W17 | TASK-MOD |\n| Ready | TASK-MOD | TASK-W17 |\n")
+        self.assertIn("선행 순환", self.run_check("--kanban")[1])
+        self.assertEqual([c["group"] for c in self.board_data()["cards"]],["waiting","waiting"])
+        self.write("docs/TODO.md","| Status | ID | Task |\n|---|---|---|\n"
+                   "| Ready | TASK-MOD | Review |\n| Ready | TASK-MOD-ALT | Read |\n"
+                   "| Pending | ASK-2 | TASK-MOD approval |\n")
+        result={c["id"]:c["group"] for c in self.board_data()["cards"]}
+        self.assertEqual(result,{"TASK-MOD":"waiting","TASK-MOD-ALT":"ready","ASK-2":"decision"})
+
+    def test_extended_prerequisite_does_not_borrow_another_tasks_link(self):
+        for proof in ("근거 [TASK-OTHER](report.md)", "검증 [결과](#task-other)", "TASK-OTHER PASS",
+                      "[TASK-OTHER](#task-other) PASS", "[TASK-OTHER](report.md) 통과"):
+            with self.subTest(proof=proof):
+                self.kanban_fixture("| Ready | TASK-W17 | TASK-MOD |\n| Backlog | TASK-OTHER | |\n",
+                                    "### TASK-MOD (Done)\n- 2026-12-20 "+proof+"\n")
+                self.assertIn("선행 TASK-MOD 완료 근거 없음", self.run_check("--kanban")[1])
+        self.assertTrue(check.closure_evidence("검증 [TASK-MOD](#task-mod)", "TASK-MOD"))
+        self.assertFalse(check.closure_evidence("[근거](#unit-tests) PASS", "UNIT-MOD", {"UNIT-TESTS"}))
+        for key in ("TASK-1", "TASK-MOD", "UNIT-MOD"):
+            self.assertTrue(check.closure_evidence("검증 [결과](#unit-tests)", key))
+            self.assertFalse(check.closure_evidence("[결과](#other-step) PASS", key, {"OTHER-STEP"}))
+
+    def test_arrows_in_gates_and_dependencies_are_not_formatting(self):
+        self.write("docs/TODO.md", "| 순서 | ID | 상태 | 승인 조건 | 선행 ID |\n|---|---|---|---|---|\n"
+                   "| ↳ | TASK-W17 | Ready | ↳ | |\n| ↳ | TASK-MOD | Ready | | ↳ |\n")
+        cards=self.board_data()["cards"]
+        self.assertEqual([c["group"] for c in cards],["waiting","waiting"])
+        self.assertEqual((cards[0]["gate"], cards[1]["deps"]), ("↳","↳"))
+
+    def test_alphanumeric_and_table_only_task_ids(self):
+        todo = (
+            "# 할 일\n\n"
+            "| ID | 상태 | 무엇 |\n|---|---|---|\n"
+            "| [TASK-W71](#task-w71) | 착수 가능 | 그림 전환 |\n"
+            "| [TASK-MOD](#task-mod) | 착수 가능 | 작업자 현대화 |\n"
+            "| [TASK-W35-LIVE](#task-w35-live) | 착수 가능 | 실서버 검증 |\n"
+            "| 잘못된 행 | 착수 가능 | 경고 유지 |\n"
+            "| UTF-8 | 착수 가능 | 표준 접두사 제외 |\n\n"
+            "### TASK-W71\n근거: 그림.\n\n"
+            "### TASK-MOD\n근거: 작업자.\n\n"
+            "### TASK-W35-LIVE\n근거: 실서버.\n"
+        )
+        cards, warnings = {}, []
+        check.collect_cards("todo", todo, cards, warnings)
+        self.assertEqual(list(cards), ["TASK-W71", "TASK-MOD", "TASK-W35-LIVE"])
+        self.assertTrue(all(c["detail"] for c in cards.values()))
+        self.assertEqual(len(warnings), 2)
+        self.assertTrue(all("업무 ID 확인 필요" in w for w in warnings))
+        for non_id in ("API-KEY", "READ-ONLY", "UTF-8", "AES-256-CBC"):
+            self.assertEqual(check.task_ids(non_id), [])
+        self.assertEqual(check.task_ids("TASK-W70"), ["TASK-W70"])
+        blocks = check.records("### TASK-W70 · 완료 (Done)\n- 2026-12-22 검증 통과\n", history=True)
+        self.assertIn("TASK-W70", blocks)
 
 
 if __name__=="__main__":

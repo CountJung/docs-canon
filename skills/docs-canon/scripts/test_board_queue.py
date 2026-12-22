@@ -103,8 +103,15 @@ class Batches(unittest.TestCase):
         self.profile("pass")
 
     def new_queue(self):
-        self.q=self.flow.queue=batch.Queue(self.flow,lambda:dict(cards=self.rows,verifiedDependencies=[c["id"] for c in self.rows if c["group"]=="done" and c.get("evidence")=="passed"]),docs.task_ids)
+        self.q=self.flow.queue=batch.Queue(self.flow,lambda:dict(cards=self.rows,verifiedDependencies=[c["id"] for c in self.rows if c["group"]=="done" and c.get("evidence")=="passed"]),docs.dependency_ids)
         self.addCleanup(self.q.shutdown)
+
+    def test_extended_ids_require_verified_dependencies(self):
+        card = dict(group="ready", deps="TASK-MOD, TASK-W17")
+        self.assertTrue(self.q.blocked(card, {"TASK-W17"}))
+        self.assertFalse(self.q.blocked(card, {"TASK-W17", "TASK-MOD"}))
+        self.assertTrue(self.q.blocked(dict(card, deps="invalid"), set()))
+        self.assertFalse(self.q.blocked(dict(card, deps="N/A"), set()))
 
     def profile(self,code,**extra):
         cfg=dict(checks=[[sys.executable,"-I","-c",code]],**extra)

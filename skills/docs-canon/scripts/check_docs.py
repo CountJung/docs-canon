@@ -23,7 +23,8 @@ HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 HTML_ID = re.compile(r"<[A-Za-z][^>]*?\s(?:id|name)\s*=\s*['\"]([^'\"]+)['\"]")
 DONE_ITEM = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+\[[xX]\]\s")
 HISTORY_NAMES = ("history", "journal", "completed")
-TASK_ID = re.compile(r"(?<![\w.-])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+(?:[.-](?:\d+|[A-Z]\d*))*(?![\w-]|\.[A-Za-z0-9])")
+TASK_ID = re.compile(r"(?<![\w.-])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-(?:\d+|[A-Z]+\d+)(?:[.-](?:\d+|[A-Z]\d*))*(?![\w-]|\.[A-Za-z0-9])")
+TABLE_TASK_ID = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$")
 NOT_TASK_ID = re.compile(r"^(?:UTF|ISO|SHA|TLS|RFC|IEEE)-")
 
 def read(p):
@@ -244,15 +245,15 @@ def kanban_issues(root, todo, pending, histories, verified=None):
         if card["deps"] and card["status"] == "미지정":
             issues.append(f"{key}: 선행 ID가 있는 작업에 상태 필요")
         raw = card["deps"].upper()
-        ids = task_ids(raw)
-        remainder = TASK_ID.sub(lambda m: m[0] if NOT_TASK_ID.match(m[0]) else "", raw).strip(" ,;·")
-        if remainder not in {"", "-", "—", "없음", "NONE", "N/A"}:
+        ids = dependency_ids(raw)
+        if any(not valid_dependency(token) for token in ids):
             issues.append(f"{key}: 선행 ID 칸에는 유효한 ID만 사용")
         graph[key] = list(dict.fromkeys(ids))
         states[key] = card["group"]
     active = {"ready", "active", "review"}
     cancelled = re.compile(
         r"(?:^|[·|])\s*(?:[-*]\s*)?(?:상태\s*[:=]\s*)?(?:취소|cancell?ed)\s*(?:$|[·|:])", re.I)
+    known = set(history) | set(waiting) | set(graph)
     def has_closure(block, key):
         outcomes = []
         date = ""
@@ -263,7 +264,7 @@ def kanban_issues(root, todo, pending, histories, verified=None):
                 date = match[0]
             if cancelled.search(line):
                 outcomes.append((date, False))
-            elif closure_evidence(line, key):
+            elif closure_evidence(line, key, known):
                 outcomes.append((date, True))
         if not outcomes:
             return False
@@ -303,8 +304,23 @@ def kanban_issues(root, todo, pending, histories, verified=None):
 
 def child_parent(key):
     # 부모-번호 형식만 판별한다. 복합 프로젝트 접두어의 하이픈은 유지한다.
-    match = re.match(r"^(.+-\d+[A-Z0-9.-]*)[.-](?:\d+|[A-Z]\d*)$", key)
+    match = re.match(r"^(.+-(?:[A-Z]+)?\d+[A-Z0-9.-]*)[.-](?:\d+|[A-Z]\d*)$", key)
     return match[1] if match else None
+
+
+def priority_ranks(lines, rows):
+    """Recognize explicit P0–P3 only. Children stay with the parent even without their own rank."""
+    columns = table_values(lines[rows[0][0] - 2])
+    col = next((i for i, name in enumerate(columns) if name in ("우선", "우선순위", "priority")), None)
+    if col is None:
+        return {}
+    ranks = {}
+    for pos, key, _ in rows:
+        cells = table_values(lines[pos])
+        value = cells[col].upper() if col < len(cells) else ""
+        rank = int(value[1]) if re.fullmatch("P[0-3]", value) else 4
+        ranks[key] = ranks.get(child_parent(key), rank)
+    return ranks if any(rank < 4 for rank in ranks.values()) else {}
 
 
 def updated_todo_issues(root, path, expected_ids, *, waiting=False):
@@ -330,6 +346,21 @@ def updated_todo_issues(root, path, expected_ids, *, waiting=False):
         for key, count in Counter(k for _, k, _ in rows if k).items():
             if count > 1 and key in expected:
                 issues.append(f"{label}: 대기 ID 중복 {key}")
+    ranks = {} if waiting else priority_ranks(lines, rows)
+    if ranks:
+        order = [ranks[key] for _, key, _ in rows]
+        if order != sorted(order):
+            issues.append(f"{label}: 상위 작업의 우선순위 순서 확인 (P0 → P1 → P2 → P3 → 미지정)")
+        # Check the head of each touched priority, retaining unchanged sibling blocks.
+        wanted = Counter(ranks.get(key) for key in expected)
+        checked = []
+        for row in rows:
+            key = row[1]
+            rank = ranks[key]
+            if wanted[rank] and (key in expected or not child_parent(key)):
+                checked.append(row)
+                wanted[rank] -= 1
+        rows = checked
     for i, key in enumerate(expected):
         pos, actual, cell = rows[i] if i < len(rows) else (end, "", "")
         pattern = re.compile(r"(?<![\w.-])" + re.escape(key) + r"(?![\w-]|\.[a-z0-9])", re.I)
@@ -384,12 +415,39 @@ def done_items(root, files, todo=None):
                 status_index = next((column for column, value in enumerate(values)
                                      if value in {"상태", "status"}), None)
             elif status_index is not None and status_index < len(values):
-                if re.sub(r"^[^\w]+", "", values[status_index]) in {"완료", "완료됨", "취소", "done", "completed", "cancelled", "canceled"}:
+                if BOARD_STATUS.get(status_tag(values[status_index])) in {"done", "cancelled"}:
                     found.append(f"{rel(path, root)}:{index + 1}")
     return found
 
 def task_ids(text):
     return [i for i in TASK_ID.findall(text) if not NOT_TASK_ID.match(i)]
+
+
+def valid_dependency(token):
+    return (TASK_ID.fullmatch(token) or TABLE_TASK_ID.fullmatch(token)) and not NOT_TASK_ID.match(token)
+
+
+def dependency_ids(raw):
+    # Keep invalid tokens so they cannot silently disappear from a queue's prerequisites.
+    raw = raw.strip().upper()
+    if raw in {"", "-", "—", "없음", "NONE", "N/A"}:
+        return []
+    return [token for token in re.split(r"[\s,;·]+", raw) if token] or [raw]
+
+
+def mentions(text, key):
+    return re.search(r"(?<![\w.-])" + re.escape(key) + r"(?![\w-]|\.[A-Za-z0-9])", text) is not None
+
+
+def heading_ids(title, declared=()):
+    # Letter-only names belong to an ID column or an explicit completion heading.
+    ids = task_ids(title)
+    first = re.split(r"[\s·—:/()]", board_text(title), maxsplit=1)[0]
+    if (first and first == first.upper() and table_id(first) and first not in ids
+            and (first in declared or re.search(r"\((?:Done|완료|Cancelled|취소)\)\s*$", title, re.I))):
+        ids.insert(0, first)
+    return ids
+
 
 def records(text, *, history=False, keep_closure_headings=False):
     """ID 제목, 한 줄 색인, 표의 ID 열을 읽는다. 본문 속 다른 업무 참조는 제외한다."""
@@ -405,14 +463,19 @@ def records(text, *, history=False, keep_closure_headings=False):
             continue
         if column is not None and "|" in line:
             values = table_values(line)
-            ids = task_ids(values[column].upper()) if column < len(values) else []
+            if column < len(values):
+                ids = task_ids(values[column].upper())
+                if not ids and (tid := table_id(values[column])):
+                    ids = [tid]
+            else:
+                ids = []
             if ids:
                 blocks.setdefault(ids[0], []).append(line)
             continue
         column = None
         if h := HEADING.match(line):
             depth = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
-            ids = task_ids(h[1])
+            ids = heading_ids(h[1], blocks)
             if ids or depth <= level:
                 owner, level = (ids[0] if ids else None), depth
             if owner:
@@ -442,16 +505,28 @@ def evidence(block):
         r"\d{4}-\d\d-\d\d|검증|통과|근거|시험|확인|테스트|취소|중단|PASS|FAIL|cancelled|[0-9a-f]{7,40}|\]\(", s, re.I)}
 
 
-def closure_evidence(line, key):
+def closure_evidence(line, key, known=()):
     # 다른 업무의 링크와 미실시·미통과 문구는 현재 ID의 검증 결과가 아니다.
-    line = LINK.sub(lambda m: "" if set(task_ids(m[0].upper())) - {key} else m[0], line)
+    def mark_reference(match):
+        label = board_text(match[0]).split(" ", 1)[0]
+        target = unquote(match[1].strip("<>").partition("#")[2]).upper()
+        linked = set(task_ids(match[0].upper()))
+        if valid_dependency(label):
+            linked.add(label)
+        # A generic anchor such as #unit-tests is not a task declaration.
+        if target in known:
+            linked.add(target)
+        return "\0" if linked - {key} else match[0]
+    # Ignore a different task's entire clause, including any PASS after its link.
+    parts = re.split(r"[·,;]|(?<=\.)\s+", LINK.sub(mark_reference, line))
+    line = " ".join(part for part in parts if "\0" not in part and not re.search(
+        r"(?:이전|과거|종전|기존|지난).*(?:통과|성공|검증|기록|참조|인용)|(?:기록|결과|근거)\s*(?:참조|인용)", part))
     ids = set(task_ids(line.upper()))
+    if not TASK_ID.fullmatch(key):
+        ids.update(token for token in re.findall(r"(?<![\w.-])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+(?![\w-])", line)
+                   if valid_dependency(token))
     if ids and key not in ids:
         return False
-    # 과거 결과를 인용한 절을 제외한다. 이어지는 이번 회차의 독립된 실측은 인정한다.
-    parts = re.split(r"[·,;]|(?<=\.)\s+", line)
-    line = " ".join(part for part in parts if not re.search(
-        r"(?:이전|과거|종전|기존|지난).*(?:통과|성공|검증|기록|참조|인용)|(?:기록|결과|근거)\s*(?:참조|인용)", part))
     line = re.sub(r"(?:실패|FAIL(?:ED)?)\s*[:=]?\s*0(?!\d)\s*건?|(?<!\d)0\s*건?\s*실패", "", line, flags=re.I)
     if re.search(r"미\s*(?:통과|검증|확인|실행|완료)|실패|불합격|예정|보류|대기|"
                  r"통과하지\s*(?:못|않)|\bFAIL(?:ED)?\b|NOT\s+(?:RUN|PASS)|취소\s*(?:요청|검토)", line, re.I):
@@ -535,9 +610,10 @@ def transition_issues(root, todo, pending, histories, paths, updated, closed):
     for key in sorted((before | closing) - active):
         if key in details:
             report(key, "상단에서 제거한 TODO의 하단 상세가 남아 있음")
+    known = active | before | wait.keys() | old_wait.keys() | history.keys() | old_history.keys()
     def new_results(key):
         added = evidence(history.get(key, [])) - evidence(old_history.get(key, []))
-        return [line for line in added if closure_evidence(line, key)]
+        return [line for line in added if closure_evidence(line, key, known)]
 
     opened = active | wait.keys()
     for key in sorted(before | old_wait.keys()):
@@ -746,21 +822,25 @@ BOARD_COLUMNS = (
 )
 BOARD_STATUS = {
     key: group for group, keys in {
-        "ready": ("ready", "착수 가능"), "active": ("in progress", "진행 중", "진행중"),
+        "ready": ("ready", "착수 가능"), "active": ("in progress", "진행 중", "진행중", "진행"),
         "review": ("review", "검토", "검토 대기", "검증 남음", "검증 중"),
         "waiting": ("blocked", "deferred", "pending", "차단", "대기", "보류", "차단·보류"),
         "decision": ("사용자 판단", "사용자 답 필요", "결정 대기", "승인 대기"),
-        "done": ("done", "completed", "완료"), "backlog": ("backlog", "예정", "후보", "미착수"),
+        "done": ("done", "completed", "완료", "완료됨"), "backlog": ("backlog", "예정", "후보", "미착수", "확인 필요", "확인필요"),
         "cancelled": ("cancelled", "canceled", "취소"),
     }.items() for key in keys
 }
+# 형식 예시처럼 상태 칸에 표식만 쓴 표도 글자를 쓴 표와 같게 읽는다.
+STATUS_MARKS = {"🚧": "진행 중", "🧪": "검증 남음", "⏳": "대기", "🙋": "사용자 답 필요",
+                "🔎": "확인 필요", "⬜": "미착수", "✅": "완료"}
+STATUS_DATE = re.compile(r"\s*(?:·\s*)?(?:\(\d{4}-\d\d-\d\d\)|\b\d{4}-\d\d-\d\d)$")
 BOARD_FIELDS = {
-    "status": ("상태", "status"), "title": ("무엇", "작업", "주 업무 · 갱신일", "주 업무", "title", "task", "남은 일", "질문", "내용", "목표", "업무"),
-    "next": ("다음", "다음 행동", "다음 단계", "다음 행동 · 주체", "다음 · 주체", "다음 할 일", "사용자 첫 행동 → 완료 근거", "next", "next action"),
+    "status": ("상태", "status"), "title": ("무엇", "할 일", "작업", "주 업무 · 갱신일", "주 업무", "title", "task", "남은 일", "질문", "내용", "목표", "업무"),
+    "next": ("다음", "다음 행동", "다음 단계", "다음 행동 · 주체", "다음 행동·주체", "다음 · 주체", "다음·주체", "다음 할 일", "사용자 첫 행동 → 완료 근거", "next", "next action"),
     "owner": ("주체", "담당", "담당자", "owner", "assignee"),
     "scope": ("범위 칸", "검증", "검증·대기 범위", "진행률", "scope"),
     "update": ("갱신", "갱신일", "updated", "날짜"),
-    "priority": ("우선순위", "priority", "순서"),
+    "priority": ("우선순위", "우선", "priority", "순서"),
     "deps": ("선행 id", "선행", "선행 조건", "depends on", "dependency ids"),
     "accept": ("acceptance", "completion criteria", "완료 조건", "완료 기준", "acceptance criteria"),
     "gate": ("gate", "approval", "approval conditions", "resume when", "resume conditions", "blocker", "해제 조건", "재개 조건", "승인 조건", "차단 사유", "보류 사유", "대기 사유", "자료 필요"),
@@ -775,9 +855,32 @@ def board_text(text):
     return board_plain(text).replace("**", "").replace(chr(96), "").strip()
 
 
-def board_id(text):
-    match = TASK_ID.match(board_text(text).lstrip("↳ 🙋🔎[*_").upper())
-    return match[0] if match and not NOT_TASK_ID.match(match[0]) else ""
+def status_text(status):
+    """표식만 있으면 뜻하는 글자를 덧붙인다."""
+    core = STATUS_DATE.sub("", status.strip())
+    mark = core.rstrip("\ufe0f")
+    return status.replace(core, f"{mark} {STATUS_MARKS[mark]}", 1) if mark in STATUS_MARKS else status
+
+
+def status_tag(status):
+    """앞 표식과 끝 날짜를 뺀 상태 글자. 다른 덧붙임은 추정하지 않는다."""
+    return re.sub(r"^[^\w]+", "", status_text(STATUS_DATE.sub("", status))).casefold()
+
+
+def table_id(text):
+    head = re.split(r"\s*·\s*", board_text(text).lstrip("↳ 🙋🔎[*_ ").upper(), maxsplit=1)[0].strip("*_` ")
+    return head if TABLE_TASK_ID.fullmatch(head) and not NOT_TASK_ID.match(head) else ""
+
+
+def board_id(text, extra_ids=()):
+    raw = board_text(text).lstrip("↳ 🙋🔎[*_ ").upper()
+    match = TASK_ID.match(raw)
+    if match and not NOT_TASK_ID.match(match[0]):
+        return match[0]
+    for key in sorted(extra_ids, key=len, reverse=True):
+        if raw == key or (raw.startswith(key) and re.match(r"^[\s·—:/(-]", raw[len(key):])):
+            return key
+    return ""
 
 
 def board_rows(lines):
@@ -799,7 +902,7 @@ def board_rows(lines):
                 yield idx, names, values, values[col]
 
 
-def board_details(lines):
+def board_details(lines, extra_ids=()):
     """ID로 시작하는 제목과 체크 항목의 본문만 수집한다."""
     groups = {}
     for i, line in enumerate(lines):
@@ -807,15 +910,15 @@ def board_details(lines):
         if not head and not box:
             continue
         label = head[1] if head else box[3]
-        key = board_id(label)
+        key = board_id(label, extra_ids)
         if not key:
             continue
         body = []
         for row in lines[i+1:]:
             sub, item = HEADING.match(row), BOARD_BOX.match(row)
-            if sub and (box or board_id(sub[1]) or len(row.lstrip().split()[0]) <= len(line.lstrip().split()[0])):
+            if sub and (box or board_id(sub[1], extra_ids) or len(row.lstrip().split()[0]) <= len(line.lstrip().split()[0])):
                 break
-            if item and (board_id(item[3]) or (box and len(item[1]) <= len(box[1]))):
+            if item and (board_id(item[3], extra_ids) or (box and len(item[1]) <= len(box[1]))):
                 break
             if row.strip() in ("---", "***", "___") or (box and row.strip() and len(row)-len(row.lstrip()) <= len(box[1])):
                 break
@@ -847,7 +950,7 @@ def board_enrich(card, rows, fields):
         card["priority"] = priority[0] if priority else ""
     if not card["owner"] and "사용자 몫" in card["title"]:
         card["owner"] = "사용자"
-    if not card["owner"] and re.match(r"^(사용자|에이전트)\s*[—·:]", card["next"]):
+    if not card["owner"] and re.match(r"^(사용자|에이전트)\s*(?:[—·:]|$)", card["next"]):
         card["owner"] = re.split(r"\s*[—·:]", card["next"])[0]
     if card["group"] == "decision" and not card["owner"]:
         card["owner"] = "사용자"
@@ -862,18 +965,20 @@ def collect_cards(source, text, cards, warnings):
     lines = visible(text).splitlines()
     spots = anchor_locations(lines)
     anchors = {i: a for a, positions in spots.items() for i in positions}
-    details = board_details(lines)
-    listed = set()
     tables = list(board_rows(lines))
-    counts = Counter(board_id(cell) for _, _, _, cell in tables)
+    row_keys = [board_id(cell) or table_id(cell) for _, _, _, cell in tables]
+    extra_ids = {k for k in row_keys if k and not board_id(k)}
+    details = board_details(lines, extra_ids)
+    listed = set()
+    counts = Counter(row_keys)
 
     def add(idx, key, title, fields, ref, body, raw_status, extra=""):
         if key in listed and any(c["anchor"] == ref and c["source"] == source for c in cards.values()):
             ref = f"line-{idx+1}"
         board_fields(body, fields)
         listed.add(key)
-        status = raw_status or fields.get("status", "")
-        tag = re.sub(r"^[^\w]+", "", status).casefold()
+        status = status_text(raw_status or fields.get("status", ""))
+        tag = status_tag(status)
         group = BOARD_STATUS.get(tag, "backlog")
         if source == "pending":
             group, status = "waiting", status or "대기"
@@ -890,15 +995,15 @@ def collect_cards(source, text, cards, warnings):
         board_enrich(card, body, fields)
         card["_id_suffix"] = extra
 
-    for idx, names, values, cell in tables:
-        key = board_id(cell)
+    for (idx, names, values, cell), row_key in zip(tables, row_keys):
+        key = row_key
         if not key:
             ids = task_ids(board_text(cell).upper())
             if len(ids) != 1:
                 warnings.append(f"{source.upper()} {idx+1}행: 업무 ID 확인 필요")
                 continue
             key = ids[0]
-        data = {k: board_text(v) for k,v in zip(names, values) if v.strip()}
+        data = {k: board_text(v) for k,v in zip(names, values) if v.strip() and not (k=="순서" and v.strip()=="↳")}
         fields = {k: next((data[n] for n in aliases if n in data), "") for k, aliases in BOARD_FIELDS.items()}
         fields = {k:v for k,v in fields.items() if v}
         label_text = board_text(cell)
@@ -907,7 +1012,8 @@ def collect_cards(source, text, cards, warnings):
         if "id · 우선순위" in names and extra:
             fields["priority"] = extra
         fields.setdefault("scope", " · ".join(f"{n}: {v}" for n,v in data.items()
-                           if n in {"코드","로컬 검증","시험 서버","현장","c","v","s","로컬","시험"}))
+                           if n in {"코드","로컬 검증","시험 서버","현장","c","v","s","로컬","시험",
+                                    "c 코드","v 로컬 검증","s 시험 서버"}))
         raw_link = re.search(r"\]\(#([^\s)]+)\)", cell)
         target = raw_link[1].casefold() if raw_link else key.lower()
         candidates = details.get(key, [])
@@ -1085,7 +1191,7 @@ def task_signature(text, source):
         cards = {}
         collect_cards(source, text, cards, [])
         for c in cards.values():
-            result.append((c["id"], c["group"], BOARD_STATUS.get(c["status"].lower(), c["status"]),
+            result.append((c["id"], c["group"], BOARD_STATUS.get(status_tag(c["status"]), c["status"]),
                            c["owner"], c["deps"], c["priority"], c["update"],
                            [s["done"] for s in c["steps"]], tuple(bool(c[k]) for k in ("gate", "evidence", "accept", "next", "choice", "impact"))))
     elif source == "history":
@@ -1291,7 +1397,7 @@ def snapshot_cards(docs, issues):
     for c in cards.values():
         if c["group"] in ("ready","active","review") and (c["id"] in affected or c["id"] + ":todo:" + c["anchor"] in cards or
                                       c["id"]+":pending" in cards or
-                                      any(line.startswith("선행 순환") and c["id"] in task_ids(line) for line in issues)):
+                                      any(line.startswith("선행 순환") and mentions(line, c["id"]) for line in issues)):
             relevant=[line for line in issues if line.startswith(c["id"]+":")]
             c["dependencyOnly"]=bool(relevant and c["deps"] and all("완료 근거 없음 또는 열린 상태" in line for line in relevant))
             if c["group"]=="ready" or c.get("scope","").startswith("office-"):
@@ -1305,7 +1411,7 @@ def snapshot_cards(docs, issues):
         m = HEADING.match(line)
         if not m or not (stage := heading_status.search(m[1])):
             continue
-        ids = task_ids(m[1])
+        ids = heading_ids(m[1])
         if len(ids) != 1 or ids[0] in cards:
             continue
         date = re.search(r"\b\d{4}-\d{2}-\d{2}\b", m[1])
@@ -1379,7 +1485,7 @@ def board_snapshot(root, paths, git_state=None, options=None):
             board_enrich(c, [], {})
         task = c["id"]
         linked = [x["id"] for x in results if x["group"] == "decision"
-                  and task in task_ids(x["title"] + "\n" + x["detail"]) and x["id"] != task]
+                  and mentions(x["title"] + "\n" + x["detail"], task) and x["id"] != task]
         if linked:
             c["gate"] = " · ".join(filter(None, (c["gate"], "사용자 판단 확인 " + ", ".join(linked))))
             if c["group"] in ("ready", "backlog"):
@@ -1412,10 +1518,16 @@ def board_snapshot(root, paths, git_state=None, options=None):
                     c[field] = candidate[field]
         c["action"] = tr(c["action"])
         if options["ui"] == "en":
-            c["status"] = {"미지정":"Unspecified", "조건 확인 필요":"Check conditions",
+            raw = STATUS_DATE.sub("", c["status"])
+            suffix = c["status"][len(raw):]
+            word = re.sub(r"^[^\w]+", "", raw)
+            mark = raw[:len(raw)-len(word)]
+            c["status"] = mark + {"미지정":"Unspecified", "조건 확인 필요":"Check conditions",
                            "답변 필요":"Answer required", "사용자 판단 확인 필요":"Decision required",
                            "완료":"Done", "착수 가능":"Ready", "대기":"Waiting", "진행 중":"In progress",
-                           "보류":"On hold", "검토":"Review"}.get(c["status"], c["status"])
+                           "보류":"On hold", "검토":"Review", "검증 남음":"Verification left",
+                           "미착수":"Not started", "확인 필요":"Needs checking",
+                           "사용자 답 필요":"Answer required"}.get(word, word) + suffix
         c["path"] = rel(paths[c["source"]], root)
         lines = [tr("프로젝트") + ": " + root.name, tr("작업 ID") + ": " + task, tr("작업") + ": " + c["title"],
                  tr("기준 브랜치/HEAD") + ": " + (branch or tr("미확인")) + " / " + (revision or tr("미확인"))
@@ -1428,7 +1540,7 @@ def board_snapshot(root, paths, git_state=None, options=None):
                         ("gate","승인·재개 조건"),("choice","선택지·필요 자료"),("impact","영향"),("detail","상세")):
             if c[k] or k in {"status","owner","next","accept","gate","evidence"}:
                 lines.append(tr(name) + ": " + (c[k] or tr("미기록")))
-        lines.extend(tr("주의") + ": " + tr(w) for w in warnings if task in task_ids(w))
+        lines.extend(tr("주의") + ": " + tr(w) for w in warnings if mentions(w, task))
         c["instruction"] = "\n".join(lines)
         c["chatStamp"] = chat_digest(c)
     from datetime import date
@@ -1967,7 +2079,7 @@ def serve_board(root, paths, port):
             chat.translator = translation["Translation"](chat.flow, globals(), flow_module)
             chat.flow.alive=lambda view:active_tab(view,check_only=True)
             queue_module=runpy.run_path(str(source.with_name("board_queue.py")))
-            chat.flow.queue=queue_module["Queue"](chat.flow,lambda:board_snapshot(root,paths,("","",False)),task_ids,
+            chat.flow.queue=queue_module["Queue"](chat.flow,lambda:board_snapshot(root,paths,("","",False)),dependency_ids,
                                                lambda:board_git_state(root)[:2])
     except (ImportError, OSError):
         pass
@@ -3128,7 +3240,7 @@ def main(argv=None):
         sections["칸반 선행 조건"] = kanban_issues(root, todo, pending, sorted(histories))
     legacy=sum(not related(f,p) for f,_,p in links)
     if not a.updated_id and paths is not None and todo.resolve() in paths and todo.is_file():
-        notes.append("TODO 변경 감지. 열린 업무를 갱신했다면 --auto-ids(또는 --updated-id를 최근 순으로)로 상단 배치와 상세 링크를 검사하세요.")
+        notes.append("TODO 변경 감지. 열린 업무를 갱신했다면 --auto-ids(또는 --updated-id를 표 순서로)로 상단 배치와 상세 링크를 검사하세요.")
     if a.docs_dir is None and a.registry is None and not docs_dir.is_dir():
         notes.append("등록부 도달성: docs 폴더가 없어 건너뜀 (다른 폴더면 --docs-dir)")
     else:
