@@ -4,11 +4,13 @@ from datetime import date
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 from urllib.parse import quote
 
 MARK = "<!-- docs-canon:init-v1 -->"
-LEDGERS = {"todo.md", "tasks.md", "backlog.md", "할일.md", "할 일.md"}
+NAMING = runpy.run_path(str(Path(__file__).resolve().with_name("document_names.py")))
+LEDGERS = NAMING["LEDGERS"]
 EXCLUDE = {"vendor", "coverage", "out", "venv", "env", "packages-cache", "artifacts", "logs", "secrets"}
 EXT = {".cs", ".csproj", ".vbproj", ".fsproj", ".sln", ".slnx", ".xaml", ".razor", ".py", ".rs", ".go", ".ts", ".tsx",
        ".js", ".jsx", ".vue", ".java", ".kt", ".c", ".cpp", ".h", ".swift", ".html", ".css", ".php",
@@ -51,6 +53,22 @@ def linked(path):
         os.name == "nt" and path.exists() and bool(path.lstat().st_file_attributes & 1024))
 
 
+def included(root, path, skip):
+    if not path.is_relative_to(root):
+        return False
+    rel = path.relative_to(root)
+    if any(n.startswith(".") or n.lower() in skip or not n.isprintable() for n in rel.parts):
+        return False
+    if PRIVATE.search(rel.as_posix()) or linked(path) or not path.is_file():
+        return False
+    for folder in path.parents:
+        if folder == root:
+            break
+        if linked(folder) or (folder/".git").exists():
+            return False
+    return path.resolve().is_relative_to(root)
+
+
 def inventory(root, skip, office=False):
     # Do not read ignored, hidden or linked trees. Never invoke a repo fsmonitor.
     git = (root / ".git").exists()
@@ -83,15 +101,8 @@ def inventory(root, skip, office=False):
                     yield folders/n
         paths = walk()
     for path in paths:
-        rel = path.relative_to(root)
         extra=office and path.suffix.lower() in {".csv",".tsv",".pptx",".odt",".ods",".rtf",".hwp",".hwpx",".xls",".doc"}
-        if not (eligible(path) or extra) or any(n.startswith(".") or n.lower() in skip for n in rel.parts):
-            continue
-        if PRIVATE.search(rel.as_posix()) or any(not n.isprintable() for n in rel.parts):
-            continue
-        if any(linked(root/parent) for parent in reversed(rel.parents) if parent != Path(".")):
-            continue
-        if linked(path) or not path.is_file() or not path.resolve().is_relative_to(root):
+        if not (eligible(path) or extra) or not included(root,path,skip):
             continue
         files.append(path)
         if len(files) > 30000:
@@ -101,7 +112,7 @@ def inventory(root, skip, office=False):
 
 def existing(root, files):
     candidates = [p for p in files if p.name.lower() in LEDGERS and not
-                  any(x.lower() in ("samples", "examples", "templates", "assets", "archive") for x in p.relative_to(root).parts)]
+                  any(x.lower() in NAMING["EXCLUDED"] for x in p.relative_to(root).parts)]
     if len(candidates) > 1:
         raise ValueError("Multiple task documents. Select the canonical --todo path.")
     return candidates[0] if candidates else None
@@ -284,7 +295,9 @@ def prepare(root, paths, args, api):
     if not (explicit or opening or args.translations or args.board in ("status","stop","check","markdown")):
         return
     directory = root/"docs"
-    if linked(directory) or any(linked(directory/name) for name in ("TODO.md","STATUS.md","README.md")):
+    roles = NAMING["resolve"](root, args, api)
+    targets = [roles[key] for key in ("todo", "status", "index")]
+    if linked(directory) or any(linked(p) for p in targets):
         raise ValueError("Linked document targets cannot be initialized.")
     if not explicit and opening and not project_marker(root):
         raise ValueError("No project marker. Use --init at the intended project root.")
@@ -304,17 +317,17 @@ def prepare(root, paths, args, api):
         return
     if not any(p.name.lower() not in {"agents.md","claude.md","gemini.md","skill.md"} for p in files):
         raise ValueError("No project files found. No documents created.")
-    if any(p.exists() and not p.is_file() for p in [todo,directory/"STATUS.md",directory/"README.md"]):
+    if any(p.exists() and not p.is_file() for p in targets):
         raise ValueError("Document target is not a regular file.")
     if (root/".git").exists():
         try:
-            ignored = subprocess.run(["git","--no-optional-locks","-c","core.fsmonitor=false","check-ignore","docs/TODO.md","docs/STATUS.md","docs/README.md"],
+            ignored = subprocess.run(["git","--no-optional-locks","-c","core.fsmonitor=false","check-ignore",*(p.relative_to(root).as_posix() for p in targets)],
                                      cwd=root, timeout=5, capture_output=True,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         except (OSError,subprocess.TimeoutExpired) as exc:
             raise ValueError("Cannot check document exclusions.") from exc
         if ignored.returncode!=1:
             raise ValueError("Check ignored document paths before initialization.")
-    code = api["document_language"]()
+    code = api["initial_language"](root,paths)
     if (directory/"kanban.json").is_file():
         import json
         config = directory/"kanban.json"
@@ -329,10 +342,17 @@ def prepare(root, paths, args, api):
                       ("pending.md","history.md","journal.md","completed.md") for p in files):
         raise ValueError("Check existing task history before starting a new office workflow.")
     output,count=office_plan(office,code.startswith("ko")) if office else render(root,files,api,code.startswith("ko"))
+    # Templates reference standard roles. Preserve names and case already present on disk.
+    for role in ("todo", "status", "index"):
+        canonical = NAMING["NAMES"][role][0]
+        actual = roles[role].name
+        if actual != canonical:
+            output[actual] = output.pop(canonical)
+            output = {k:v.replace("]("+canonical+")", "]("+actual+")") for k,v in output.items()}
     missing = [name for name in output if not (directory/name).exists()]
     if args.dry_run:
         print("Preview",", ".join(missing),count,"candidates")
-        print(output["TODO.md"])
+        print(output[todo.name])
         return
     directory.mkdir(exist_ok=True)
     if linked(directory) or directory.resolve().parent != root:

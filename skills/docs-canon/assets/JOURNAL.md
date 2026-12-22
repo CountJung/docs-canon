@@ -1,6 +1,6 @@
-# 완료 이력 예시 — HISTORY 또는 기존 JOURNAL
+# 완료 이력 예시 — JOURNAL 또는 기존 HISTORY
 
-새 프로젝트는 HISTORY.md를 권장할 수 있지만, 기존 JOURNAL.md 등 완료 이력 정본이 있으면
+새 프로젝트는 JOURNAL.md를 쓴다. 기존 HISTORY.md 등 완료 이력 정본이 있으면
 이름을 바꾸거나 새 파일을 만들지 않는다. 한 프로젝트에 완료 기록 상세를 중복 보관하지 않는다.
 현재 상태는 STATUS·TODO에 둔다. 커지면 [이력 압축](../references/rules.md#이력-압축)을 적용한다.
 

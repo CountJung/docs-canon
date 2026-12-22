@@ -28,6 +28,46 @@ class BoardExtensions(unittest.TestCase):
         self.addCleanup(self.chat.shutdown)
         self.cards = [dict(id=f"QA-{i}", chatKey=str(i)*64, group="active") for i in range(1, 7)]
 
+    def test_regional_and_custom_languages(self):
+        root = self.home / "project"
+        root.mkdir()
+        paths = {k:root/(k.upper()+".md") for k in ("todo","pending","history")}
+        paths["todo"].write_bytes(b"- [ ] X-1 Check\n")
+        project = root/"kanban.json"
+        project.write_bytes(b'{"source":"en","languages":["ko","en"]}')
+        translation = root/"TODO-pt-BR.md"
+        translation.write_bytes(b"# Keep")
+        with patch.object(docs,"system_language",return_value="en-US"), \
+                patch.object(docs,"regional_language",return_value="ko-KR"):
+            info = docs.language_settings(root,paths)
+            self.assertEqual(("en-US","ko-KR","en-US"), (info["system"],info["regional"],info["writing"]))
+            self.assertIn("ko-KR",info["options"])
+            info = docs.save_language(root,paths,dict(tag="en",manage=False,writing="locale"))
+            self.assertEqual("ko-KR",info["writing"])
+            self.assertEqual("ko-KR",docs.initial_language(root,paths))
+            self.assertIn("ko-KR",docs.board_snapshot(root,paths)["cards"][0]["instruction"])
+            for tag in ("pt-br","pt-BR","fr-CA"):
+                docs.save_language(root,paths,dict(tag=tag,manage=True,add=True,writing="pt-BR"))
+            info = docs.save_language(root,paths,dict(tag="en",manage=False))
+            self.assertEqual(["pt-BR","fr-CA"],info["added"])
+            self.assertEqual("pt-BR",info["writing"])
+            info = docs.save_language(root,paths,dict(tag="pt-BR",manage=False,remove=True))
+            self.assertEqual(["fr-CA"],info["managed"])
+            self.assertEqual("en-US",info["writing"])
+            with self.assertRaises(ValueError):
+                docs.save_language(root,paths,dict(tag="en",manage=False,remove=True))
+            with self.assertRaises(ValueError):
+                docs.save_language(root,paths,dict(tag="../x",manage=True,add=True))
+            self.assertEqual(translation.read_bytes(),b"# Keep")
+            self.assertEqual(project.read_bytes(),b'{"source":"en","languages":["ko","en"]}')
+
+    def test_locale_normalization_and_fallback(self):
+        self.assertEqual("pt-BR",docs.locale_tag("pt_BR.UTF-8"))
+        self.assertEqual("zh-Hant-TW",docs.locale_tag("zh_hant_tw@calendar=gregorian"))
+        self.assertFalse(docs.locale_tag("C.UTF-8"))
+        with patch.object(docs,"system_language",return_value="ko-KR"):
+            self.assertEqual("ko-KR",docs.writing_language("locale",""))
+
     def running(self):
         return docs.running_card(self.chat, self.cards, self.project)
 

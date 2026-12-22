@@ -444,6 +444,43 @@ def linked_conversation(browser, url, locale, link, info, proof):
     page.close()
 
 
+def language_controls(browser, url, locale):
+    page = browser.new_page(locale=locale, viewport={"width":1440,"height":900})
+    page.goto(url)
+    pick = page.locator("#locale")
+    writing = page.locator("#writing")
+    expect(pick).to_be_visible()
+    regional = writing.locator('option[value="locale"]')
+    if regional.count():
+        tag = regional.inner_text().split(" · ")[-1]
+        writing.select_option(value="locale")
+        with page.expect_navigation():
+            page.locator("#apply").click()
+        expect(writing).to_have_value("locale")
+        expect(page.locator("#coverage")).to_contain_text(tag)
+    pick.select_option(value="")
+    page.locator("#custom").fill("../x")
+    page.locator("#apply").click()
+    expect(page.locator("#saveError")).not_to_be_empty()
+    page.locator("#custom").fill("pt_br")
+    writing.select_option(value="new")
+    page.locator("#manage").check()
+    with page.expect_navigation():
+        page.locator("#apply").click()
+    expect(pick).to_have_value("pt-BR")
+    expect(writing).to_have_value("pt-BR")
+    expect(page.locator("#manage")).to_be_checked()
+    page.set_viewport_size({"width":390,"height":844})
+    for selector in ("#writing","#locale","#apply","#forgetLanguage"):
+        box = page.locator(selector).bounding_box()
+        assert box and 0 <= box["x"] and box["x"] + box["width"] <= 391, (selector,box)
+    with page.expect_navigation():
+        page.locator("#forgetLanguage").click()
+    expect(writing).to_have_value("system")
+    expect(pick.locator('[value="pt-BR"]')).to_have_count(0)
+    page.close()
+
+
 def main():
     with sync_playwright() as pw:
         for engine in (pw.chromium, pw.firefox, pw.webkit):
@@ -497,6 +534,7 @@ def trial(engine, locale):
                     exercise(browser, url + "#chat=" + proof, locale)
                     relay_and_archive(browser, url + "#chat=" + proof, locale, project)
                     linked_conversation(browser,url,locale,link,info,proof)
+                    language_controls(browser,url,locale)
                     print(engine.name, "board checks passed", flush=True)
                 finally:
                     browser.close()
