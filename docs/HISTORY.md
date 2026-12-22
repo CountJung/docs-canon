@@ -4,6 +4,29 @@
 
 [View open work](TODO.md)
 
+### CHK-1 — 저장소 하위 폴더의 변경 검사 · 2026-12-23 (완료)
+
+| 항목 | 결과 |
+| --- | --- |
+| 담당 | Claude |
+| 근거 | 하위 폴더를 검사 루트로 지정해도 새로 깨진 링크, 바뀐 작업 ID, 사라진 이력을 찾는다. 폴더 밖에서 삭제된 링크 대상도 이번 변경으로 분류한다. |
+| 검증 | 새 회귀 시험 통과. 같은 시험은 수정 전 코드의 누락을 재현했다. |
+
+### SEC-2 — 외부 스킬의 숨은 내용 확인 · 2026-12-23 (완료)
+
+| 항목 | 결과 |
+| --- | --- |
+| 담당 | Claude |
+| 근거 | `--skills inspect`와 `link`가 제로폭 문자, 태그 문자, 이체자 선택자를 거절하고 파일·줄·문자 코드를 표시한다. 일반 이모지는 허용한다. HTML 주석은 `hiddenComments`에 줄 번호로 알린다. |
+| 검증 | 문자 종류별 거절과 정상 지침 시험 통과. 저장소 조회는 모의 응답을 사용했다. |
+
+### QA-3 — 시험 파일의 직접 실행 · 2026-12-23 (완료)
+
+| 항목 | 결과 |
+| --- | --- |
+| 담당 | Claude |
+| 근거 | 시험 없이 성공으로 끝나던 세 파일에 실행 진입점을 넣고, 모든 시험 파일의 진입점을 확인하는 시험을 추가했다. Windows에서 전체 회귀 시험 285건이 통과했고 생략은 없었다. |
+
 ## v1.6.1
 
 Search community directories for ideas and install from the original publisher. For your own published skills on the two named SkillBooks, [verify a specific download](../skills/docs-canon/references/office.md#skillbook-게시본-확인) before reviewing the package. The [installation rules](../skills/docs-canon/SKILL.md#환경-구축과-설치-보안) cover script review, supplied checksums and signatures, and credential recovery.

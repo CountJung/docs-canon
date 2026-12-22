@@ -423,3 +423,7 @@ class BoardExtensions(unittest.TestCase):
         call("apply", id=job["id"], apply=True, body=job["body"])
         self.assertEqual(original, docs.read(origin))
         self.assertEqual("current", docs.translation_view(root, paths, "en")[0][0]["state"])
+
+
+if __name__ == "__main__":
+    unittest.main()

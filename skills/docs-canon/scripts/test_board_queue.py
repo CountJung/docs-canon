@@ -428,3 +428,7 @@ class LocalSkill(unittest.TestCase):
                 shared.parent.mkdir(parents=True)
                 shared.write_bytes(b"shared")
                 self.assertEqual(fixtures.flow.skill_files(root)[name],shared)
+
+
+if __name__ == "__main__":
+    unittest.main()

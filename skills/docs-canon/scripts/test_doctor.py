@@ -38,6 +38,12 @@ class DoctorTests(unittest.TestCase):
         with contextlib.redirect_stdout(StringIO()), self.assertRaises(ValueError):
             doctor.run_tests(self.root)
 
+    def test_each_test_file_runs_directly(self):
+        # Without this entry point, direct execution passes with zero tests.
+        for path in (doctor.ROOT / "scripts").glob("test_*.py"):
+            with self.subTest(path=path.name):
+                self.assertIn("unittest.main()", path.read_text(encoding="utf-8").splitlines()[-1])
+
     def test_invalid_adapter_rejected(self):
         for pointer in ("", "---\nname: docs-canon\n---\nwrong/SKILL.md"):
             self.write("SKILL.md", pointer)

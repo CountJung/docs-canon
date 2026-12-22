@@ -30,8 +30,8 @@ done
 TARGET="$HOME/.claude/skills/docs-canon"
 CODEX="$HOME/.agents/skills/docs-canon"
 if (( ! DOCTOR )); then
-  commands=(date mkdir diff cp mv ln readlink)
-  if (( WITH_RULES )); then commands+=(awk cmp mktemp rm); fi
+  commands=(date mkdir diff cp mv ln readlink find rm)
+  if (( WITH_RULES )); then commands+=(awk cat cmp mktemp); fi
   for tool in "${commands[@]}"; do
     command -v "$tool" >/dev/null || fail "$tool 명령이 필요합니다. 기본 유틸리티(coreutils, diffutils, awk)를 확인하세요."
   done
@@ -129,13 +129,17 @@ backup_existing() {
   echo "기존 항목 보존: $dest"
 }
 
+# Python 캐시와 Finder 기록은 스킬 내용이 아니다. Windows 설치기처럼 비교와 복사에서 뺀다.
+same_skill() { diff -qr -x __pycache__ -x '*.py[co]' -x .DS_Store "$1" "$2" >/dev/null 2>&1; }
+
 mkdir -p "$(dirname "$TARGET")" "$(dirname "$CODEX")"
 if [[ "$SOURCE" != "$TARGET" ]]; then
-  if [[ -d "$TARGET" && ! -L "$TARGET" ]] && diff -qr "$SOURCE" "$TARGET" >/dev/null 2>&1; then
+  if [[ -d "$TARGET" && ! -L "$TARGET" ]] && same_skill "$SOURCE" "$TARGET"; then
     echo "스킬 원본과 설치본 일치 (재설치 생략): $TARGET"
   else
     if [[ -e "$TARGET" || -L "$TARGET" ]]; then backup_existing "$TARGET"; fi
     cp -R "$SOURCE" "$TARGET"
+    find "$TARGET" \( -name __pycache__ -o -name '*.py[co]' -o -name .DS_Store \) -prune -exec rm -rf {} +
     echo "스킬 전역 설치: $TARGET"
   fi
 else
@@ -145,7 +149,7 @@ fi
 if [[ -L "$CODEX" && "$(readlink "$CODEX")" == "$TARGET" ]]; then
   echo "Codex 연결 유지: $CODEX"
 elif [[ ( "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ) && -d "$CODEX" && ! -L "$CODEX" ]] &&
-     diff -qr "$TARGET" "$CODEX" >/dev/null; then
+     same_skill "$TARGET" "$CODEX"; then
   echo "Git Bash 복사본 일치 (재설치 생략): $CODEX"
 else
   if [[ -e "$CODEX" || -L "$CODEX" ]]; then backup_existing "$CODEX"; fi
@@ -206,7 +210,9 @@ ${END_MARK}"
         cp -p "$file" "$b"
         echo "전역 지침 백업: $b"
       fi
-      mv "$tmp" "$file"
+      # 심볼릭 링크로 관리하는 지침은 링크와 권한을 유지하고 내용만 바꾼다.
+      cat "$tmp" > "$file" || { rm "$tmp"; fail "전역 지침에 쓸 수 없습니다. 파일 권한과 링크 대상을 확인하세요 — $file"; }
+      rm "$tmp"
       echo "전역 지침 적용: $file"
     fi
   }

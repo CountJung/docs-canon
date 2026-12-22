@@ -1020,6 +1020,27 @@ class CheckerTests(unittest.TestCase):
         self.assertNotIn("missing.md",out)
         self.assertEqual(self.run_check()[0],1)
 
+    def test_changed_in_repository_subfolder(self):
+        table="| 상태 | ID |\n|---|---|\n| 진행 중 | [SUB-1](#sub-1) |\n{}\n## SUB-1\n"
+        self.write("app/README.md","[tasks](docs/TODO.md)\n[history](docs/JOURNAL.md)\n[shared](../shared.md)")
+        shared=self.write("shared.md","# Shared")
+        self.write("app/docs/TODO.md",table.format(""))
+        self.write("app/docs/JOURNAL.md","### OLD-1\n- 2026-12-20 · 회귀 통과\n")
+        self.commit_all()
+        self.write("outside.md","[x](unrelated.md)")
+        self.root=self.root/"app"
+        self.assertEqual(self.run_check("--changed","--strict-warnings")[0],0)
+        self.write("docs/TODO.md",table.format("| 진행 중 | SUB-2 |\n")+"[x](missing.md)\n")
+        self.write("docs/JOURNAL.md","# History\n")
+        result,out=self.run_check("--changed","--auto-ids")
+        self.assertEqual(result,1)
+        self.assertIn("docs/TODO.md: missing.md",out)
+        self.assertIn("자동 감지한 갱신 ID: SUB-2\n",out)
+        self.assertIn("OLD-1 — 이전 이력 항목 소실",out)
+        self.assertIn("사라진 ID 1개 OLD-1",out)
+        shared.unlink()
+        self.assertIn("    README.md: ../shared.md\n",self.run_check("--changed")[1])
+
     def test_changed_rename_breaks_unchanged_source(self):
         self.write("docs/README.md","[a](a.md)")
         self.write("docs/a.md","# A")

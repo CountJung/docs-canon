@@ -80,9 +80,10 @@ def changed_paths(root):
         if staged is None or unstaged is None:
             return None
         compared = staged + unstaged
-    names = set(compared)
-    names.update(git_lines(root, "ls-files", "-z", "-o", "--exclude-standard") or [])
-    return {(root/n).resolve() for n in names}
+    # diff는 저장소 최상위, ls-files는 검사 루트가 기준이다. 폴더 밖을 가리키는 링크도 대조한다.
+    top = root/"".join(git_lines(root, "rev-parse", "--show-cdup") or [])
+    names = git_lines(root, "ls-files", "-z", "-o", "--exclude-standard") or []
+    return {(top/n).resolve() for n in compared} | {(root/n).resolve() for n in names}
 
 def visible(text, *, keep_offsets=False):
     def hide(value):
@@ -568,7 +569,7 @@ def transition_issues(root, todo, pending, histories, paths, updated, closed):
             return current(path)
         if not base:
             return ""
-        return "\n".join(git_lines(root, "show", f"HEAD:{rel(path, root)}") or [])
+        return "\n".join(git_lines(root, "show", f"HEAD:./{rel(path, root)}") or [])
 
     text = current(todo)
     lines = visible(text).splitlines()
@@ -682,7 +683,7 @@ def changed_todo_ids(root, todo, paths):
         return []
     lines = visible(read(todo)).splitlines()
     rows, _ = work_table(lines)
-    old = git_lines(root, "show", f"HEAD:{rel(todo, root)}")
+    old = git_lines(root, "show", f"HEAD:./{rel(todo, root)}")
     old_lines = visible("\n".join(old)).splitlines() if old else []
     old_rows, _ = work_table(old_lines) if old_lines else ([], 0)
     before = {key: old_lines[pos].strip() for pos, key, _ in old_rows if key}
@@ -718,7 +719,7 @@ def history_warnings(root, files, max_kb, extra=()):
         same = [n for n in shapes.values() if n >= 3]
         if same:
             found.append(f"{label}: 같은 꼴 줄 {len(same)}종 {sum(same)}줄 — 표준 검증 정본 링크와 차이만")
-        old = git_lines(root, "show", f"HEAD:{label}")
+        old = git_lines(root, "show", f"HEAD:./{label}")
         if old is not None:
             lost = sorted(set(task_ids("\n".join(old))) - set(task_ids(text)))
             if lost:

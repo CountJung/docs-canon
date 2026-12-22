@@ -27,6 +27,23 @@ TERMS={"회계":"finance accounting reconciliation","대사":"reconciliation","�
        "구매":"procurement vendor","정산":"reconciliation","감사":"audit"}
 ENTRY=re.compile(r"(?:[.a-zA-Z0-9_-]+/)+SKILL\.md")
 COMMIT=re.compile("[0-9a-f]{40}")
+# Unseen on screen, so a reviewer cannot approve it. Joiners and presentation marks in emoji are ordinary text.
+EMOJI="\u2190-\u21ff\u2300-\u23ff\u25a0-\u27bf\u2934\u2935\u2b00-\u2bff\U0001f000-\U0001faff"
+STYLED=EMOJI+"0-9#*\u00a9\u00ae\u203c\u2049\u2122\u2139\u24c2\u3030\u303d\u3297\u3299"
+HIDDEN=re.compile("[\x01-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f"
+                  "\u200b\u200c\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0d\ufeff\uffa0\ufff0-\ufffb"
+                  "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+                  "|(?<!["+STYLED+"])[\ufe0e\ufe0f]|(?<!["+EMOJI+"\ufe0f])\u200d|\u200d(?!["+EMOJI+"])")
+
+
+class Hidden(ValueError):
+    pass
+
+
+def readable(text,name):
+    match=HIDDEN.search(text)
+    if match:
+        raise Hidden(f"{name} line {text.count(chr(10),0,match.start())+1} U+{ord(match[0]):04X}")
 
 
 def require(condition):
@@ -122,7 +139,7 @@ def guide_name(text):
     require(re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*",name) and len(name)<=64)
     require(not re.fullmatch(r"con|prn|aux|nul|com[0-9]|lpt[0-9]",name))
     require(fields["description"] and any(v.strip() for v in lines[stop+1:]))
-    require(not re.search(r"[\x01-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]",text))
+    readable(text,"SKILL.md")
     return name
 
 
@@ -150,9 +167,14 @@ def inspect(root,ref):
     name=guide_name(text)
     require(folder.split("/")[-1]==name)
     license_text=CHAT["guarded_text"](read(licenses[0]),40000)
+    # Older license texts can start with a BOM or contain page breaks.
+    readable(license_text.removeprefix("\ufeff").replace("\f"," "),licenses[0])
     receipt=dict(ref=ref,name=name,licensePath=licenses[0],guideSha256=sha(text.encode()),
                  licenseSha256=sha(license_text.encode()))
-    result=dict(receipt=receipt,untrustedGuide=text,license=license_text,candidateOnly=repo not in OFFICIAL)
+    # Rendered Markdown omits comments. Point the reviewer to the source lines.
+    comments=[text.count("\n",0,m.start())+1 for m in re.finditer("<!--",text)]
+    result=dict(receipt=receipt,untrustedGuide=text,license=license_text,hiddenComments=comments,
+                candidateOnly=repo not in OFFICIAL)
     if repo in OFFICIAL:
         result["approval"]=FLOW["digest"]([str(root),receipt])
     return result
@@ -258,6 +280,9 @@ def main(root,args):
                 result=link(root,result,a.approve)
         print(json.dumps(result,ensure_ascii=False,indent=2))
         return 0
+    except Hidden as exc:
+        print("Skill intake stopped. Hidden character in",exc,file=sys.stderr)
+        return 1
     except (ValueError,KeyError,IndexError,TypeError,OSError,RuntimeError,CHAT["Refused"]):
         print("Skill intake stopped. Check the official source, published checksum, standalone guide, license, approval and name conflicts.",file=sys.stderr)
         return 1

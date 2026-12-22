@@ -96,7 +96,18 @@ def install(source, home, env):
                 paths.append(installed)
         return {path: path.lstat().st_mtime_ns for path in paths}
 
+    if os.name != "nt":
+        # Shared dotfiles stay linked, including a target that does not exist yet.
+        shared = home / "dotfiles/AGENTS.md"
+        shared.parent.mkdir()
+        (home / ".codex").mkdir()
+        (home / ".codex/AGENTS.md").symlink_to(shared)
     first = snapshot()
+    if os.name != "nt":
+        require((home / ".codex/AGENTS.md").is_symlink() and shared.is_file(), "Global rules link replaced")
+    cache = target / "scripts/__pycache__"
+    cache.mkdir(exist_ok=True)
+    (cache / "example.cpython-313.pyc").write_bytes(b"cache")
     require(snapshot() == first, "Repeat installation rewrote unchanged files")
     return target, adapter
 
