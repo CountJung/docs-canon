@@ -1807,10 +1807,11 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
         raise ValueError("--board ensure에는 1~65535의 포트가 필요합니다.")
     identity = board_identity(root, paths)
 
-    build = board_build()
     if action=="ensure" and show and not force and board_option(identity,"no-auto"):
         print("자동 시작·갱신 꺼짐 · --board ensure --open")
         return 0
+    # Reading the macOS display and format locales can launch a process.
+    build = board_build()
 
     class LocalOnly(HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):

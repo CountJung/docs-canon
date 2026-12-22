@@ -146,7 +146,8 @@ class BoardExtensions(unittest.TestCase):
         paths = {name:root/name for name in ("todo","pending","history")}
         identity = docs.board_identity(root, paths)
         docs.board_option(identity, "no-auto", True)
-        with patch("subprocess.Popen", side_effect=AssertionError("disabled")):
+        with patch("subprocess.Popen", side_effect=AssertionError("disabled")), \
+                patch.object(docs,"board_build",side_effect=AssertionError("disabled locale probe")):
             self.assertEqual(0, docs.ensure_board(root, paths, 8765))
         docs.board_option(identity, "no-auto", False)
         self.assertFalse(docs.board_option(identity, "no-auto"))
