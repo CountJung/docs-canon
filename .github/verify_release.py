@@ -66,8 +66,10 @@ def install(source, home, env):
     target = home / ".claude/skills/docs-canon"
     adapter = home / ".agents/skills/docs-canon"
     if os.name == "nt":
-        command = ["pwsh", "-NoProfile", "-NonInteractive", "-File", "install-global.ps1",
-                   "-ProfileRoot", home, "-EnableGlobalRules"]
+        # A redirected console otherwise uses the system code page, such as CP949.
+        command = ["pwsh", "-NoProfile", "-NonInteractive", "-Command",
+                   "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+                   "& ./install-global.ps1 -ProfileRoot $env:USERPROFILE -EnableGlobalRules"]
     else:
         command = ["bash", "install-global.sh", "--with-rules"]
 

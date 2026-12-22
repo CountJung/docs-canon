@@ -49,7 +49,7 @@ NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 def git_lines(root, *args):
     try:
-        out = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=root,
+        out = subprocess.run(["git", "-c", "core.quotepath=false", "-c", "diff.relative=false", *args], cwd=root,
                              capture_output=True, check=True, creationflags=NO_WINDOW).stdout.decode("utf-8", errors="replace")
     except (OSError, subprocess.CalledProcessError):
         return None
@@ -1806,6 +1806,17 @@ def board_command_text(parts, windows):
     return shlex.join(parts)
 
 
+def open_browser(address):
+    if os.name == "nt":
+        os.startfile(address)
+        return
+    import webbrowser
+    if sys.platform != "darwin" and not any(os.environ.get(k) for k in ("DISPLAY", "WAYLAND_DISPLAY", "BROWSER")):
+        raise OSError()  # Without a desktop, Python may start a terminal browser and wait.
+    if not webbrowser.open(address, new=2):
+        raise OSError()
+
+
 def ensure_board(root, paths, port, show=True, force=False, action="ensure", app_event=None):
     import json
     import time
@@ -1877,17 +1888,12 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
                             address += "#chat=" + proof
                         except (ValueError, OSError):
                             pass
-                    if os.name == "nt":
-                        os.startfile(address)
-                    else:
-                        import webbrowser
-                        if not webbrowser.open(address, new=2):
-                            raise OSError()
+                    open_browser(address)
                     label += " · 브라우저 열기 요청"
                 else:
                     label += " · 기존 탭 재시작 요청" if state.get("suspended") else " · 열기 요청 진행 중"
             except (OSError, ValueError):
-                label += " · 자동 열기 실패, 주소를 직접 여세요"
+                label += " · 자동 열기 실패, 주소를 직접 열거나 --board markdown으로 텍스트 칸반을 보세요"
         elif show:
             label += " · 열린 탭 유지"
         print(f"Docs Canon 칸반 {label}: {url}")
@@ -3586,7 +3592,16 @@ def main(argv=None):
                     event = json.loads(sys.stdin.buffer.read(65537).decode("utf-8-sig"))
                     if not isinstance(event,dict):
                         raise ValueError("Invalid app event")
-                return ensure_board(root, paths, a.port, not a.no_open, a.open, a.board, event)
+                try:
+                    return ensure_board(root, paths, a.port, not a.no_open, a.open, a.board, event)
+                except (ValueError, OSError) as exc:
+                    if a.board != "ensure" or event:
+                        raise
+                    # Invalid documents still fail here. A blocked server leaves the same cards as text.
+                    text = board_markdown(board_snapshot(root, paths), paths)
+                    print(f"보드 화면을 열지 못해 텍스트 칸반을 표시합니다. 포트와 사용자 홈 쓰기 권한을 확인하세요. {exc}", file=sys.stderr)
+                    print(text)
+                    return 1
             data = board_snapshot(root, paths, options=language_settings(root, paths, override=a.lang))
             if a.board == "check":
                 for group, name in BOARD_COLUMNS:

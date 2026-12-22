@@ -1020,6 +1020,31 @@ class CheckerTests(unittest.TestCase):
         self.assertNotIn("missing.md",out)
         self.assertEqual(self.run_check()[0],1)
 
+    def test_blocked_board_prints_the_same_cards(self):
+        self.write("docs/TODO.md","| ID | Status | Task |\n|---|---|---|\n| CARD-7 | Ready | Portable board |\n")
+        for error in (ValueError("no port"),PermissionError("no home")):
+            with self.subTest(error=error),patch.object(check,"ensure_board",side_effect=error), \
+                    contextlib.redirect_stderr(io.StringIO()) as notes:
+                code,out=self.run_check("--board","ensure","--no-open")
+                self.assertEqual(code,1)
+                self.assertIn("[CARD-7](TODO.md) **Portable board**",out)
+                self.assertIn(str(error),notes.getvalue())
+        with patch.object(check,"ensure_board",side_effect=ValueError("busy")), \
+                contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+            self.run_check("--board","stop")
+
+    def test_browser_requires_a_desktop(self):
+        for platform,env,opened in (("linux",{},0),("linux",{"DISPLAY":":0"},1),("darwin",{},1)):
+            with self.subTest(platform=platform,env=env),patch("webbrowser.open",return_value=True) as browser, \
+                    patch.dict(check.os.environ,env,clear=True),patch.object(check.os,"name","posix"), \
+                    patch.object(check.sys,"platform",platform):
+                if opened:
+                    check.open_browser("http://127.0.0.1:1/")
+                else:
+                    with self.assertRaises(OSError):
+                        check.open_browser("http://127.0.0.1:1/")
+                self.assertEqual(browser.call_count,opened)
+
     def test_changed_in_repository_subfolder(self):
         table="| 상태 | ID |\n|---|---|\n| 진행 중 | [SUB-1](#sub-1) |\n{}\n## SUB-1\n"
         self.write("app/README.md","[tasks](docs/TODO.md)\n[history](docs/JOURNAL.md)\n[shared](../shared.md)")
@@ -1027,6 +1052,7 @@ class CheckerTests(unittest.TestCase):
         self.write("app/docs/TODO.md",table.format(""))
         self.write("app/docs/JOURNAL.md","### OLD-1\n- 2026-12-20 · 회귀 통과\n")
         self.commit_all()
+        self.git("config","diff.relative","true")
         self.write("outside.md","[x](unrelated.md)")
         self.root=self.root/"app"
         self.assertEqual(self.run_check("--changed","--strict-warnings")[0],0)
