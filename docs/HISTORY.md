@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+[View open work](TODO.md)
+
+## v1.6.0
+
+Keep conversations with each card, pass replies between agents and reconnect to a verified project session. Use the board for office work, choose a writing language separately from the display language and keep established project filenames.
+
+[Release and hosted verification](https://github.com/CountJung/docs-canon/releases/tag/v1.6.0) · [Manual](../skills/docs-canon/README.md#160-달라진-점)
+
+### REL-16 — 1.6.0 배포 준비 · 2026-12-22 (완료)
+
+| 항목 | 결과 |
+| --- | --- |
+| 담당 | Codex |
+| 근거 | [게시 절차](RELEASING.md)에 맞춰 아래 세 항목을 점검했다. 태그 대상의 [운영체제별 검사](https://github.com/CountJung/docs-canon/actions/workflows/verify.yml)와 공개 파일의 해시 확인은 게시 단계에서 따로 수행한다. |
+
+### REL-16-1 — 구독 잔여량과 전송 우선 처리 · 2026-12-22 (완료)
+
+| 항목 | 결과 |
+| --- | --- |
+| 담당 | Codex |
+| 근거 | [잔여량](../skills/docs-canon/README.md#141-구독-잔여량)은 같은 탭의 이전 확인값과 Claude의 로컬 기록만 읽는다. Chromium·Firefox·WebKit에서 5초 갱신, 새로고침, 표시 만료와 전송 전 결과 재사용을 확인했다. 모의 조회 중 전송이 우선하며 동의와 조회 간격을 유지했다. 실제 구독 조회와 발송은 하지 않았다. |
+
+### REL-16-2 — Antigravity의 보드 재사용과 교체 · 2026-12-22 (완료)
+
+| 항목 | 결과 |
+| --- | --- |
+| 담당 | Codex |
+| 근거 | [보드 준비](../skills/docs-canon/README.md#138-작업-시작과-지시문)에서 별도 실행이 필요한 경우에만 명령을 안내한다. 실제 로컬 소켓과 모의 상태 응답으로 구판이 점유한 포트의 교체 안내, 다른 서비스 보호, 작업 중 교체 보류와 같은 판본 재사용을 확인했다. Antigravity 앱의 데몬 실행은 모의 시험 범위 밖이다. |
+
+### REL-16-3 — 설치본 대조와 패키지 준비 · 2026-12-22 (완료)
+
+| 항목 | 결과 |
+| --- | --- |
+| 담당 | Codex |
+| 근거 | 65개 파일 가운데 설치 환경에만 필요한 문서 5개의 차이를 보존했다. 실행 파일과 시험은 일치한다. 저장소와 설치본의 회귀 시험이 각각 278건 통과했고 생략은 없었다. 세 에이전트 진입점에서 한국어 및 영어 보드 출력을 비교했다. |
+
 ### LANG-1 — 프로젝트별 언어 선택 · 2026-12-22 (완료)
 
 | 항목 | 결과 |

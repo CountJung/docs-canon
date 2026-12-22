@@ -437,22 +437,24 @@ function renderQuota(row,id,waits){
  refresh.textContent=querying===id?tr("조회 중…","Checking…"):left?tr("조회 대기","Please wait"):tr("조회","Check");
  refresh.title=tr("메시지 없이 선택한 구독의 잔여량만 확인합니다.","Check the selected plan without sending a message.");
  readout.replaceChildren();clock.textContent="";
- const remaining=item?.usage?item.usage.at+600000-now:0;
+ const remaining=item?.usage?item.usage.at+quotaLifetime-now:0;
  const delay=[left,remaining].filter(n=>n>0);
  waits.push(...delay);
  if(!proof){readout.textContent=tr("실행기의 start --open으로 열면 조회할 수 있습니다.","Use start --open from your launcher to check usage.");return}
  if(claude){
   if(item?.error){readout.textContent=item.error==="invalid"?tr("보드를 다시 시작하세요.","Restart the board."):tr("보드 연결을 확인하세요.","Check board connection.");return}
   if(!item?.usage){readout.textContent=tr("Claude Code 상태 표시줄 수신 대기","Waiting for Claude Code status line");return}
+ }
+ if(item?.usage){
   const date=new Date(item.usage.at);
   clock.textContent=tr("마지막 확인 ","Last checked ")+date.toLocaleString(ko?"ko-KR":"en-GB",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
-  clock.title=tr("Claude Code 상태 표시줄의 사용량을 이 기기에서 마지막으로 기록한 시각","Last local reading from the Claude Code status line");
+  clock.title=claude?tr("Claude Code 상태 표시줄의 사용량을 이 기기에서 마지막으로 기록한 시각","Last local reading from the Claude Code status line"):
+   tr("이 탭에서 조회하거나 전송 직전에 확인한 시각","Last checked in this tab or just before sending");
  }
  if(id===querying){readout.textContent=tr("기본 한도를 확인하고 있습니다.","Checking included quota…");return}
- if(!item){readout.textContent=tr("메시지 전송 전 또는 조회 시 확인합니다.","Checked before sending or when you choose Check.");return}
+ if(!item){readout.textContent=tr("저장된 값 없음 · 조회 또는 전송 시 확인","No saved reading · check manually or before sending");return}
  if(item.usage&&remaining<=0){readout.textContent=claude?tr("수치 만료 · 새 정보 대기","Expired · waiting for new data"):tr("이전 조회가 만료됐습니다. 다시 조회하세요.","Previous reading expired. Check again.");return}
  if(item.usage){
-  if(!claude)clock.textContent=tr("조회 ","As of ")+new Date(item.usage.at).toTimeString().slice(0,5);
   item.usage.windows.forEach((win,i)=>{
    if(win.expiresAt){
     if(win.expiresAt<=now)return;
@@ -471,6 +473,39 @@ function renderQuota(row,id,waits){
   readout.append(node("span",messages[item.error]||tr("조회 불가","Usage unavailable"),"warning"));
  }
 }
+// Keep only the display fields for this tab and project. Never use them to authorize work.
+const quotaLifetime=600000;
+const quotaKey=id=>storage+"-quota-"+id;
+function rememberQuota(id,item){
+ usage.set(id,item);
+ try{
+  const key=quotaKey(id);
+  if(!item.usage){sessionStorage.removeItem(key);return}
+  const {at,windows}=item.usage;
+  sessionStorage.setItem(key,JSON.stringify({session,at,checkedAt:item.checkedAt,limited:item.error==="quota",
+   until:cooldowns.get(id),windows:windows.map(({minutes,left})=>({minutes,left}))}));
+ }catch{} // In-memory display still works with browser storage disabled.
+}
+function restoreQuota(){
+ let changed=false;
+ for(const id of ["codex","agy"]){
+  try{
+   const key=quotaKey(id),saved=JSON.parse(sessionStorage.getItem(key));
+   if(!saved)continue;
+   const {at,checkedAt,windows,limited,until}=saved,now=Date.now();
+   if(saved.session!==session||!Number.isSafeInteger(at)||at>now||now-at>=quotaLifetime||
+      !Number.isSafeInteger(checkedAt)||checkedAt>now||!Array.isArray(windows)||!windows.length||
+      !windows.every(w=>w&&Number.isFinite(w.left)&&w.left>=0&&w.left<=100&&(w.minutes===null||Number.isFinite(w.minutes)))){
+    sessionStorage.removeItem(key);continue;
+   }
+   if((usage.get(id)?.checkedAt||0)>=checkedAt)continue;
+   if(until>now&&until<=now+60000)cooldowns.set(id,until);
+   usage.set(id,{checkedAt,usage:{at,windows},error:limited?"quota":""});
+   changed=true;
+  }catch{}
+ }
+ return changed;
+}
 function readPlan(id,fresh){
  if(fresh.checks&&Object.keys(fresh.checks).length){
   for(const [provider,check] of Object.entries(fresh.checks))readPlan(provider,check);
@@ -480,13 +515,14 @@ function readPlan(id,fresh){
  if((usage.get(id)?.checkedAt||0)>=fresh.checkedAt)return;
  if(fresh.usage||fresh.error){
   notices.delete(id);
-  usage.set(id,{checkedAt:fresh.checkedAt,usage:fresh.usage,error:fresh.usage&&fresh.error!=="quota"?"":fresh.error});
+  rememberQuota(id,{checkedAt:fresh.checkedAt,usage:fresh.usage,error:fresh.usage&&fresh.error!=="quota"?"":fresh.error});
   showQuota();
  }
 }
 let readingClaude=false;
-async function localClaude(){
- if(readingClaude||!proof||document.hidden||stopped||leaving||!healthy||(chooser.value!=="claude"&&more.hidden))return;
+window.syncQuota=async()=>{
+ if(readingClaude||!proof||document.hidden||stopped||leaving||!healthy)return;
+ if(restoreQuota())showQuota();
  readingClaude=true;
  let next;
  try{
@@ -496,18 +532,16 @@ async function localClaude(){
   next={usage:result.usage,error:result.refused||result.error};
  }catch{next={error:"offline"}}
  finally{readingClaude=false}
- if(!stopped&&!leaving&&JSON.stringify(next)!==JSON.stringify(usage.get("claude"))){
+ if(!stopped&&!leaving&&healthy&&JSON.stringify(next)!==JSON.stringify(usage.get("claude"))){
   usage.set("claude",next);showQuota();
  }
-}
-document.addEventListener("visibilitychange",localClaude);
-setInterval(localClaude,30000);
-chooser.onchange=()=>{showQuota();localClaude()};
+};
+chooser.onchange=showQuota;
 toggle.onclick=()=>{
  more.hidden=!more.hidden;
  toggle.setAttribute("aria-expanded",String(!more.hidden));
  say("quotaToggle",more.hidden?"전체 보기":"접기",more.hidden?"Show all":"Collapse");
- showQuota();localClaude();
+ showQuota();
 };
 function temporaryError(id,error){
  const marker={error};
@@ -524,12 +558,14 @@ async function checkUsage(id){
   const result=await response.json();
   if(result.refused){temporaryError(id,result.refused);return}
   const checkedAt=result.checkedAt||Date.now();
-  if(checkedAt>=(usage.get(id)?.checkedAt||0))usage.set(id,{usage:result.usage,error:result.error,checkedAt});
   cooldowns.set(id,Date.now()+60000);
+  if(result.error!=="superseded"&&checkedAt>=(usage.get(id)?.checkedAt||0))
+   rememberQuota(id,{usage:result.usage,error:result.error,checkedAt});
  }catch{temporaryError(id,"offline")}
  finally{querying="";showQuota()}
 }
 new ResizeObserver(()=>{document.documentElement.style.scrollPaddingBottom=($("quotaBar").offsetHeight+10)+"px"}).observe($("quotaBar"));
+if(proof)restoreQuota();
 showQuota();
 function notice(msg,bad=false){
  $("chatStatus").textContent=msg;$("chatStatus").classList.toggle("bad",bad);
@@ -904,7 +940,7 @@ function changeRoom(){
  clearRelay();
  pair.checked=false;$("pairFields").hidden=true;reviewRole.value=tr("검토자","Reviewer");
  saveDraft();
- chooser.value=vendor.value;model.replaceChildren();showQuota();localClaude();
+ chooser.value=vendor.value;model.replaceChildren();showQuota();
  resetMemory();
  tracked=room+":"+vendor.value+(talk.value==="isolated"?"":":"+talk.value)+(fromApp()?":"+app.origin:"");
  const draft=drafts.get(tracked),assigned=roles.get(tracked);

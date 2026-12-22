@@ -2,7 +2,7 @@
 
 **One local Kanban board for the people and AI agents working in your repository.**
 
-[English](#english) · [한국어](#한국어) · [简体中文](#简体中文)　|　[Download v1.5.0](https://github.com/CountJung/docs-canon/releases/download/v1.5.0/docs-canon-1.5.0.zip) · [Releases](https://github.com/CountJung/docs-canon/releases) · [MIT](LICENSE)
+[English](#english) · [한국어](#한국어) · [简体中文](#简体中文)　|　[Download v1.6.0](https://github.com/CountJung/docs-canon/releases/download/v1.6.0/docs-canon-1.6.0.zip) · [Releases](https://github.com/CountJung/docs-canon/releases) · [MIT](LICENSE)
 
 `Codex` · `Claude Code` · `Gemini CLI` · `Antigravity`　/　`Python 3.9+` · `Git` · `No pip packages`
 
@@ -10,7 +10,9 @@
 
 **On main** · [Office workflows and skill discovery](skills/docs-canon/references/office.md) cover reconciliation, reporting, legal document comparison, medical record summaries and general administration. Start with installed skills, then review additional guides before linking them to a project. Humanize is on by default for document prose. Use the repository copy for these changes.
 
-**New in 1.5.0** · Select one card, a range, a target to work through, all ready tasks or a custom instruction. Preview recipients and commands before running. Pause at a step or card, interrupt immediately, or review a checkpoint after restart. Local checks need no AI account. Markdown owns task status. A private SQLite journal stores progress. [Batch controls and CLI](skills/docs-canon/README.md#150-일괄-실행)
+**[New in 1.6.0](docs/HISTORY.md#v160)** · Keep conversations with their cards, pass replies between agents in order and choose a writing language independently of the board. The footer refreshes saved quota readings locally every five seconds.
+
+**Batch controls** · Select one card, a range, a target to work through, all ready tasks or a custom instruction. Preview recipients and commands before running. Pause at a step or card, interrupt immediately, or review a checkpoint after restart. Local checks need no AI account. Markdown owns task status. A private SQLite journal stores progress. [Batch controls and CLI](skills/docs-canon/README.md#150-일괄-실행)
 
 Open a card and see **what changed, what was tested, what is blocked and who goes next**. Assign work from the same card. When you switch agents or hand a task to a teammate, the task ID, acceptance criteria and evidence stay in the repository.
 
@@ -18,7 +20,7 @@ docs-canon combines an [agent skill](skills/docs-canon/SKILL.md), a Markdown che
 
 ### Ask your agent to set it up
 
-[Download the skill ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.5.0/docs-canon-1.5.0.zip), extract it and give your agent the folder and the project you want to work on. If you cloned this repository, the installer is in [skills/docs-canon](skills/docs-canon/).
+[Download the skill ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.6.0/docs-canon-1.6.0.zip), extract it and give your agent the folder and the project you want to work on. If you cloned this repository, the installer is in [skills/docs-canon](skills/docs-canon/).
 
 > Inspect the docs-canon installer and check my environment. With my permission, install missing Python and Git, install the skill and verify it. In my project, run docs-canon -init, keep existing documents, open the board and show me the first ready task. Do not send project files to a model during setup.
 
@@ -78,7 +80,9 @@ The board uses your project preference and system language, with English and Kor
 
 **main 브랜치 추가 기능** · [사무 업무와 스킬 탐색](skills/docs-canon/references/office.md)으로 회계·보고·법률·의료 문서와 일반 사무 업무를 진행합니다. 문서 작성 시 Humanize로 문장을 다듬는 설정이 기본으로 켜져 있습니다. 저장소의 최신 소스에서 사용할 수 있습니다.
 
-**1.5.0** · 카드 한 건, 구간, 지정 카드까지, 착수 가능 전체 또는 직접 입력한 작업을 순서대로 실행합니다. 공유 대상과 명령을 검토하고, 응답 후·현재 카드 후·즉시 정지를 선택할 수 있습니다. Markdown에 작업 상태를 유지하고 개인 SQLite 파일에 실행 경과를 보관합니다. [일괄 실행과 명령 사용법](skills/docs-canon/README.md#150-일괄-실행)
+**[1.6.0 업데이트](docs/HISTORY.md#v160)** · 카드별 대화를 이어가고 에이전트가 순서대로 답변을 전달합니다. 칸반과 새 문서의 언어를 따로 고를 수 있습니다. 하단 잔여량은 5초마다 이 기기에 저장된 값만 확인합니다.
+
+**일괄 실행** · 카드 한 건, 구간, 지정 카드까지, 착수 가능 전체 또는 직접 입력한 작업을 순서대로 실행합니다. 공유 대상과 명령을 검토하고, 응답 후·현재 카드 후·즉시 정지를 선택할 수 있습니다. Markdown에 작업 상태를 유지하고 개인 SQLite 파일에 실행 경과를 보관합니다. [일괄 실행과 명령 사용법](skills/docs-canon/README.md#150-일괄-실행)
 
 카드를 열면 **어디까지 구현했는지, 어떤 시험이 끝났는지, 무엇이 막혔는지, 다음 담당자가 누구인지** 확인하고 바로 작업을 지시할 수 있습니다. 담당자나 에이전트가 바뀌어도 같은 작업 ID로 완료 조건과 검증 근거를 이어갑니다.
 
@@ -86,7 +90,7 @@ docs-canon은 [에이전트 스킬](skills/docs-canon/SKILL.md), Markdown 검사
 
 ### 에이전트에게 설치 맡기기
 
-[스킬 ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.5.0/docs-canon-1.5.0.zip)을 풀고 에이전트에게 스킬 폴더와 대상 프로젝트를 알려 주세요. Git으로 복제했다면 [skills/docs-canon](skills/docs-canon/)에 설치기가 있습니다.
+[스킬 ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.6.0/docs-canon-1.6.0.zip)을 풀고 에이전트에게 스킬 폴더와 대상 프로젝트를 알려 주세요. Git으로 복제했다면 [skills/docs-canon](skills/docs-canon/)에 설치기가 있습니다.
 
 > docs-canon 설치기와 내 환경을 확인해 줘. Python이나 Git이 없으면 내 동의를 받아 설치하고 스킬까지 설치·검증해 줘. 대상 프로젝트에서 docs-canon -init으로 기존 문서를 보존하면서 칸반을 열고, 지금 시작할 수 있는 첫 작업을 보여 줘. 설치 중에는 프로젝트 파일을 모델에 보내지 마.
 
@@ -154,7 +158,7 @@ docs-canon 将[智能体技能](skills/docs-canon/SKILL.md)、Markdown 检查器
 
 ### 让智能体完成安装
 
-下载并解压[技能包](https://github.com/CountJung/docs-canon/releases/download/v1.5.0/docs-canon-1.5.0.zip)，把技能文件夹和目标项目的位置告诉智能体。如果你克隆了本仓库，安装脚本位于 [skills/docs-canon](skills/docs-canon/)。
+下载并解压[技能包](https://github.com/CountJung/docs-canon/releases/download/v1.6.0/docs-canon-1.6.0.zip)，把技能文件夹和目标项目的位置告诉智能体。如果你克隆了本仓库，安装脚本位于 [skills/docs-canon](skills/docs-canon/)。
 
 > 请检查 docs-canon 安装脚本和我的环境。经我同意后安装缺少的 Python 和 Git，然后安装并验证技能。在目标项目中运行 docs-canon -init，保留现有文档，打开看板并告诉我第一个可以开始的任务。安装过程中不要将项目文件发给模型。
 

@@ -18,7 +18,7 @@ SCRIPTS = ROOT / "skills/docs-canon/scripts"
 def prevent_delivery(page, errors):
     def block_delivery(route):
         payload=route.request.post_data_json
-        if payload.get("action") in ("send", "relay", "flow-start", "translate-start", "queue-resume") or (
+        if (payload.get("action")=="usage" and payload.get("vendor")!="claude") or payload.get("action") in ("send", "relay", "flow-start", "translate-start", "queue-resume") or (
                 payload.get("action")=="queue-start" and payload.get("agents") is not False):
             errors.append("Unexpected provider dispatch")
             route.abort()
@@ -26,6 +26,74 @@ def prevent_delivery(page, errors):
             route.continue_()
 
     page.route(re.compile(r"/board-(chat|flow)$"), block_delivery)
+
+
+def quota_footer(browser, url, locale):
+    page=browser.new_page(locale=locale,viewport={"width":1280,"height":820})
+    errors,manual,local=[],[],[]
+    page.on("pageerror",lambda error: errors.append(str(error)))
+    prevent_delivery(page, errors)
+
+    initial=int(time.time()*1000)
+    def reading(route):
+        payload=route.request.post_data_json
+        if payload.get("action")!="usage":
+            route.fallback()
+            return
+        vendor=payload["vendor"]
+        if vendor=="claude":
+            local.append(vendor)
+            left=64 if len(local)==1 else 53
+        else:
+            manual.append(vendor)
+            left=72
+        now=initial if vendor=="claude" else int(time.time()*1000)
+        route.fulfill(json={"checkedAt":now,"error":"","usage":{"at":now,"windows":[{"minutes":300,"left":left}]}})
+
+    page.route("**/board-chat",reading)
+    page.goto(url)
+    find=page.locator
+    expect(find("#quotaRefresh")).to_be_enabled()
+    find("#quotaToggle").click()
+    claude=find('[data-provider="claude"] .quotaReadout')
+    expect(claude).to_contain_text("64%")
+    expect(claude).to_contain_text("53%",timeout=9000)
+    assert len(local)>=2 and not manual
+    find("#quotaToggle").click()
+    find("#quotaRefresh").click()
+    expect(find("#quotaReadout")).to_contain_text("72%")
+    expect(find("#quotaTime")).not_to_be_empty()
+    expect(find("#quotaRefresh")).to_be_disabled()
+    page.reload()
+    expect(find("#quotaReadout")).to_contain_text("72%")
+    expect(find("#quotaRefresh")).to_be_disabled()
+    find("#quotaVendor").select_option("agy")
+    expect(find("#quotaReadout")).not_to_contain_text("72%")
+    find("#quotaVendor").select_option("codex")
+    expect(find("#quotaReadout")).to_contain_text("72%")
+    # A newer local reading must repaint even if the Claude snapshot is unchanged.
+    page.evaluate("""() => {
+        const key='kanban-link-'+project+'-quota-codex'
+        const item=JSON.parse(sessionStorage.getItem(key))
+        item.checkedAt=item.at=Date.now()
+        item.windows[0].left=41
+        sessionStorage.setItem(key,JSON.stringify(item))
+    }""")
+    expect(find("#quotaReadout")).to_contain_text("41%",timeout=9000)
+    page.evaluate("""() => {
+        const now=Date.now()
+        Date.now=()=>now+601000
+        document.getElementById('quotaToggle').click()
+    }""")
+    expect(find("#quotaReadout")).not_to_contain_text("41%")
+    expect(find("#quotaReadout")).to_contain_text(re.compile("expired|만료"))
+    expect(find("#quotaTime")).not_to_be_empty()
+    page.evaluate("() => load(true)")
+    page.wait_for_function("() => !sessionStorage.getItem('kanban-link-'+project+'-quota-codex')")
+    page.reload()
+    expect(find("#quotaReadout")).not_to_contain_text("41%")
+    assert manual==["codex"] and not errors,(manual,errors)
+    page.close()
 
 
 def exercise(browser, url, locale):
@@ -375,10 +443,12 @@ def relay_and_archive(browser, url, locale, project):
         route.fulfill(json=dict(rev="test", turns=[history], total=4, position=4 if done else 2,
                                 busy=not done, phase="done" if done else "waiting", role="",
                                 models={"gpt-6.2-sol":"GPT-6.2 Sol"}, activeVendor="codex" if done else "claude",
-                                relayLimit=8, checks={}))
+                                relayLimit=8, checks={"codex":{"checkedAt":int(time.time()*1000),
+                                "usage":{"at":int(time.time()*1000),"windows":[{"minutes":300,"left":39}]}}}))
     page.route("**/board-chat", respond)
     find("#send").click()
     expect(find("#chatStatus")).to_contain_text("2 / 4")
+    expect(find("#quotaReadout")).to_contain_text("39%")
     expect(find(".relayTrace")).to_have_count(1)
     expect(find(".relayAnswer")).to_have_count(0)
     expect(find("#pasteLast")).to_be_hidden()
@@ -532,6 +602,7 @@ def trial(engine, locale):
                 browser = engine.launch()
                 try:
                     exercise(browser, url + "#chat=" + proof, locale)
+                    quota_footer(browser, url + "#chat=" + proof, locale)
                     relay_and_archive(browser, url + "#chat=" + proof, locale, project)
                     linked_conversation(browser,url,locale,link,info,proof)
                     language_controls(browser,url,locale)

@@ -286,25 +286,41 @@ class ConversationTests(unittest.TestCase):
             with self.assertRaisesRegex(chat.Refused,"stale"):
                 self.b.handle({**req, key:"agy" if key=="vendor" else "b"*32}, forbidden)
 
-    def test_manual_probe_and_send_mutually_exclusive(self):
-        gate = threading.Event()
-        started = threading.Event()
-        def hold(job, prompt):
-            started.set()
-            gate.wait(2)
-        with patch.object(chat.Turn,"run",hold):
-            thread = threading.Thread(target=self.b.query_usage, args=("agy",))
-            thread.start()
-            try:
-                self.assertTrue(started.wait(2))
-                with self.assertRaisesRegex(chat.Refused, "busy"):
-                    self.request()
-                with self.assertRaisesRegex(chat.Refused, "busy"):
-                    self.b.query_usage("codex")
-            finally:
-                gate.set()
-                thread.join(3)
-        self.assertIsNone(self.b.probe)
+    def test_confirmed_send_preempts_manual_check_but_still_checks_plan(self):
+        for provider in ("codex","agy"):
+            started, release = threading.Event(), threading.Event()
+            result, sent = {}, []
+            def hold(job, prompt):
+                if prompt is None:
+                    started.set()
+                    release.wait(3)
+                    job.check()
+                else:
+                    sent.append(job.vendor)
+                    chat.capture_usage(job, [{"minutes":300,"left":62}])
+                    job.answer = "OK"
+            with patch.object(chat.Turn,"run",hold):
+                thread = threading.Thread(target=lambda: result.update(self.b.query_usage(provider)))
+                thread.start()
+                try:
+                    self.assertTrue(started.wait(2))
+                    with self.assertRaisesRegex(chat.Refused, "busy"):
+                        self.b.query_usage("codex")
+                    session = ("b" if provider == "codex" else "a")*32
+                    with self.assertRaisesRegex(chat.Refused, "consent"):
+                        self.request(confirmed=False,session=session)
+                    self.assertFalse(self.b.probe.error)
+                    self.request(session=session)
+                    self.wait()
+                    self.assertEqual(sent, ["codex"])
+                    self.assertEqual(self.request("state",session=session)["usage"]["windows"][0]["left"],62)
+                finally:
+                    release.set()
+                    thread.join(3)
+            self.assertIsNone(self.b.probe)
+            self.assertEqual(result["error"],"superseded")
+            with self.assertRaisesRegex(chat.Refused, "cooldown"):
+                self.b.query_usage(provider)
 
     def test_proof_bound_to_board(self):
         key = chat.link_key(self.b.project, self.b.nonce)

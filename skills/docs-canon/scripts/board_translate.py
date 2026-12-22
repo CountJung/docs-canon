@@ -105,7 +105,7 @@ class Translation:
             if action == "translate-list":
                 return {"files":self.sources(data["tag"]),"models":f.api["MODELS"]}
             if action in ("translate-preview","translate-start"):
-                f.need(not self.chat.busy() and not self.chat.probe and not f.active(),"busy")
+                f.need(not self.chat.busy() and not f.active(),"busy")
                 j = self.capture(data)
                 if action == "translate-preview":
                     return {key:j[key] for key in ("key","text","previous","count")}
@@ -116,6 +116,7 @@ class Translation:
                 f.need(not self.job or self.job["state"]!="review" or not f.alive(self.job["view"]),"busy")
                 j.update(id=secrets.token_hex(16),view=view,state="running",cancelled=False,progress=0,
                          request={k:data[k] for k in ("name","tag","vendor","model")})
+                self.chat.prioritize_work()
                 self.job = j
                 threading.Thread(target=self.work,args=(j,),daemon=True).start()
             else:

@@ -196,6 +196,116 @@ class CheckerTests(unittest.TestCase):
             self.assertEqual("http://127.0.0.1:8765/" in output.getvalue(),tab)
             self.assertIn("열린 탭 유지",output.getvalue())
 
+    @patch.object(check, "apple_preference", lambda _: "")
+    def test_antigravity_does_not_spawn_doomed_board_and_reuses_matching_daemon(self):
+        import json
+        import os
+        import socket
+        paths = self.language_fixture()
+        identity = check.board_identity(self.root, paths)
+        current = {"protocol": 2, "version": check.BOARD_VERSION, "build": check.board_build(),
+                   "project": identity, "tab": True}
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as free:
+            free.bind(("127.0.0.1", 0))
+            free_port = free.getsockname()[1]
+        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}, clear=False), \
+                patch.object(check, "board_git_state", return_value=("", "", False)):
+            with patch("urllib.request.build_opener") as client, patch("subprocess.Popen") as popen, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                client.return_value.open.side_effect = OSError("refused")
+                self.assertEqual(check.ensure_board(self.root, paths, free_port, show=True), 0)
+            popen.assert_not_called()
+            text = output.getvalue()
+            self.assertIn("IsDaemon: true", text)
+            self.assertIn("-I", text)
+            self.assertIn("--board", text)
+            self.assertIn("--todo", text)
+            self.assertIn("--pending", text)
+            self.assertIn("--history", text)
+            self.assertIn(f"--board ensure --port {free_port} 으로 확인하세요", text)
+            self.assertNotIn("--no-open", text)
+
+            # 명시 포트가 구판 보드뿐이면 IndexError 대신 ValueError 를 던진다.
+            with patch("urllib.request.build_opener") as client, patch("subprocess.Popen") as popen, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                client.return_value.open.return_value.__enter__.return_value.read.return_value = json.dumps(
+                    {"protocol": 2, "version": "1.4.8", "project": identity, "tab": False}).encode()
+                with self.assertRaises(ValueError):
+                    check.ensure_board(self.root, paths, 9123, show=False)
+            popen.assert_not_called()
+
+            # build 가 다른 구 빌드 보드는 먼저 종료(/board-upgrade)하지 않고 재기동을 안내한다.
+            old_build = {**current, "build": "00000000000000000000"}
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as daemon, \
+                    patch("urllib.request.build_opener") as client, patch("subprocess.Popen") as popen, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                daemon.bind(("127.0.0.1", 0))
+                daemon.listen()
+                daemon_port = daemon.getsockname()[1]
+                client.return_value.open.return_value.__enter__.return_value.read.return_value = json.dumps(old_build).encode()
+                self.assertEqual(check.ensure_board(self.root, paths, daemon_port, show=False), 0)
+                self.assertIn(f"--no-open --port {daemon_port}",output.getvalue())
+                self.assertIn("IsDaemon: true", output.getvalue())
+                self.assertIn("serve", output.getvalue())
+                with patch("urllib.request.build_opener") as busy_client, contextlib.redirect_stdout(io.StringIO()) as notice:
+                    busy_client.return_value.open.return_value.__enter__.return_value.read.return_value = json.dumps(
+                        {**old_build, "busy": True}).encode()
+                    self.assertEqual(check.ensure_board(self.root,paths,daemon_port,show=False),0)
+                    self.assertIn("진행 중인 작업 보호",notice.getvalue())
+                    self.assertNotIn("IsDaemon",notice.getvalue())
+            popen.assert_not_called()
+            self.assertEqual(client.return_value.open.call_count, 1)
+            self.assertIn("판본", output.getvalue())
+            self.assertIn("--no-open", output.getvalue())
+
+            # 다른 서비스가 지정 포트를 점유 중이면 ValueError 를 던진다.
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy:
+                busy.bind(("127.0.0.1", 0))
+                busy_port = busy.getsockname()[1]
+                with patch("urllib.request.build_opener") as client, patch("subprocess.Popen") as popen, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    client.return_value.open.side_effect = OSError("refused")
+                    with self.assertRaises(ValueError):
+                        check.ensure_board(self.root, paths, busy_port, show=False)
+                popen.assert_not_called()
+
+            # 일치하는 데몬이 이미 떠 있으면 재사용한다.
+            with patch("urllib.request.build_opener") as client, patch("subprocess.Popen") as popen, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                client.return_value.open.return_value.__enter__.return_value.read.return_value = json.dumps(current).encode()
+                self.assertEqual(check.ensure_board(self.root, paths, free_port, show=False), 0)
+            popen.assert_not_called()
+            self.assertIn("재사용", output.getvalue())
+            self.assertNotIn("IsDaemon: true", output.getvalue())
+
+            # tab=False 구판 보드는 정리 안내와 대체 포트 기동 명령을 함께 출력한다.
+            def reply_legacy(request, *args, **kwargs):
+                url = getattr(request, "full_url", request)
+                if ":8765/" in url:
+                    stream = unittest.mock.MagicMock()
+                    stream.__enter__.return_value.read.return_value = json.dumps(
+                        {"protocol": 2, "version": "1.4.8", "project": identity, "tab": False}).encode()
+                    return stream
+                raise OSError("refused")
+
+            with patch("urllib.request.build_opener") as client, patch("subprocess.Popen") as popen, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                client.return_value.open.side_effect = reply_legacy
+                self.assertEqual(check.ensure_board(self.root, paths, 8765, show=False), 0)
+            popen.assert_not_called()
+            text = output.getvalue()
+            self.assertIn("http://127.0.0.1:8765/", text)
+            self.assertIn("1.4.8", text)
+            self.assertIn("IsDaemon: true", text)
+            self.assertIn("--no-open", text)
+
+    def test_board_command_quotes_for_host_shell(self):
+        import shlex
+        args = [r"C:\Program Files\Py$1\python.exe", "O'Neil", "--board", "serve"]
+        self.assertEqual(check.board_command_text(args, True),
+                         r"& 'C:\Program Files\Py$1\python.exe' 'O''Neil' '--board' 'serve'")
+        self.assertEqual(shlex.split(check.board_command_text(args, False)), args)
+
     def test_translation_never_completes_original(self):
         self.kanban_fixture("| Ready | CARD-102 | CARD-101 |\n","### CARD-101\n- 2026-12-20 · 검증 미실시\n")
         for name in ("JOURNAL-en.md","JOURNAL.ko.md"):

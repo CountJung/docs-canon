@@ -355,7 +355,7 @@ def run_call(job, cwd, args, payload="", authorize=False, snapshot=None):
                                 raise Refused("login")
                             return value["result"]
                     raise Refused("login")
-                init = {"clientInfo": {"name": "docs_canon_board", "version": "1.5.0"}}
+                init = {"clientInfo": {"name": "docs_canon_board", "version": "1.6.0"}}
                 if snapshot:
                     init["capabilities"] = {"experimentalApi": True}
                 rpc(1, "initialize", init)
@@ -839,6 +839,11 @@ class BoardChat:
     def busy(self):
         return (self.translator and self.translator.running()) or (self.job and self.job.phase in ("checking", "waiting"))
 
+    def prioritize_work(self):
+        # Called under the board lock, after consent checks. Only stop the optional read.
+        if self.probe:
+            self.probe.cancel("superseded")
+
     def query_usage(self, vendor):
         # Reading the local statusLine snapshot cannot launch a CLI or authorize a send.
         if vendor == "claude":
@@ -858,15 +863,16 @@ class BoardChat:
             self.probe_at[vendor] = time.monotonic() + 60
             probe = self.probe = Turn(vendor)
         try:
+            error = ""
             probe.run(None)
-            return {"checkedAt": probe.checked_at, "usage": probe.usage, "error": ""}
         except Refused as exc:
-            return {"checkedAt": probe.checked_at, "usage": probe.usage, "error": str(exc)}
+            error = str(exc)
         except Exception:
-            return {"checkedAt": probe.checked_at, "usage": None, "error": "login"}
+            error, probe.usage = "login", None
         finally:
             with self.lock:
                 self.probe = None
+        return {"checkedAt": probe.checked_at, "usage": probe.usage, "error": probe.error or error}
 
     def shutdown(self):
         with self.lock:
@@ -963,7 +969,7 @@ class BoardChat:
                 memory = self.memory.snapshot(vendor, card)
                 rev, turns = memory.pop("rev"), memory.pop("turns")
             if action in ("send", "new", "relay", "note"):
-                if self.busy() or self.probe or (self.flow and self.flow.active()):
+                if self.busy() or (self.flow and self.flow.active()):
                     raise Refused("busy")
                 if rev != data.get("rev"):
                     raise Refused("stale")
@@ -1020,6 +1026,7 @@ class BoardChat:
                     self.job.partner = partner
                     self.job.relay = route
                     self.job.seed_only = data.get("seedOnly", False)
+                    self.prioritize_work()
                     self.room = room
                     self.job.id = secrets.token_hex(16)
                     self.job.question = question

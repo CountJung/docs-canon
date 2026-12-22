@@ -250,7 +250,7 @@ class Queue:
 
     def launch(self,plan,data,view,resume):
         f=self.f
-        self.need(not f.active() and not f.chat.busy() and not f.chat.probe and
+        self.need(not f.active() and not f.chat.busy() and
                   not (f.job and f.job["state"] in ("paused","approval")),"busy")
         self.need(data.get("confirmed") is True and data.get("key")==plan["key"],"consent")
         self.need(data.get("includedOnly")==plan["vendors"],"consent")
@@ -263,6 +263,7 @@ class Queue:
             row=self.q["items"][self.q["index"]]
             if row["phase"]=="approval":
                 self.need(data.get("approveEdits") is True,"consent")
+        f.chat.prioritize_work()
         lease=f.lock_project()
         try:
             rows=self.compact(plan,resume)

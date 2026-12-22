@@ -812,7 +812,7 @@ def find_registry(root,files,docs_dir):
         candidates.append(generated)
     return min(candidates,key=lambda p:len(unregistered(root,p,docs_dir,files))) if candidates else root/"AGENTS.md"
 
-BOARD_VERSION = "1.5.0"
+BOARD_VERSION = "1.6.0"
 
 
 def project_init():
@@ -1798,6 +1798,13 @@ def running_card(chat, cards, identity):
     return work_signal(identity, cards)
 
 
+def board_command_text(parts, windows):
+    if windows:
+        return "& " + " ".join("'" + p.replace("'", "''") + "'" for p in parts)
+    import shlex
+    return shlex.join(parts)
+
+
 def ensure_board(root, paths, port, show=True, force=False, action="ensure", app_event=None):
     import json
     import time
@@ -1911,7 +1918,10 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
             # Repeat while the old tab stays open. The session hook discards the first output.
             if state.get("version") and not state.get("build") and state.get("tab"):
                 print(f"이전 버전({state['version']}) 보드 탭이 아직 열려 있습니다. 작성한 답변을 보관한 뒤 닫고 새 주소를 쓰세요: {address(candidate)}")
+    antigravity = bool(os.environ.get("ANTIGRAVITY_AGENT") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID"))
     handover = None
+    daemon_port = None
+    legacy_closed = []
     for candidate, state in found:
         url = address(candidate)
         if action == "status":
@@ -1920,6 +1930,8 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
         stale = action=="ensure" and state.get("build")!=build
         if stale and not state.get("build") and state.get("version"):
             # A legacy server cannot attest to active edits. Use a spare port.
+            if not state.get("tab"):
+                legacy_closed.append((candidate, state["version"]))
             ports.remove(candidate)
             continue
         if stale and not state.get("build"):
@@ -1927,6 +1939,11 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
         if stale and state.get("busy"):
             print(f"진행 중인 작업 보호 · 다음 작업에서 자동 갱신 {url}")
             return 0
+        if antigravity and action == "ensure" and stale and state.get("build"):
+            print(f"기존 보드 판본({state['build']})이 다릅니다. 기존 데몬을 종료(manage_task kill 또는 --board stop)한 뒤 아래 명령을 IsDaemon: true 로 다시 실행하세요(이전 탭의 대화 연결은 새로 생성됩니다): {url}")
+            # This port is still held by the identified board until the owner stops it.
+            daemon_port = candidate
+            break
         if action == "stop" or stale:
             if stale:
                 # Never take down a working server for a broken module or unreadable project.
@@ -1960,12 +1977,38 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
     if action in ("status", "stop"):
         print(f"Not running · {root.name}")
         return 0
+    if action == "ensure":
+        for old_port, old_version in legacy_closed:
+            print(f"이전 버전({old_version}) 보드(탭 닫힘)가 남아 있습니다. 구판 데몬을 종료한 뒤 교체하세요: {address(old_port)}")
     board_snapshot(root, paths)
+    def serve_command(candidate):
+        return [sys.executable, "-I", "-B", "-S", "-X", "utf8", str(Path(__file__).resolve()), str(root),
+                "--board", "serve", "--port", str(candidate), "--todo", str(paths["todo"]),
+                "--pending", str(paths["pending"]), "--history", str(paths["history"])] + status_arguments(paths)
+    if antigravity and action == "ensure":
+        import socket
+        target_port = daemon_port
+        if target_port is None:
+            for candidate in ports:
+                try:
+                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                        probe.bind(("127.0.0.1", candidate))
+                    target_port = candidate
+                    break
+                except OSError:
+                    continue
+        if target_port is None:
+            raise ValueError("이 프로젝트 보드를 열 수 없습니다. 다른 서비스는 그대로 두고 --port로 빈 포트를 지정하세요.")
+        followup = "--board ensure" + (" --open" if force else " --no-open" if not show else "")
+        if port != 8765:
+            followup += f" --port {port}"
+        cmd_text = board_command_text(serve_command(target_port), os.name == "nt")
+        print("Antigravity 일반 명령은 종료 시 분리된 보드 프로세스를 함께 정리합니다. "
+              f"IsDaemon: true 로 아래 명령을 실행한 뒤 {followup} 으로 확인하세요({address(target_port)}): {cmd_text}")
+        return 0
     for candidate in ports:
         url = f"http://127.0.0.1:{candidate}/"
-        cmd = [sys.executable, "-I", "-B", "-S", "-X", "utf8", str(Path(__file__).resolve()), str(root),
-               "--board", "serve", "--port", str(candidate), "--todo", str(paths["todo"]),
-               "--pending", str(paths["pending"]), "--history", str(paths["history"])] + status_arguments(paths)
+        cmd = serve_command(candidate)
         options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS}
                    if os.name == "nt" else {"start_new_session": True})
         if handover and handover.get("chatNonce"):
@@ -3089,7 +3132,7 @@ async function load(fresh=false,restarting=false){
    data=next;paint();prior=text;window.updateQueueCards?.();
   }
   healthy=true;$("error").textContent="";
-  window.syncRoom?.();window.syncQueue?.();
+  window.syncRoom?.();window.syncQueue?.();window.syncQuota?.();
   if(modal.open&&(changed||recovered)){
    const match=current();
    stale=!match||JSON.stringify(match)!==JSON.stringify(selected);

@@ -433,7 +433,8 @@ class Workflow(SHARING["Sharing"]):
         self.need(all(time.monotonic()>=self.chat.retry_at.get(k,0) for k in vendors),"cooldown")
 
     def start(self,j):
-        self.need(not self.active() and not self.chat.busy() and not self.chat.probe,"busy")
+        self.need(not self.active() and not self.chat.busy(),"busy")
+        self.chat.prioritize_work()
         lease=self.lock_project()
         j.update(state="running",error="",pause=False,cancel=False)
         self.job=j
