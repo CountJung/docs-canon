@@ -1,8 +1,12 @@
-# docs-canon 1.6.0 — 전역 스킬 설치 및 변경 내용
+# docs-canon 1.6.1 — 전역 스킬 설치 및 변경 내용
 
 이 패키지는 기존 `docs-canon`의 **정본 소유권·중복 최소화·작업 검증** 원칙을 유지하면서
 TODO 중심 작업에 **L1/L2/L3 작업 아티팩트, 상태/보류/재개, 증거 기반 완료**를 통합한다.
 
+
+## 1.6.1 설치 보안
+
+[설치 보안](SKILL.md#환경-구축과-설치-보안)은 새 환경과 기존 스킬 갱신에 모두 적용한다. 공개 커뮤니티에서는 후보를 찾고 설치 파일은 공식 배포처에서 받는다. 두 SkillBook에 직접 게시한 스킬은 [지정 버전 확인](references/office.md#skillbook-게시본-확인) 후 설치할 수 있다.
 
 ## 1.6.0 달라진 점
 
@@ -315,7 +319,7 @@ Antigravity에서 전역으로 사용하려면 [공식 스킬 위치](https://an
 ### 하네스 환경 점검
 
 압축을 푼 `docs-canon` 폴더에서 시작한다. 설치 후에는 `~/.claude/skills/docs-canon`에서 같은 명령을 쓴다.
-Windows는 PowerShell 5.1 이상, macOS/Linux는 Bash를 사용한다. 실행할 스크립트와 패키지 출처를 먼저 확인한다.
+Windows는 PowerShell 5.1 이상, macOS/Linux는 Bash를 사용한다. 설치기나 진단 도구를 실행하기 전에 [배포처·스크립트·체크섬과 서명](SKILL.md#환경-구축과-설치-보안)을 확인한다.
 
 | 목적 | Windows PowerShell | macOS / Linux |
 |---|---|---|
@@ -328,7 +332,7 @@ Windows는 PowerShell 5.1 이상, macOS/Linux는 Bash를 사용한다. 실행할
 누락 시 안내와 함께 중단한다. Python은 `python`, `python3`, `py -3` 중 동작하는 명령을 사용한다. 별도 pip 패키지는 필요 없다.
 Bash 설치에는 기본 파일 유틸리티와 diff가 필요하다. 전역 지침을 적용할 때는 awk·cmp·mktemp도 확인한다.
 
-**도구 설치는 선택 사항이다.** 사용자 동의가 있을 때만 설치 옵션을 지정한다.
+**도구 설치는 선택 사항이다.** 사용자 동의가 있고 패키지 관리자가 사용할 실제 출처를 확인한 경우에만 설치 옵션을 지정한다. 출처가 불분명하면 공식 배포본으로 직접 준비한다.
 실행 전 패키지 관리자와 필요한 권한, 거절 시 수동 설치 방법을 안내한다. 예상과 다른 권한 창이 뜨면 중단한다.
 
 - Windows에서는 WinGet으로 누락된 항목만 설치한다. 수동 명령은 `winget install --exact --id Python.Python.3.13 --source winget`과 `winget install --exact --id Git.Git --source winget`이다. WinGet이 없으면 [Python](https://www.python.org/downloads/windows/)과 [Git](https://git-scm.com/downloads/win) 설치본을 사용할 수 있다.

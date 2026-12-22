@@ -4,6 +4,18 @@
 
 [View open work](TODO.md)
 
+## v1.6.1
+
+Search community directories for ideas and install from the original publisher. For your own published skills on the two named SkillBooks, [verify a specific download](../skills/docs-canon/references/office.md#skillbook-게시본-확인) before reviewing the package. The [installation rules](../skills/docs-canon/SKILL.md#환경-구축과-설치-보안) cover script review, supplied checksums and signatures, and credential recovery.
+
+### SEC-1 — Installation sources and package review · 2026-12-22 (Done)
+
+| ID | Verified by Codex |
+| --- | --- |
+| SEC-1-1 | All 14 intake tests passed. Community results cannot be linked. The two published 1.3.8 downloads matched their respective catalog records. |
+| SEC-1-2 | Both the source and the shared installation passed 280 tests each. Korean and English board output matched across the four entry points. |
+| SEC-1-3 | Checked the package file list and version against the distribution source. Publication and download checks follow separately. |
+
 ## v1.6.0
 
 Keep conversations with each card, pass replies between agents and reconnect to a verified project session. Use the board for office work, choose a writing language separately from the display language and keep established project filenames.

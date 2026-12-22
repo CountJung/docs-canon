@@ -13,7 +13,7 @@ import skill_intake as intake
 
 
 GUIDE=b"---\nname: test-minutes\ndescription: Summarize meeting notes.\n---\nList decisions and owners.\n"
-REPO="github/awesome-copilot"
+REPO="openai/skills"
 COMMIT="a"*40
 PATH="skills/test-minutes/SKILL.md"
 REF=REPO+"@"+COMMIT+"/"+PATH
@@ -32,6 +32,8 @@ class SkillIntake(unittest.TestCase):
         def get(self_opener,request,timeout):
             url=request.full_url
             self.urls.append(url)
+            if url.endswith("/api/catalog"):
+                return io.BytesIO(json.dumps(dict(skills=self.rows)).encode())
             if url.endswith("/commits/HEAD"):
                 return io.BytesIO(COMMIT.encode())
             if url.endswith("/git/trees/"+COMMIT+"?recursive=1"):
@@ -179,6 +181,68 @@ class SkillIntake(unittest.TestCase):
             offline=intake.find(self.root,"보고서",[REPO])
             self.assertEqual(offline["unavailable"],[REPO])
             self.assertTrue(offline["local"])
+        self.assertFalse(list(self.root.iterdir()))
+
+    def test_community_is_discoverable_but_not_installable(self):
+        repo="github/awesome-copilot"
+        ref=REF.replace(REPO,repo)
+        hit=self.command("find","minutes","--repo",repo)[1]["public"][0]
+        self.assertEqual((hit["ref"],hit["candidateOnly"]),(ref,True))
+        preview=self.command("inspect",ref)[1]
+        self.assertTrue(preview["candidateOnly"])
+        self.assertNotIn("approval",preview)
+        digest=intake.FLOW["digest"]([str(self.root),preview["receipt"]])
+        self.urls.clear()
+        self.assertEqual(self.command("link",ref,"--approve",digest)[0],1)
+        with self.assertRaises(ValueError):
+            intake.link(self.root,dict(preview,approval=digest),digest)
+        self.assertFalse(self.urls)
+        self.assertFalse(list(self.root.iterdir()))
+
+    def test_explicit_book_checks_both_origins_without_installing(self):
+        row=dict(id="12345678-1234-1234-1234-123456789abc",versionId="aaaaaaaa-1234-1234-1234-123456789abc",
+                 version="1.0.0",sha256=intake.sha(GUIDE),sizeBytes=len(GUIDE),publishedAt="2026-04-10",
+                 author="Example",license="MIT")
+        suffix="/api/download?id="+row["id"]+"&versionId="+row["versionId"]
+        file=self.root.parent/"guide.zip"
+        file.write_bytes(GUIDE)
+        def verify(url):
+            return self.command("verify-book",url,"--archive",str(file))
+        site=intake.BOOKS[0]
+        with patch.object(Path,"lstat",side_effect=AssertionError("No share access")), \
+             patch.object(Path,"stat",side_effect=AssertionError("No share access")):
+            for share in (r"\\server\share\guide.zip","//server/share/guide.zip",r"\\?\UNC\server\share\x",r"\/server/share/x"):
+                with self.assertRaises(ValueError):
+                    intake.verify_book(site+suffix,share)
+        for other in [site+".invalid",site+"@example.org",site+":444",site.replace("https:","http:"),
+                      site+"/other",site.replace("://","://test.")]:
+            self.assertEqual(verify(other+suffix)[0],1)
+        for path in [suffix.split("&")[0],suffix+"&next=other",suffix+"#other",suffix.upper()]:
+            self.assertEqual(verify(site+path)[0],1)
+        self.assertEqual(self.command("link",site+suffix,"--approve","test")[0],1)
+        self.assertFalse(self.urls)
+        self.rows=[row]
+        for base in ["https://skillbook.count-sungjin.chatgpt.site","https://web.countjung.synology.me"]:
+            code,result=verify(base+suffix)
+            self.assertEqual(code,0)
+            self.assertEqual(self.urls[-1],base+"/api/catalog")
+            self.assertEqual(result["state"],"checksum-matched")
+            self.assertTrue(result["reviewRequired"])
+            self.assertNotIn("approval",result)
+        self.assertEqual(verify(site+suffix.replace("aaaaaaaa","bbbbbbbb"))[0],1)
+        file.write_bytes(b"!"+GUIDE[1:])
+        self.assertEqual(verify(site+suffix)[0],1)
+        def replace_during_lookup(*args):
+            file.write_bytes(GUIDE)
+            return json.dumps(dict(skills=[row])).encode()
+        with patch.object(intake,"download",side_effect=replace_during_lookup) as lookup:
+            with self.assertRaises(ValueError):
+                intake.verify_book(site+suffix,file)
+            lookup.assert_called_once()
+        self.assertEqual(file.read_bytes(),GUIDE)
+        for rows in [[],[row,row],[dict(row,publishedAt=None)],[dict(row,sha256=None)]]:
+            self.rows=rows
+            self.assertEqual(verify(site+suffix)[0],1)
         self.assertFalse(list(self.root.iterdir()))
 
     def test_only_approved_public_hosts_and_standalone_skills(self):

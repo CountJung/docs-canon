@@ -2,7 +2,7 @@
 
 **One local Kanban board for the people and AI agents working in your repository.**
 
-[English](#english) · [한국어](#한국어) · [简体中文](#简体中文)　|　[Download v1.6.0](https://github.com/CountJung/docs-canon/releases/download/v1.6.0/docs-canon-1.6.0.zip) · [Releases](https://github.com/CountJung/docs-canon/releases) · [MIT](LICENSE)
+[English](#english) · [한국어](#한국어) · [简体中文](#简体中文)　|　[1.6.1 source and install checks](docs/HISTORY.md#v161) · [GitHub release v1.6.0](https://github.com/CountJung/docs-canon/releases/download/v1.6.0/docs-canon-1.6.0.zip) · [Releases](https://github.com/CountJung/docs-canon/releases) · [MIT](LICENSE)
 
 `Codex` · `Claude Code` · `Gemini CLI` · `Antigravity`　/　`Python 3.9+` · `Git` · `No pip packages`
 
@@ -20,7 +20,9 @@ docs-canon combines an [agent skill](skills/docs-canon/SKILL.md), a Markdown che
 
 ### Ask your agent to set it up
 
-[Download the skill ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.6.0/docs-canon-1.6.0.zip), extract it and give your agent the folder and the project you want to work on. If you cloned this repository, the installer is in [skills/docs-canon](skills/docs-canon/).
+Use the [current source](skills/docs-canon/) for 1.6.1. Check the publisher, inspect the installer and verify every supplied checksum and signature before running any script.
+
+[Download the v1.6.0 release ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.6.0/docs-canon-1.6.0.zip), extract it and give your agent the folder and the project you want to work on. If you cloned this repository, the installer is in [skills/docs-canon](skills/docs-canon/).
 
 > Inspect the docs-canon installer and check my environment. With my permission, install missing Python and Git, install the skill and verify it. In my project, run docs-canon -init, keep existing documents, open the board and show me the first ready task. Do not send project files to a model during setup.
 
@@ -90,7 +92,9 @@ docs-canon은 [에이전트 스킬](skills/docs-canon/SKILL.md), Markdown 검사
 
 ### 에이전트에게 설치 맡기기
 
-[스킬 ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.6.0/docs-canon-1.6.0.zip)을 풀고 에이전트에게 스킬 폴더와 대상 프로젝트를 알려 주세요. Git으로 복제했다면 [skills/docs-canon](skills/docs-canon/)에 설치기가 있습니다.
+1.6.1은 [현재 소스](skills/docs-canon/)에서 받을 수 있습니다. 스크립트를 실행하기 전에 [배포처와 설치기, 제공된 체크섬과 서명](skills/docs-canon/SKILL.md#환경-구축과-설치-보안)을 확인하세요.
+
+[1.6.0 릴리스 ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.6.0/docs-canon-1.6.0.zip)을 풀고 에이전트에게 스킬 폴더와 대상 프로젝트를 알려 주세요. Git으로 복제했다면 [skills/docs-canon](skills/docs-canon/)에 설치기가 있습니다.
 
 > docs-canon 설치기와 내 환경을 확인해 줘. Python이나 Git이 없으면 내 동의를 받아 설치하고 스킬까지 설치·검증해 줘. 대상 프로젝트에서 docs-canon -init으로 기존 문서를 보존하면서 칸반을 열고, 지금 시작할 수 있는 첫 작업을 보여 줘. 설치 중에는 프로젝트 파일을 모델에 보내지 마.
 

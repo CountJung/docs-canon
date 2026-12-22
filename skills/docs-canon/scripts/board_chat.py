@@ -355,7 +355,7 @@ def run_call(job, cwd, args, payload="", authorize=False, snapshot=None):
                                 raise Refused("login")
                             return value["result"]
                     raise Refused("login")
-                init = {"clientInfo": {"name": "docs_canon_board", "version": "1.6.0"}}
+                init = {"clientInfo": {"name": "docs_canon_board", "version": "1.6.1"}}
                 if snapshot:
                     init["capabilities"] = {"experimentalApi": True}
                 rpc(1, "initialize", init)

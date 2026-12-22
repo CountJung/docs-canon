@@ -2,9 +2,11 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import runpy
+import stat
 import sys
 import tempfile
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
@@ -12,7 +14,12 @@ from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Requ
 HERE=Path(__file__).resolve().parent
 FLOW=runpy.run_path(str(HERE/"board_flow.py"))
 CHAT=runpy.run_path(str(HERE/"board_chat.py"))
-SOURCES=("anthropics/knowledge-work-plugins","anthropics/skills","openai/skills","github/awesome-copilot")
+OFFICIAL=("anthropics/knowledge-work-plugins","anthropics/skills","openai/skills")
+SOURCES=OFFICIAL+("github/awesome-copilot",)
+# Explicit verification only. These catalogs never participate in discovery.
+BOOKS=("https://skillbook.count-sungjin.chatgpt.site","https://web.countjung.synology.me")
+UUID=r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+BOOK_PATH=re.compile(r"/api/download\?id=("+UUID+r")&versionId=("+UUID+r")")
 TERMS={"회계":"finance accounting reconciliation","대사":"reconciliation","보고":"report",
        "계약":"contract","법률":"legal","의료":"medical clinical","회의":"meeting minutes",
        "문서":"document docx","재무":"finance financial","결산":"close reconciliation",
@@ -94,7 +101,7 @@ def find(root,query,repos):
         for path,item in entries.items():
             if matches(path) and item["mode"]=="100644" and rank(path[:-9]):
                 ref=repo+"@"+commit+"/"+path
-                hits.append((rank(path[:-9]),dict(ref=ref,url=f"https://github.com/{repo}/blob/{commit}/{path}")))
+                hits.append((rank(path[:-9]),dict(ref=ref,candidateOnly=repo not in OFFICIAL,url=f"https://github.com/{repo}/blob/{commit}/{path}")))
     def ordered(pairs):
         return [v for _,v in sorted(pairs,key=lambda pair:-pair[0])]
     return dict(local=ordered(results),public=ordered(hits),unavailable=unavailable)
@@ -145,12 +152,50 @@ def inspect(root,ref):
     license_text=CHAT["guarded_text"](read(licenses[0]),40000)
     receipt=dict(ref=ref,name=name,licensePath=licenses[0],guideSha256=sha(text.encode()),
                  licenseSha256=sha(license_text.encode()))
-    return dict(receipt=receipt,untrustedGuide=text,license=license_text,
-                approval=FLOW["digest"]([str(root),receipt]))
+    result=dict(receipt=receipt,untrustedGuide=text,license=license_text,candidateOnly=repo not in OFFICIAL)
+    if repo in OFFICIAL:
+        result["approval"]=FLOW["digest"]([str(root),receipt])
+    return result
+
+
+def verify_book(url,archive):
+    """Check a selected release against its public record. No extraction or approval."""
+    site=next((base for base in BOOKS if url.startswith(base+"/")),None)
+    require(site)
+    match=BOOK_PATH.fullmatch(url[len(site):])
+    require(match)
+    # Reject network and device names before probing the filesystem.
+    require(not str(archive).replace("\\","/").startswith("//"))
+    path=Path(archive).absolute()
+    if sys.platform=="win32":
+        import ctypes
+        require(re.fullmatch(r"[A-Za-z]:",path.drive) and ":" not in str(path)[2:])
+        require(ctypes.windll.kernel32.GetDriveTypeW(path.anchor) in (2,3,5,6))
+    for part in [*reversed(path.parents),path]:
+        info=part.lstat()
+        require(not stat.S_ISLNK(info.st_mode))
+        if sys.platform=="win32":
+            require(not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    require(stat.S_ISREG(info.st_mode) and info.st_size>0)
+    # Hash the checked file before any network wait. Never reopen it by name.
+    digest=hashlib.sha256()
+    with path.open("rb") as stream:
+        current=os.fstat(stream.fileno())
+        require(os.path.samestat(info,current) and stat.S_ISREG(current.st_mode))
+        for chunk in iter(lambda:stream.read(131072),b""):
+            digest.update(chunk)
+        require(stream.tell()==current.st_size)
+    catalog=json.loads(download(site+"/api/catalog",16_000_000))
+    row,=[r for r in catalog["skills"] if (r["id"],r["versionId"])==match.groups()]
+    require(row["publishedAt"] and row["version"] and row["author"] and row["license"])
+    require(row["sizeBytes"]==current.st_size and digest.hexdigest()==row["sha256"])
+    return dict(url=url,version=row["version"],author=row["author"],license=row["license"],
+                sha256=digest.hexdigest(),state="checksum-matched",reviewRequired=True)
 
 
 def link(root,proposal,approval):
     receipt=proposal["receipt"]
+    require(receipt["ref"].partition("@")[0] in OFFICIAL)
     name=receipt["name"]
     guide=proposal["untrustedGuide"].encode()
     license_bytes=proposal["license"].encode()
@@ -187,25 +232,32 @@ def link(root,proposal,approval):
 
 def main(root,args):
     parser=argparse.ArgumentParser(prog="check_docs.py <root> --skills",allow_abbrev=False)
-    parser.add_argument("action",choices=["find","inspect","link"])
-    parser.add_argument("target",help="Keywords or a public result's exact ref")
+    parser.add_argument("action",choices=["find","inspect","link","verify-book"])
+    parser.add_argument("target",help="Keywords, exact public ref or pinned SkillBook download URL")
     sources=parser.add_mutually_exclusive_group()
     sources.add_argument("--online",action="store_true",help="Search the public upstream directories")
     sources.add_argument("--repo",choices=SOURCES,help="Search just one public directory")
+    parser.add_argument("--archive",help="Local file to check against a specific published SkillBook version")
     parser.add_argument("--approve",help="Reviewed digest for this project and source")
     a=parser.parse_args(args)
     try:
         root=Path(root).resolve()
         require(root.is_dir() and (a.action=="link")==bool(a.approve))
-        if a.action=="find":
+        require((a.action=="verify-book")==bool(a.archive))
+        if a.action=="verify-book":
+            require(not a.repo and not a.online)
+            result=verify_book(a.target,a.archive)
+        elif a.action=="find":
             result=find(root,a.target,[a.repo] if a.repo else SOURCES if a.online else [])
         else:
             require(not a.repo and not a.online)
+            if a.action=="link":
+                require(a.target.partition("@")[0] in OFFICIAL)
             result=inspect(root,a.target)
             if a.action=="link":
                 result=link(root,result,a.approve)
         print(json.dumps(result,ensure_ascii=False,indent=2))
         return 0
     except (ValueError,KeyError,IndexError,TypeError,OSError,RuntimeError,CHAT["Refused"]):
-        print("Skill intake stopped. Check the public source, standalone guide, license, approval and name conflicts.",file=sys.stderr)
+        print("Skill intake stopped. Check the official source, published checksum, standalone guide, license, approval and name conflicts.",file=sys.stderr)
         return 1

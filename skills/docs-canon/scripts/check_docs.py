@@ -812,7 +812,7 @@ def find_registry(root,files,docs_dir):
         candidates.append(generated)
     return min(candidates,key=lambda p:len(unregistered(root,p,docs_dir,files))) if candidates else root/"AGENTS.md"
 
-BOARD_VERSION = "1.6.0"
+BOARD_VERSION = "1.6.1"
 
 
 def project_init():
