@@ -1033,6 +1033,44 @@ class CheckerTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
             self.run_check("--board","stop")
 
+    def test_board_document_follows_the_task_list(self):
+        rows="| ID | 상태 | 작업 |\n|---|---|---|\n| [CARD-7](#card-7) | {} | 이식 |\n\n## CARD-7\n\n내용\n"
+        self.write("docs/README.md","[tasks](TODO.md)\n[history](JOURNAL.md)")
+        self.write("docs/TODO.md",rows.format("착수 가능"))
+        self.write("docs/JOURNAL.md","".join(f"### OLD-{n} · 2026-12-{n:02} (완료)\n\n통과\n\n" for n in range(1,13)))
+        self.assertEqual(self.run_check("--board","file")[0],0)
+        view=self.root/"docs/KANBAN.md"
+        first=view.read_bytes()
+        text=first.decode()
+        self.assertIn("## 착수 가능\n\n- [CARD-7](TODO.md#card-7)",text)
+        self.assertEqual(text.count("[OLD-"),10)
+        self.assertNotIn("[OLD-2]",text)
+        # Another user's display language and repeated runs leave the shared file alone.
+        with patch.object(check,"system_language",return_value="en-US"):
+            self.assertIn("변경 없음",self.run_check("--board","file")[1])
+        self.assertEqual(view.read_bytes(),first)
+        self.assertEqual(self.run_check("--strict-warnings")[0],0)
+        self.write("docs/README.md","[tasks](TODO.md)\n[history](JOURNAL.md)\n[archive](archive-2025.md)")
+        self.write("docs/archive-2025.md","### PAST-1 · 2025-01-01 (완료)\n\n통과\n")
+        self.assertEqual(self.run_check("--history","docs/archive-2025.md","--strict-warnings")[0],0)
+        self.write("docs/TODO.md",rows.format("진행 중"))
+        code,out=self.run_check("--strict-warnings")
+        self.assertEqual(code,1)
+        self.assertIn("docs/KANBAN.md: 작업 문서와 다름",out)
+        self.assertEqual(self.run_check("--board","file")[0],0)
+        self.assertIn("## 진행 중\n\n- [CARD-7]",view.read_text("utf8"))
+        self.assertEqual(self.run_check("--strict-warnings")[0],0)
+
+    def test_board_document_keeps_manual_edits(self):
+        self.write("docs/TODO.md","| ID | 상태 | 작업 |\n|---|---|---|\n| CARD-7 | 착수 가능 | 이식 |\n")
+        self.run_check("--board","file")
+        view=self.root/"docs/KANBAN.md"
+        for text in (view.read_text("utf8")+"- 메모\n","# 내 칸반\n"):
+            view.write_text(text,"utf8")
+            with self.subTest(text=text[-6:]),contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+                self.run_check("--board","file")
+            self.assertEqual(view.read_text("utf8"),text)
+
     def test_browser_requires_a_desktop(self):
         for platform,env,opened in (("linux",{},0),("linux",{"DISPLAY":":0"},1),("darwin",{},1)):
             with self.subTest(platform=platform,env=env),patch("webbrowser.open",return_value=True) as browser, \

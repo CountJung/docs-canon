@@ -1327,7 +1327,7 @@ def translation_view(root, paths, tag, originals=None, report=False):
     files.update(directory.rglob("*.md"))
     for path in sorted(files):
         if (not path.resolve().is_relative_to(root) or not path.is_file() or path.is_symlink()
-                or localized_file(path) or any(p.startswith(".") for p in path.relative_to(root).parts)):
+                or localized_file(path) or board_view(path) or any(p.startswith(".") for p in path.relative_to(root).parts)):
             continue
         target = path.with_name(path.stem + "-" + tag + ".md")
         source = sources.get(path)
@@ -1696,7 +1696,7 @@ def append_board_card(cards, warnings, key, source, group, status, title, scope,
     return cards[key_card]
 
 
-def board_markdown(snapshot, paths):
+def board_markdown(snapshot, paths, recent=None):
     from urllib.parse import quote
     def esc(s):
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("[", "\\[").replace("]", "\\]")
@@ -1707,9 +1707,8 @@ def board_markdown(snapshot, paths):
         out.append("")
     for group, label in BOARD_COLUMNS:
         out += [f"## {tr(label)}", ""]
-        for c in snapshot["cards"]:
-            if c["group"] != group:
-                continue
+        cards = [c for c in snapshot["cards"] if c["group"] == group]
+        for c in cards[:recent] if group == "done" else cards:
             # Output is intended beside TODO. File link alone when no real heading exists.
             uri = quote(os.path.relpath(paths[c["source"]], paths["todo"].parent).replace(os.sep, "/"))
             if not c["anchor"].startswith("line-"):
@@ -1718,6 +1717,54 @@ def board_markdown(snapshot, paths):
             out.append(f"- [{c['id']}]({uri}) **{esc(c['title'])}**" + (f" · {details}" if details else ""))
         out.append("")
     return "\n".join(out)
+
+
+BOARD_VIEW = "<!-- docs-canon:board sha256={} -->"
+
+
+def board_view(path):
+    """True for a generated KANBAN.md. It mirrors the task documents and never holds state."""
+    if path.name.casefold() != "kanban.md" or not path.is_file():
+        return False
+    with path.open("rb") as stream:
+        return stream.read(64).removeprefix(b"\xef\xbb\xbf").startswith(BOARD_VIEW.split("{")[0].encode())
+
+
+def board_document(root, paths):
+    """Path, current text and expected text. No dates, branches or personal language, so checkouts agree."""
+    import hashlib
+    folder = paths["todo"].parent
+    path = next((p for p in folder.iterdir() if p.name.casefold() == "kanban.md"), folder/"KANBAN.md")
+    if not naming()["safe"](root, path) or (path.exists() and not path.is_file()):
+        raise ValueError("Linked document targets are not supported.")
+    current = read(path) if path.is_file() else ""
+    if current:
+        header, _, body = current.partition("\n")
+        if not board_view(path):
+            raise ValueError(f"{rel(path, root)}: 직접 작성한 문서라 덮어쓰지 않습니다. 이름을 바꾼 뒤 다시 실행하세요.")
+        if header != BOARD_VIEW.format(hashlib.sha256(body.encode()).hexdigest()):
+            raise ValueError(f"{rel(path, root)}: 직접 수정한 내용이 있어 덮어쓰지 않습니다. "
+                             "바뀐 상태를 작업 목록 원본에 옮기고 이 파일을 지운 뒤 다시 실행하세요.")
+    options = language_settings(root, paths)
+    options = language_settings(root, paths, override=options["source"])
+    body = board_markdown(board_snapshot(root, paths, ("", "", False), options), paths, recent=10).rstrip() + "\n"
+    return path, current, BOARD_VIEW.format(hashlib.sha256(body.encode()).hexdigest()) + "\n" + body
+
+
+def write_board_document(root, paths):
+    import tempfile
+    path, current, text = board_document(root, paths)
+    if current != text:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+            name = Path(temp.name)
+        try:
+            name.write_bytes(text.encode())
+            if os.name != "nt":
+                name.chmod(path.stat().st_mode & 0o777 if path.exists() else 0o644)
+            os.replace(name, path)
+        finally:
+            name.unlink(missing_ok=True)
+    print(("칸반 문서 변경 없음: " if current == text else "칸반 문서 갱신: ") + rel(path, root))
 
 
 def board_identity(root, paths):
@@ -3475,7 +3522,7 @@ def main(argv=None):
     ap.add_argument("--app-link",choices=("on","off"),help="Link the current app session on --board ensure")
     signal.add_argument("--work-end", metavar="ID", help="Clear this card's execution signal")
     ap.add_argument("--development-board",action="store_true",help="이 docs-canon 개발 저장소의 로컬 보드 사용")
-    ap.add_argument("--board", choices=("serve", "ensure", "status", "stop", "markdown", "check"), help="작업 칸반 보기 또는 Markdown 출력")
+    ap.add_argument("--board", choices=("serve", "ensure", "status", "stop", "markdown", "file", "check"), help="작업 칸반 보기, Markdown 출력 또는 KANBAN.md 갱신")
     ap.add_argument("--translations", action="store_true", help="추가 문서 요청과 원본 변경 확인")
     ap.add_argument("--lang", default="", help="검사·출력 언어 태그 (예: en)")
     ap.add_argument("--port", type=int, default=8765, help="로컬 보드 포트")
@@ -3601,7 +3648,11 @@ def main(argv=None):
                     text = board_markdown(board_snapshot(root, paths), paths)
                     print(f"보드 화면을 열지 못해 텍스트 칸반을 표시합니다. 포트와 사용자 홈 쓰기 권한을 확인하세요. {exc}", file=sys.stderr)
                     print(text)
+                    print("문서로 계속 관리하려면 --board file로 KANBAN.md를 만드세요.", file=sys.stderr)
                     return 1
+            if a.board == "file":
+                write_board_document(root, paths)
+                return 0
             data = board_snapshot(root, paths, options=language_settings(root, paths, override=a.lang))
             if a.board == "check":
                 for group, name in BOARD_COLUMNS:
@@ -3675,7 +3726,7 @@ def main(argv=None):
         notes.append("등록부 도달성: docs 폴더가 없어 건너뜀 (다른 폴더면 --docs-dir)")
     else:
         registry=root/a.registry if a.registry else find_registry(root,every,docs_dir)
-        orphans=unregistered(root,registry,docs_dir,[p for p in every if not localized_file(p)])
+        orphans=unregistered(root,registry,docs_dir,[p for p in every if not localized_file(p) and not board_view(p)])
         config=not registry.is_file() or not docs_dir.is_dir()
         kept=[o for o in orphans if config or related((root/o).resolve(),registry.resolve())]
         legacy+=len(orphans)-len(kept)
@@ -3693,7 +3744,19 @@ def main(argv=None):
         print(f"- {note}")
     if legacy:
         print(f"- 이번 변경과 무관한 기존 오류: {legacy} (종료 코드 미반영, 목록은 --changed 없이 실행)")
-    warns={"문서 이름 확인":name_notes,
+    view_notes=[]
+    view=next((p for p in every if p.parent==todo.parent and board_view(p)),None)
+    if view and todo.is_file() and related(view,todo,pending,*histories):
+        try:
+            # Extra --history files widen this check. The view may still follow the project's default history.
+            default=names["resolve"](root,argparse.Namespace(**{**vars(a),"history":[]}),globals(),files=every)["history"].resolve()
+            choices=dict.fromkeys([default,*((root/name).resolve() for name in a.history)])
+            drafts=(board_document(root,{"todo":todo,"pending":pending,"history":p}) for p in choices)
+            if all(current!=expected for _,current,expected in drafts):
+                view_notes.append(f"{rel(view,root)}: 작업 문서와 다름. --board file로 갱신")
+        except (ValueError,OSError) as exc:
+            view_notes.append(str(exc))
+    warns={"문서 이름 확인":name_notes,"칸반 문서 갱신":view_notes,
            f"긴 줄 경고 (>{a.max_line}자)":long_lines(root,scoped,a.max_line,a.changed),
            "앵커 미일치 경고 (GitHub 제목 규칙)":anchor_warnings(root,every,related),
            "TODO 완료 항목 경고 (이력으로 옮길 것)":done_items(root, scoped, todo),
