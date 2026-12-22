@@ -4,6 +4,14 @@
 
 [View open work](TODO.md)
 
+### INST-1 — macOS·Linux 설치기의 재설치와 지침 링크 · 2026-12-23 (완료)
+
+| 항목 | 결과 |
+| --- | --- |
+| 담당 | Claude |
+| 근거 | Python 캐시와 Finder 기록을 비교와 복사에서 제외해 불필요한 재설치를 막는다. 심볼릭 링크인 전역 지침은 링크를 유지하고 내용만 바꾼다. |
+| 검증 | `4824f44`의 [운영체제별 검사](https://github.com/CountJung/docs-canon/actions/runs/51195863065)에서 Ubuntu 2종과 macOS 2종의 반복 설치·링크 유지 확인 완료. Windows와 브라우저 3종도 통과. |
+
 ### ENV-3 — 보드 없이 칸반 문서로 운영 · 2026-12-23 (완료)
 
 | 항목 | 결과 |
