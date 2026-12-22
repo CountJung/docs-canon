@@ -1,5 +1,19 @@
 # Version history
 
+## Unreleased
+
+### OFFICE-1 (Done)
+
+Start an [office workflow](../skills/docs-canon/references/office.md) in a document folder without Git. Accounting, reporting, legal, medical and general office work each start with four cards. The owner decides whether to approve the result. Tests cover all five workflows, existing files, translated views and unfinished prerequisites.
+
+### OFFICE-2 (Done)
+
+Find installed skills first. For missing capabilities, compare public directories locally. Review a standalone guide and its license before adding it to one project. A trial import of a public meeting guide found the same files on a second run and left them unchanged.
+
+### OFFICE-3 (Done)
+
+Humanize is on by default for document prose. The board adds editing guidance to worker and report steps, leaving the selected task skill in place. A local Chromium check switched editing off and back on for an accounting card and a project card. No messages went to AI providers.
+
 ## v1.5.0
 
 Run a batch from the board or the command line. Review its scope, pause at a safe boundary or interrupt the current process, then inspect the checkpoint before resuming. The local journal upgrades separately from the skill. A new change request reopens the board without restarting paused work. At task intake, agents look for a relevant procedure and create a focused project skill if needed.

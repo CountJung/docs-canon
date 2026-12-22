@@ -138,7 +138,7 @@ class Queue:
 
     def packet(self, c, opts):
         f=self.f
-        settings=f.settings(c["chatKey"])
+        settings=f.settings(c["chatKey"],c.get("scope",""))
         spec=copy.deepcopy(settings["config"])
         spec["retries"]=min(opts["retries"],spec["retries"])
         task="\n".join(str(c.get(k,"")) for k in ("id","title","scope","next","accept","detail")).strip()

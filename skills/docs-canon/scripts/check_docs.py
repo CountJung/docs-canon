@@ -249,8 +249,8 @@ def kanban_issues(root, todo, pending, histories, verified=None):
         if remainder not in {"", "-", "—", "없음", "NONE", "N/A"}:
             issues.append(f"{key}: 선행 ID 칸에는 유효한 ID만 사용")
         graph[key] = list(dict.fromkeys(ids))
-        states[key] = re.sub(r"^[^\w]+", "", card["status"]).casefold()
-    active = {"ready", "착수 가능", "in progress", "진행 중", "review", "검증 남음"}
+        states[key] = card["group"]
+    active = {"ready", "active", "review"}
     cancelled = re.compile(
         r"(?:^|[·|])\s*(?:[-*]\s*)?(?:상태\s*[:=]\s*)?(?:취소|cancell?ed)\s*(?:$|[·|:])", re.I)
     def has_closure(block, key):
@@ -1263,7 +1263,7 @@ def snapshot_cards(docs, issues):
                                       any(line.startswith("선행 순환") and c["id"] in task_ids(line) for line in issues)):
             relevant=[line for line in issues if line.startswith(c["id"]+":")]
             c["dependencyOnly"]=bool(relevant and c["deps"] and all("완료 근거 없음 또는 열린 상태" in line for line in relevant))
-            if c["group"]=="ready":
+            if c["group"]=="ready" or c.get("scope","").startswith("office-"):
                 c["group"] = "waiting"
                 c["status"] += " · 선행 또는 범위 확인 필요"
     # Only explicit terminal headings, not mentions inside old results.
@@ -1374,6 +1374,9 @@ def board_snapshot(root, paths, git_state=None, options=None):
         c["incomplete"] = not all(c[k] for k in ("owner", "next", "accept", "evidence"))
         if c["source"] in views and candidate:
             for field in ("title", "next", "scope", "accept", "detail", "choice", "impact", "steps"):
+                # Office scope is a workflow identifier. A translation cannot change or assign it.
+                if field=="scope" and any(row.get(field,"").startswith("office-") for row in (c,candidate)):
+                    continue
                 if c.get(field) and candidate.get(field):
                     c[field] = candidate[field]
         c["action"] = tr(c["action"])
@@ -2604,9 +2607,14 @@ def main(argv=None):
         return board_session_start(args==["--agent-work"])
     if hasattr(sys.stdout,"reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if args[1:2]==["--skills"]:
+        import runpy
+        catalog=runpy.run_path(str(Path(__file__).resolve().with_name("skill_intake.py")))
+        return catalog["main"](args[0],args[2:])
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("root",nargs="?",default=".")
+    ap.add_argument("root",nargs="?",default=".",help="Skill discovery: <root> --skills find QUERY")
     ap.add_argument("-init","--init",action="store_true",help="프로젝트 상태·작업 후보를 최초 기록합니다.")
+    ap.add_argument("--office",choices=("general","accounting","reporting","legal","medical"),help="Start an office workflow with --init")
     ap.add_argument("--dry-run",action="store_true",help="--init으로 만들 기록만 미리 봅니다.")
     ap.add_argument("--registry")
     ap.add_argument("--docs-dir")
@@ -2647,6 +2655,8 @@ def main(argv=None):
         ap.error("--lang requires --translations, --board check or --board markdown.")
     if a.board and a.translations:
         ap.error("Choose --translations or --board.")
+    if a.office and not a.init:
+        ap.error("--office requires --init")
     if a.dry_run and (not a.init or a.board):
         ap.error("--dry-run requires --init alone.")
     if a.init and (a.board not in (None,"ensure","serve") or a.translations or a.changed or a.registry or

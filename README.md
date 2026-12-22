@@ -8,6 +8,8 @@
 
 ## English
 
+**On main** · [Office workflows and skill discovery](skills/docs-canon/references/office.md) cover reconciliation, reporting, legal document comparison, medical record summaries and general administration. Start with installed skills, then review additional guides before linking them to a project. Humanize is on by default for document prose. Use the repository copy for these changes.
+
 **New in 1.5.0** · Select one card, a range, a target to work through, all ready tasks or a custom instruction. Preview recipients and commands before running. Pause at a step or card, interrupt immediately, or review a checkpoint after restart. Local checks need no AI account. Markdown owns task status. A private SQLite journal stores progress. [Batch controls and CLI](skills/docs-canon/README.md#150-일괄-실행)
 
 Open a card and see **what changed, what was tested, what is blocked and who goes next**. Assign work from the same card. When you switch agents or hand a task to a teammate, the task ID, acceptance criteria and evidence stay in the repository.
@@ -71,6 +73,8 @@ The board uses your project preference and system language, with English and Kor
 [Installation and workflow manual in Korean](skills/docs-canon/README.md) · [Checker options](skills/docs-canon/references/check.md) · [Report an issue](https://github.com/CountJung/docs-canon/issues)
 
 ## 한국어
+
+**main 브랜치 추가 기능** · [사무 업무와 스킬 탐색](skills/docs-canon/references/office.md)으로 회계·보고·법률·의료 문서와 일반 사무 업무를 진행합니다. 문서 작성 시 Humanize로 문장을 다듬는 설정이 기본으로 켜져 있습니다. 저장소의 최신 소스에서 사용할 수 있습니다.
 
 **1.5.0** · 카드 한 건, 구간, 지정 카드까지, 착수 가능 전체 또는 직접 입력한 작업을 순서대로 실행합니다. 공유 대상과 명령을 검토하고, 응답 후·현재 카드 후·즉시 정지를 선택할 수 있습니다. Markdown에 작업 상태를 유지하고 개인 SQLite 파일에 실행 경과를 보관합니다. [일괄 실행과 명령 사용법](skills/docs-canon/README.md#150-일괄-실행)
 

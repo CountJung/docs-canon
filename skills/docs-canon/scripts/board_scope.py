@@ -19,8 +19,17 @@ GUIDANCE = {
 }
 
 
+# A role-specific Humanize adapter. Never transmit local writing samples or change the response schema.
+WRITING = ("Humanize document prose only. Respect requests for verbatim output. Write in the reader's "
+           "language and register. Lead with the decision or request. Use concrete verbs and remove "
+           "stock phrasing. Preserve uncertainty, negation, dates, units, amounts, citations, obligations, "
+           "medical terms and named entities exactly. Never invent details, experiences or evidence. "
+           "Do not rewrite quotes, clauses, source records, code, formulas, tables, identifiers or required "
+           "formats. Recheck the draft against the inputs. Keep the required JSON response.")
+
+
 def guidance(node):
-    return ("docs-canon · "+node["kind"]+" only. No initialization, board launch, command, "
+    return ("docs-canon · "+node["kind"]+" only. No skill acquisition, initialization, board launch, command, "
             "delegation, commit or approval. "+GUIDANCE[node["kind"]])
 
 

@@ -242,7 +242,11 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
  }
  document.addEventListener("visibilitychange",()=>{if(!document.hidden&&pending(run))poll()});
  const chosenSkills=new WeakSet();
+ function officeSkill(kind){
+  return (mode==="edit"||scope==="card")&&["work","review"].includes(kind)?cfg.office:"";
+ }
  function roleSkill(kind){
+  if(officeSkill(kind))return cfg.office;
   const name={plan:"docs-canon",review:"ponytail-review"}[kind];
   return cfg.skills.includes(name)?name:"";
  }
@@ -349,20 +353,21 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
   const bar=el("div","","f-compact");
   if(!editing){
    const picker=select(Object.fromEntries(Object.entries(scopes).filter(([k])=>k!=="card"||card)),scope,k=>{
-     scope=k;draft.settings=copy(cfg.saved[k]||(k==="personal"?null:k==="project"?cfg.saved.personal:cfg.saved.project||cfg.saved.personal)||cfg.templates.standard);draw();
+     scope=k;draft.settings=copy(cfg.saved[k]||(k==="personal"?null:k==="project"?cfg.saved.personal:cfg.saved.project||cfg.saved.personal||cfg.config)||cfg.templates.standard);draw();
      $("fScope").focus({preventScroll:true});
    });
    picker.id="fScope";bar.append(field(T("적용 범위","Scope"),picker));
   }
   const spec=editing?draft.edit:draft.settings;
   const tpl=select({"":T("유형 선택","Choose template"),...templates},"",k=>{if(k){if(editing)resetRecipients();draft[mode]=copy(cfg.templates[k]);
+    for(const n of draft[mode].nodes)if(officeSkill(n.kind))n.skill=cfg.office;
     if(editing&&firstTarget)Object.assign(draft.edit.nodes[0],firstTarget);
     draw();$("fTemplate").focus({preventScroll:true})}});
   tpl.id="fTemplate";
   const r=select(Object.fromEntries(Array.from({length:6},(_,i)=>[i,i+T("회"," times")])),String(spec.retries),v=>spec.retries=Number(v));
   r.id="fRetries";
   bar.append(field(T("템플릿 불러오기","Load template"),tpl),field(T("재작업 한도","Rework limit"),r));
-  p.append(bar,el("p",editing?T("적용 중인 기본값 · ","Default source · ")+(scopes[cfg.source]||templates.standard):T("카드 설정이 프로젝트 설정보다 우선하며, 둘 다 없으면 내 기본값을 사용합니다. 진행 중인 작업은 유지됩니다.","Card overrides project, then personal defaults. Active runs keep their original settings."),"muted"));
+  p.append(bar,el("p",editing?T("적용 중인 기본값 · ","Default source · ")+(scopes[cfg.source]||cfg.office||templates.standard):T("카드 설정이 프로젝트 설정보다 우선하며, 둘 다 없으면 내 기본값을 사용합니다. 진행 중인 작업은 유지됩니다.","Card overrides project, then personal defaults. Active runs keep their original settings."),"muted"));
   const steps=el("div");steps.id="fSteps";body.append(steps);
   const space=editing?"edit:"+card.chatKey:scope==="card"?"card:"+card.chatKey:scope;
   function refresh(focus){
@@ -437,6 +442,11 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
      field(T("권한","Access"),access),
      field(T("세부 지시","Step instruction"),input(n.instruction,v=>n.instruction=v,800,2)),
      field(T("완료 기준","Acceptance criteria"),input(n.accept,v=>n.accept=v,400,2)));
+    if(["work","report"].includes(n.kind)){
+     const writing=select({auto:T("문서 작성에 자동 적용","Automatic for document prose"),off:T("추가 적용 안 함","No extra editing")},n.writing||"auto",v=>n.writing=v);
+     writing.dataset.field="writing";
+     extra.append(field(T("문체 다듬기 · Humanize","Prose editing · Humanize"),writing));
+    }
     if(review){
      const onFail=select({...(prev.length?{return:T("작업자에게 반환","Return to worker")}:{ }),pause:T("일시정지","Pause"),stop:T("중단","Stop")},n.failure,v=>{n.failure=v;target.disabled=v!=="return";if(target.disabled){n.target="";target.value=""}});
      const target=select({"":T("직전 작업자","Previous worker"),...Object.fromEntries(prev.map(x=>[x.id,(spec.nodes.indexOf(x)+1)+" · "+(x.role||names.get(x.vendor))]))},n.target,v=>n.target=v);
@@ -480,7 +490,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
   perform(async()=>{
    cfg=await api("save",{...cardInfo(),scope:where,config:spec,rev:cfg.revs[where]});
    if(mode==="settings"){
-    draft.settings=copy(cfg.saved[scope]||(scope==="personal"?null:scope==="project"?cfg.saved.personal:cfg.saved.project||cfg.saved.personal)||cfg.templates.standard);
+    draft.settings=copy(cfg.saved[scope]||(scope==="personal"?null:scope==="project"?cfg.saved.personal:cfg.saved.project||cfg.saved.personal||cfg.config)||cfg.templates.standard);
     if(card){resetRecipients();draft.edit=copy(cfg.config)}
    }
    draw();showMsg(scopes[where]+T(" 저장 완료"," saved"));

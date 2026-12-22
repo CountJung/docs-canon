@@ -51,7 +51,7 @@ def linked(path):
         os.name == "nt" and path.exists() and bool(path.lstat().st_file_attributes & 1024))
 
 
-def inventory(root, skip):
+def inventory(root, skip, office=False):
     # Do not read ignored, hidden or linked trees. Never invoke a repo fsmonitor.
     git = (root / ".git").exists()
     def query(*args):
@@ -84,7 +84,8 @@ def inventory(root, skip):
         paths = walk()
     for path in paths:
         rel = path.relative_to(root)
-        if not eligible(path) or any(n.startswith(".") or n.lower() in skip for n in rel.parts):
+        extra=office and path.suffix.lower() in {".csv",".tsv",".pptx",".odt",".ods",".rtf",".hwp",".hwpx",".xls",".doc"}
+        if not (eligible(path) or extra) or any(n.startswith(".") or n.lower() in skip for n in rel.parts):
             continue
         if PRIVATE.search(rel.as_posix()) or any(not n.isprintable() for n in rel.parts):
             continue
@@ -225,6 +226,48 @@ def render(root, files, api, ko):
     return {"STATUS.md":"\n".join(status), "README.md":"\n".join(index)+"\n",
             "TODO.md":"\n".join(out+detail)+"\n"},len(entries)
 
+def office_plan(kind,ko):
+    """A draft workflow, without scanning business documents for tasks or personal data."""
+    draft={
+        "accounting":("회계 대사표와 차이 목록 작성","Prepare reconciliation and exception list"),
+        "reporting":("지표와 출처를 붙여 보고서 작성","Draft report with metrics and sources"),
+        "legal":("조항별 변경표와 검토 질문 작성","Draft clause comparison and review questions"),
+        "medical":("기록 시계열과 미확인 목록 작성","Draft record timeline and flag discrepancies"),
+        "general":("업무 양식에 맞춰 초안 작성","Prepare the requested working draft"),
+    }[kind]
+    def tr(a,b):
+        return a if ko else b
+    skill="office-"+kind
+    status=tr("# 업무 상태\n\n절차만 준비했습니다. 원본 대조와 승인이 남았습니다.",
+              "# Work status\n\nWorkflow prepared. Source checks and approval are pending.")
+    tasks=[(tr("자료와 사용 범위 확인","Confirm inputs and scope"),
+            tr("대상 기간, 원본 버전, 공유 범위와 승인자를 확인한다.","Confirm period, source version, permitted use and approver."),
+            tr("대상과 권한 확인","Scope and permissions confirmed")),
+           (tr(*draft),tr("허용된 작업본에 초안을 작성한다.","Draft using permitted inputs."),
+            tr("출처와 예외를 표시한 초안","Draft with source references and exceptions")),
+           (tr("독립 검토","Independent review"),
+            tr("원문, 수치, 누락과 불확실성을 대조한다.","Cross-check facts, values, omissions and uncertainty."),
+            tr("정정 내역과 미결 사항 확인","Corrections and open questions recorded")),
+           (tr("담당자 승인 판단","Owner sign-off"),
+            tr("검토본과 미결 사항을 확인한다. 자동 발송하지 않는다.","Review the draft and open issues. Do not send automatically."),
+            tr("판단 주체와 승인 또는 반려 근거","Decision maker and evidence of acceptance or rejection"))]
+    out=[MARK,tr("# 업무 절차","# Office workflow"),"","[STATUS](STATUS.md)","",
+         tr("| ID | 작업 | 상태 | 담당 | 범위 칸 | 선행 ID | 다음 행동 | 완료 기준 | 근거 | 승인 조건 | 갱신일 |",
+            "| ID | Task | Status | Owner | Scope | Depends on | Next | Acceptance | Evidence | Approval | Updated |"),
+         "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for i,(title,nxt,accept) in enumerate(tasks,1):
+        state="Ready" if i==1 else "Backlog" if i<4 else "Blocked"
+        owner=tr("담당자","Owner") if i==4 else tr("검토자","Reviewer") if i==3 else tr("에이전트","Agent")
+        gate=tr("사람의 판단 필요","Owner decision required") if i==4 else ""
+        evidence=tr("판단 대기","Awaiting decision") if i==4 else tr("검증 전","Unverified")
+        dep=f"DOC-{i-1}" if i>1 else ""
+        out.append(f"| [DOC-{i}](#doc-{i}) | {title} | {state} | {owner} | {skill} | {dep} | {nxt} | {accept} | {evidence} | {gate} | {date.today().isoformat()} |")
+    for i,(_,nxt,accept) in enumerate(tasks,1):
+        out.extend(["",f"## DOC-{i}","",f"{skill} · {nxt} {accept}"])
+    return {"TODO.md":"\n".join(out)+"\n","STATUS.md":MARK+"\n"+status+"\n\n[TODO](TODO.md)\n",
+            "README.md":MARK+"\n\n[TODO](TODO.md) · [STATUS](STATUS.md)\n"},len(tasks)
+
+
 def prepare(root, paths, args, api):
     explicit = args.init
     opening = args.board in ("ensure","serve")
@@ -247,7 +290,8 @@ def prepare(root, paths, args, api):
         raise ValueError("No project marker. Use --init at the intended project root.")
     boundary(root)
     skip = {x.lower() for x in api["SKIP_DIRS"]} | EXCLUDE
-    files = inventory(root,skip)
+    office=getattr(args,"office",None)
+    files = inventory(root,skip,office)
     other = existing(root, files)
     if other:
         paths["todo"] = other
@@ -281,7 +325,10 @@ def prepare(root, paths, args, api):
             raise ValueError("Invalid kanban.json")
         if "source" in settings:
             code = api["language"](settings["source"])
-    output, count = render(root,files,api,code.startswith("ko"))
+    if office and any(p.parent in (root,directory) and p.name.lower() in
+                      ("pending.md","history.md","journal.md","completed.md") for p in files):
+        raise ValueError("Check existing task history before starting a new office workflow.")
+    output,count=office_plan(office,code.startswith("ko")) if office else render(root,files,api,code.startswith("ko"))
     missing = [name for name in output if not (directory/name).exists()]
     if args.dry_run:
         print("Preview",", ".join(missing),count,"candidates")
@@ -311,4 +358,4 @@ def prepare(root, paths, args, api):
                         raise ValueError("Document target changed during initialization.")
     finally:
         lock.unlink(missing_ok=True)
-    print("docs-canon init:",", ".join(created),count,"Backlog. Verify candidates against project evidence.")
+    print("docs-canon init:",", ".join(created),count,"office steps. Confirm inputs before drafting." if office else "Backlog. Verify candidates against project evidence.")

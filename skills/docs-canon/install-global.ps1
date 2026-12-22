@@ -13,7 +13,7 @@ $source = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 if ($Doctor -and ($InstallTools -or $EnableGlobalRules)) {
     throw '-Doctor는 설치나 지침 변경과 함께 사용할 수 없습니다.'
 }
-foreach ($name in 'SKILL.md', 'scripts\doctor.py', 'scripts\check_docs.py', 'scripts\board_chat.py', 'scripts\claude_statusline.py', 'scripts\board_chat.html', 'scripts\test_board_chat.py', 'scripts\init_project.py', 'scripts\test_init_project.py', 'scripts\board_flow.py', 'scripts\board_flow.html', 'scripts\test_board_flow.py', 'scripts\board_queue.py', 'scripts\queue_cli.py', 'scripts\queue_store.py', 'scripts\board_queue.html', 'scripts\test_board_queue.py') {
+foreach ($name in 'SKILL.md', 'scripts\doctor.py', 'scripts\check_docs.py', 'scripts\board_chat.py', 'scripts\claude_statusline.py', 'scripts\board_chat.html', 'scripts\test_board_chat.py', 'scripts\init_project.py', 'scripts\test_init_project.py', 'scripts\board_flow.py', 'scripts\board_flow.html', 'scripts\test_board_flow.py', 'scripts\board_queue.py', 'scripts\queue_cli.py', 'scripts\queue_store.py', 'scripts\board_queue.html', 'scripts\test_board_queue.py', 'scripts\skill_intake.py', 'scripts\test_skill_intake.py', 'references\office.md', 'references\office\office-accounting.md', 'references\office\office-general.md', 'references\office\office-legal.md', 'references\office\office-medical.md', 'references\office\office-reporting.md') {
     $file = Get-Item -LiteralPath (Join-Path $source $name) -ErrorAction SilentlyContinue
     if (-not $file -or $file.PSIsContainer -or -not $file.Length) {
         throw "스킬 패키지가 불완전합니다. 누락 파일 — $name"
@@ -197,7 +197,7 @@ if ($source.TrimEnd('\') -ine $target.TrimEnd('\')) {
 $adapterSkill = @"
 ---
 name: docs-canon
-description: 저장소 작업을 착수·재개·완료·보류하며 TODO·PENDING·완료 이력·작업 카드의 상태를 기록하거나, README·AGENTS·STATUS·설계·검증 문서 정본을 고칠 때 사용한다. docs-canon -init, sync/check/init/doctor, 칸반 전용 AI 대화와 사용자가 지정한 에이전트 간 구현·검토 연계에도 적용한다. 기록할 것이 없는 일회성 질문·코드 설명, 저장소와 무관한 일반 문서·PDF 작성에는 사용하지 않는다.
+description: 저장소 작업을 착수·재개·완료·보류하며 TODO·PENDING·완료 이력·작업 카드의 상태를 기록하거나, README·AGENTS·STATUS·설계·검증 문서 정본을 고칠 때 사용한다. docs-canon -init, sync/check/init/doctor, 칸반 전용 AI 대화와 사용자가 지정한 에이전트 간 구현·검토 연계에도 적용한다. 회계 대사·보고서·법률 문서·의료 기록 등 사무 업무의 다단계 작성·대조·검토·승인 추적과 업무별 스킬 탐색·연결에도 적용한다. 추적이 필요 없는 단발성 질문과 단순 변환은 제외한다.
 ---
 
 # docs-canon 진입점
@@ -264,8 +264,8 @@ if ($EnableGlobalRules) {
     $line = [Environment]::NewLine
     $block = @(
         $start,
-        '저장소에서 작업을 착수·재개·완료·보류하거나 TODO·PENDING·완료 이력·정본 문서를 고칠 때 설치된 `docs-canon` 스킬을 따른다.',
-        '로컬 프로젝트 작업 착수·재개 시 TODO가 없어도 docs-canon의 scripts/check_docs.py에 프로젝트 루트와 --board ensure를 주어 칸반을 열고 주소를 알린다. 같은 세션에서도 새 변경 작업마다 이를 실행해 꺼진 보드를 다시 켜고, 중단된 일괄 작업은 자동 재개하지 않는다. 작업에 필요한 스킬은 착수 때 점검하고 docs-canon의 관련 스킬 개선 기준에 따라 보완하거나 없으면 프로젝트에 신설한다. 기존 탭을 재사용하며 원격·CI·조회 전용·명시적 비활성화는 제외한다. docs-canon -init 요청은 --init --board ensure로 처리한다. 초기화 시 현재 에이전트가 구현과 문서를 대조해 상태와 근거 있는 작업 후보를 기록한다. 사용자가 구현·검토 연계를 지정한 경우 docs-canon의 자동 검토 절차에 따라 구현·자체 검증 후 --handoff로 검토 의견을 받아 대조하고 반영 결과를 알린다.',
+        '저장소나 지정된 사무 업무 폴더에서 작업을 착수·재개·완료·보류하거나 TODO·PENDING·완료 이력·정본 문서를 고칠 때 설치된 `docs-canon` 스킬을 따른다.',
+        '로컬 프로젝트 작업 착수·재개 시 TODO가 없어도 docs-canon의 scripts/check_docs.py에 프로젝트 루트와 --board ensure를 주어 칸반을 열고 주소를 알린다. 같은 세션에서도 새 변경 작업마다 이를 실행해 꺼진 보드를 다시 켜고, 중단된 일괄 작업은 자동 재개하지 않는다. 개발·사무 업무의 착수와 재개 시 docs-canon의 스킬 탐색 절차로 로컬 후보를 찾고, 부족하면 공식 사이트와 공개 커뮤니티에서만 검색해 검토한 스킬을 해당 업무와 단계에 연결한다. 남은 공백만 보완하거나 신설한다. 문서 작성·수정에는 humanize를 기본 적용하고 원문·수치·인용과 지정 양식을 보존한다. 사용자가 지정한 새 사무 폴더는 일반 초기화에 앞서 --init --office <유형> --board ensure로 준비하고 원문·식별정보를 외부 검색에 쓰지 않는다. 기존 탭을 재사용하며 원격·CI·조회 전용·명시적 비활성화는 제외한다. docs-canon -init 요청은 --init --board ensure로 처리한다. 초기화 시 현재 에이전트가 구현과 문서를 대조해 상태와 근거 있는 작업 후보를 기록한다. 사용자가 구현·검토 연계를 지정한 경우 docs-canon의 자동 검토 절차에 따라 구현·자체 검증 후 --handoff로 검토 의견을 받아 대조하고 반영 결과를 알린다.',
         '칸반 사용 시 같은 검사기의 --translations로 추가 문서 요청을 확인한다. 관리 대상으로 선택한 언어만 원본을 보존하며 갱신하고 완료 전에 다시 검사한다.',
         '프로젝트의 더 엄격한 규칙이 우선이며, 이 지침은 삭제·커밋·푸시·배포 권한을 새로 부여하지 않는다.',
         $end
