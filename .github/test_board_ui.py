@@ -398,6 +398,52 @@ def relay_and_archive(browser, url, locale, project):
     page.close()
 
 
+def linked_conversation(browser, url, locale, link, info, proof):
+    from urllib.request import build_opener, ProxyHandler
+    origin = runpy.run_path(str(SCRIPTS / "board_origin.py"))
+    opener = build_opener(ProxyHandler({}))
+    ref = "01234567-1234-1234-1234-0123456789ab"
+    def hook(kind,text,reference=ref):
+        event = dict(vendor="claude",id=reference,kind=kind,text=text)
+        assert origin["notify"](opener,url,info["project"],info["chatNonce"],link,event)
+    hook("UserPromptSubmit","Message from the app")
+    page = browser.new_page(locale=locale, viewport={"width":1280,"height":900})
+    errors=[]
+    page.on("pageerror",lambda error:errors.append(str(error)))
+    prevent_delivery(page,errors)
+    page.goto(url+"#chat="+proof)
+    find=page.locator
+    expect(find(".card").first).to_be_visible()
+    find("#chatProject").click()
+    expect(find("#talkMode")).to_have_value("origin")
+    expect(find("#vendor")).to_have_value("claude")
+    expect(find("#sessionRef")).to_be_hidden()
+    expect(find("#refLabel")).to_be_hidden()
+    expect(find("#chatLog .mine .messageText")).to_have_text("Message from the app")
+    expect(find("#idleConfirmed")).to_be_disabled()
+    find("#message").fill("draft only")
+    expect(find("#send")).to_be_disabled()
+    find("#exitChat").click()
+    hook("Stop","Answer from the app")
+    find("#chatProject").click()
+    expect(find("#chatLog .answer")).to_contain_text("Answer from the app")
+    expect(find("#message")).to_have_value("draft only")
+    find("#idleConfirmed").check()
+    find("#creditsOff").check()
+    find("#consent").check()
+    expect(find("#send")).to_be_enabled()
+    find("#exitChat").click()
+    hook("UserPromptSubmit","New session","f"+ref[1:])
+    find("#chatProject").click()
+    expect(find("#chatLog .mine .messageText")).to_have_text("New session")
+    expect(find("#message")).to_have_value("")
+    expect(find("#consent")).not_to_be_checked()
+    find("#talkMode").select_option("isolated")
+    expect(find("#chatLog .mine")).to_have_count(0)
+    assert not errors, errors
+    page.close()
+
+
 def main():
     with sync_playwright() as pw:
         for engine in (pw.chromium, pw.firefox, pw.webkit):
@@ -450,6 +496,7 @@ def trial(engine, locale):
                 try:
                     exercise(browser, url + "#chat=" + proof, locale)
                     relay_and_archive(browser, url + "#chat=" + proof, locale, project)
+                    linked_conversation(browser,url,locale,link,info,proof)
                     print(engine.name, "board checks passed", flush=True)
                 finally:
                     browser.close()

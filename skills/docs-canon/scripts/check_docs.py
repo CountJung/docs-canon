@@ -1668,7 +1668,7 @@ def running_card(chat, cards, identity):
     return work_signal(identity, cards)
 
 
-def ensure_board(root, paths, port, show=True, force=False, action="ensure"):
+def ensure_board(root, paths, port, show=True, force=False, action="ensure", app_event=None):
     import json
     import time
     from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -1698,7 +1698,31 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure"):
             pass
         return None
 
+    def link_app(url, state):
+        if (action != "ensure" or state.get("build") != build or not state.get("chatNonce")
+                or board_option(identity, "no-origin")
+                or any(os.environ.get(k) for k in ("CI", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY",
+                                                    "DOCS_CANON_NO_BOARD", "DOCS_CANON_NO_CHAT"))):
+            return
+        event = app_event
+        if not event:
+            bindings = [(name, os.environ.get(key)) for name, key in
+                        (("codex","CODEX_THREAD_ID"), ("claude","CLAUDE_CODE_SESSION_ID")) if os.environ.get(key)]
+            if len(bindings) != 1:
+                return
+            vendor, reference = bindings[0]
+            if vendor != "codex" and board_project({"cwd":str(Path.cwd())}, os.environ) != root:
+                return
+            event = dict(vendor=vendor, id=reference)
+        try:
+            module = chat_module()
+            if module["ORIGIN"]["notify"](opener, url, identity, state["chatNonce"], module["link_key"], event):
+                print("프로젝트 대화 연결 · "+event["vendor"])
+        except (ValueError, OSError, KeyError, ImportError):
+            pass  # An unavailable or different project's session must not prevent opening a board.
+
     def announce(url, state, label):
+        link_app(url,state)
         if state.get("version") != BOARD_VERSION and state.get("build")!=build:
             print(f"기존 보드 버전이 다릅니다. 작성한 답변을 보관한 뒤 --board stop, --board ensure 순으로 실행하세요. {url}")
             return 0
@@ -1745,6 +1769,10 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure"):
             if state.get("build")==build or not state.get("version"):
                 break
     found.sort(key=lambda pair: (pair[1].get("build")!=build, not bool(pair[1].get("build"))))
+    if app_event and app_event.get("kind") in ("Stop","AfterAgent"):
+        if found:
+            link_app(address(found[0][0]), found[0][1])
+        return 0
     handover = None
     for candidate, state in found:
         url = address(candidate)
@@ -1816,6 +1844,7 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure"):
                     time.sleep(.1)
                     continue
                 if handover and handover.get("tab") and not handover.get("suspended") and not force:
+                    link_app(url,state)
                     print(f"Docs Canon 칸반 갱신 · 열린 탭 유지 {url}")
                     return 0
                 return announce(url, state, "준비")
@@ -2177,6 +2206,39 @@ def serve_board(root, paths, port):
 
         def do_POST(self):
             nonlocal upgrading, dispatching
+            if self.path == "/board-origin":
+                if (not chat or not chat.key or self.headers.get("Origin") or self.headers.get("Referer")
+                        or self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}"
+                        or board_option(identity, "no-origin")):
+                    self.send_error(403)
+                    return
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < size <= 65536:
+                        raise ValueError()
+                    body = self.rfile.read(size)
+                    key = module["link_key"]("origin:"+identity, chat.nonce)
+                    sign = module["ORIGIN"]["signature"]
+                    if re.fullmatch(b"[0-9a-f]{32}",body):
+                        self.send_data("text/plain", sign(key, b"server:"+body))
+                        return
+                    if not secrets.compare_digest(self.headers.get("X-Origin-Proof","").encode(),
+                                                  sign(key,b"bind:"+body).encode()):
+                        raise ValueError()
+                    with lock:
+                        if upgrading:
+                            raise ValueError()
+                        dispatching += 1
+                    try:
+                        chat.connect(json.loads(body),root)
+                    finally:
+                        with lock:
+                            dispatching -= 1
+                except (module["Refused"], ValueError, TypeError, OSError, KeyError, RecursionError):
+                    self.send_data("text/plain","skip")
+                    return
+                self.send_data("text/plain","ok")
+                return
             if self.path == "/board-open":
                 if (self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}"
                         or self.headers.get("Origin") or self.headers.get("Referer")):
@@ -2324,7 +2386,12 @@ def serve_board(root, paths, port):
                     else:
                         result=chat.flow.handle(data,card,self.headers.get("X-Board-View"))
                 else:
-                    result = chat.handle(data, current)
+                    if board_option(identity,"no-origin") and isinstance(data,dict) and data.get("mode")=="origin":
+                        raise module["Refused"]("session")
+                    if board_option(identity,"no-origin") and isinstance(data,dict) and data.get("action")=="origin":
+                        result={"linked":False}
+                    else:
+                        result = chat.handle(data, current)
             except module["Refused"] as exc:
                 result = {"refused": str(exc)}
             except (KeyError, ValueError, TypeError, RecursionError):
@@ -2936,16 +3003,8 @@ def board_project(data, env):
         return None
     # A nested README or source file must not redirect a repository session.
     roots = (cwd, *cwd.parents)
-    boundary = next((p for p in roots if (p/".git").exists()), None)
-    if boundary is None:
-        # In a non-Git project docs/TODO.md still belongs to the parent project.
-        for candidate in roots:
-            if candidate == Path.home() or candidate == candidate.parent:
-                break
-            if (candidate/"docs/TODO.md").is_file() and any(
-                    (candidate/p).is_file() for p in ("AGENTS.md","README.md","CLAUDE.md","GEMINI.md")):
-                boundary = candidate
-                break
+    import runpy
+    boundary = runpy.run_path(str(Path(__file__).resolve().with_name("board_origin.py")))["project_boundary"](cwd)
     for root in ((boundary,) if boundary else roots):
         if root == Path.home() or root == root.parent:
             break
@@ -2963,20 +3022,44 @@ def board_project(data, env):
     return None
 
 
-def board_session_start(work=False):
-    """세션 시작 시 작업 경로만 읽고 대화 내용이나 설정은 기록하지 않는다."""
+def board_session_start(work=False, vendor=None):
+    """Only typed application events may include user and final assistant text."""
     import json
     try:
         event=json.loads(sys.stdin.buffer.read(1024*1024).decode("utf-8-sig"))
-        if work and isinstance(event,dict) and event.get("hook_event_name") in ("UserPromptSubmit","BeforeAgent"):
+        if vendor == "agy" and isinstance(event,dict) and "hookEventName" in event:
+            ref = event.get("conversationId")
+            if not ref or event.get("rootConversationId") not in (None,"",ref):
+                raise ValueError("Not a top-level conversation")
+            name = event.get("hookEventName")
+            if name == "Stop" and (not event.get("fullyIdle") or event.get("terminationReason")!="NO_TOOL_CALL"):
+                raise ValueError("Unconfirmed completion")
+            if name in ("SessionStart","PreInvocation") and event.get("lastUserInput"):
+                name = "BeforeAgent"
+            event=dict(event,session_id=ref,hook_event_name=name,prompt=event.get("lastUserInput"))
+        kind = event.get("hook_event_name") if isinstance(event,dict) else None
+        if work and (kind in ("UserPromptSubmit","BeforeAgent") or
+                     vendor and kind in ("Stop","AfterAgent")):
             event=dict(event,hook_event_name="SessionStart")
         root = board_project(event, os.environ)
         if root:
             checker = Path(__file__).resolve()
+            extra, options = [], dict(stdin=subprocess.DEVNULL)
+            # Untyped legacy hooks never pass a prompt. Typed hooks whitelist public fields.
+            if vendor and isinstance(event.get("session_id"),str):
+                item = dict(vendor=vendor,id=event["session_id"],kind=kind if work and kind!="SessionStart" else "bind")
+                if item["kind"] != "bind":
+                    field = {"Stop":"last_assistant_message","AfterAgent":"prompt_response"}.get(kind,"prompt")
+                    item["text"] = event.get(field)
+                    if vendor != "codex" and not isinstance(item["text"],str):
+                        # No public final answer in this event. Do not scan the transcript.
+                        raise ValueError("No public text")
+                extra = ["--app-input"]
+                options = dict(input=json.dumps(item, ensure_ascii=False).encode())
             subprocess.run([sys.executable, "-I", "-B", "-S", "-X", "utf8", str(checker),
-                            str(root), "--board", "ensure"], cwd=checker.parent,
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=12, check=False, creationflags=NO_WINDOW)
+                            str(root), "--board", "ensure", *extra], cwd=checker.parent,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options,
+                           timeout=16, check=False, creationflags=NO_WINDOW)
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
         pass
     print("{}")
@@ -3067,6 +3150,8 @@ def main(argv=None):
         return agent_relay(args[1:])
     if args[:1]==["--handoff"]:
         return agent_review(args[1:])
+    if len(args)==2 and args[0] in ("--session-start","--agent-work") and args[1] in ("codex","claude","agy"):
+        return board_session_start(args[0]=="--agent-work",args[1])
     if args in (["--session-start"],["--agent-work"]):
         return board_session_start(args==["--agent-work"])
     if hasattr(sys.stdout,"reconfigure"):
@@ -3096,6 +3181,8 @@ def main(argv=None):
                     help="--updated-id 대신 HEAD 대비 바뀐 상단 표 행의 ID를 자동으로 검사 (--changed 필요)")
     signal = ap.add_mutually_exclusive_group()
     signal.add_argument("--working-id", metavar="ID", help="Mark one In Progress card as executing for ten minutes")
+    ap.add_argument("--app-input",action="store_true",help=argparse.SUPPRESS)
+    ap.add_argument("--app-link",choices=("on","off"),help="Link the current app session on --board ensure")
     signal.add_argument("--work-end", metavar="ID", help="Clear this card's execution signal")
     ap.add_argument("--development-board",action="store_true",help="이 docs-canon 개발 저장소의 로컬 보드 사용")
     ap.add_argument("--board", choices=("serve", "ensure", "status", "stop", "markdown", "check"), help="작업 칸반 보기 또는 Markdown 출력")
@@ -3151,6 +3238,8 @@ def main(argv=None):
                     return 0
             if a.board=="ensure":
                 identity=board_identity(root,paths)
+                if a.app_link:
+                    board_option(identity, "no-origin", a.app_link=="off")
                 local=root/"skills/docs-canon/scripts/check_docs.py"
                 if a.development_board:
                     if local.resolve()!=Path(__file__).resolve() or not (root/".git").exists():
@@ -3179,7 +3268,13 @@ def main(argv=None):
             if a.board == "serve":
                 return serve_board(root, paths, a.port)
             if a.board in ("ensure", "status", "stop"):
-                return ensure_board(root, paths, a.port, not a.no_open, a.open, a.board)
+                event = None
+                if a.app_input:
+                    import json
+                    event = json.loads(sys.stdin.buffer.read(65537).decode("utf-8-sig"))
+                    if not isinstance(event,dict):
+                        raise ValueError("Invalid app event")
+                return ensure_board(root, paths, a.port, not a.no_open, a.open, a.board, event)
             data = board_snapshot(root, paths, options=language_settings(root, paths, override=a.lang))
             if a.board == "check":
                 for group, name in BOARD_COLUMNS:

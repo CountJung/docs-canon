@@ -15,7 +15,7 @@ LICENSE.md assets/MASTER_PLAN.md
 references/check.md references/task-list.md references/work-hygiene.md references/office.md
 SKILL.md README.md install-global.ps1 install-global.sh
 scripts/check_docs.py scripts/check_copies.py scripts/doctor.py
-scripts/board_context.py scripts/board_translate.py scripts/board_translate.html scripts/test_board_extensions.py
+scripts/board_context.py scripts/board_origin.py scripts/board_translate.py scripts/board_translate.html scripts/test_board_extensions.py
 scripts/board_chat.py scripts/claude_statusline.py scripts/board_chat.html scripts/test_board_chat.py scripts/init_project.py scripts/test_init_project.py scripts/board_flow.py scripts/board_flow.html scripts/test_board_flow.py scripts/board_queue.py scripts/queue_cli.py scripts/queue_store.py scripts/board_queue.html scripts/test_board_queue.py
 scripts/skill_intake.py scripts/test_skill_intake.py references/office/office-accounting.md references/office/office-general.md references/office/office-legal.md references/office/office-medical.md references/office/office-reporting.md
 scripts/board_scope.py scripts/board_files.js scripts/board_images.py scripts/test_board_images.py

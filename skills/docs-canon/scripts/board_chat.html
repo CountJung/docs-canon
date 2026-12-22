@@ -48,7 +48,9 @@
 #chat .row{gap:8px}
 #chat .chat-top,#compose{flex-shrink:0}
 #chat #pasteLast{font-size:12px;padding:5px 9px;margin-bottom:5px}
-#chat button[hidden]{display:none}
+#chat button[hidden],#chat #refLabel[hidden],#chat.appChat :is(.chatModes,#modelHelp,#vendorLabel,#vendor){display:none}
+#chat.appChat #sessionStatus{margin:6px 0 0;color:#305c67;font-size:13px}
+#chat.appChat #desktopPane:has(#idleConfirmed:disabled) label{display:none}
 @media(max-height:590px){#chatLog{min-height:100px}#chat[open]{overflow-y:auto}}
 #chatScope{display:block;color:#486378;font-size:13px;overflow-wrap:anywhere;margin:4px 0 14px}
 #chat label{font-size:14px;font-weight:500;margin:0}
@@ -373,8 +375,12 @@ historyButton.onclick=async()=>{
  }catch{if(ticket===recordSeq)entries.textContent=tr("기록을 열지 못했습니다. 카드와 연결을 확인하세요.","Check the card and connection, then retry.")}
 };
 const talk=$("talkMode"),sharing=$("shareContext"),idle=$("idleConfirmed"),reference=$("sessionRef");
+let app=null,opening=0,projectMode="";
+const fromApp=()=>talk.value==="origin";
 say("talkLabel","대화 방식","Conversation");
 for(const [key,name] of [["isolated",tr("독립 대화","Isolated")],["saved",tr("이 대화 이어가기 · 이 PC에 저장","Continue · save on this device")],["desktop",tr("앱의 세션 ID로 이어가기","Resume via app session ID")]])talk.add(new Option(name,key));
+const originOption=new Option(tr("원본 앱 대화","Current app session"),"origin");
+originOption.hidden=originOption.disabled=true;talk.add(originOption);
 say("savedSummary","전달할 대화와 프로젝트 메모 확인","Review saved context");
 say("noteLabel","이 프로젝트에서 이 에이전트가 참고할 메모","Project note for this assistant");
 say("saveNote","메모 저장","Save note");
@@ -382,14 +388,21 @@ say("shareLabel","최근 12문답을 로컬에 저장하고 메모와 최근 문
 say("refLabel","공식 CLI로 이어갈 수 있는 세션 ID","Session ID supported by the official CLI");
 say("idleLabel","내 세션이 유휴 상태이며 기존 맥락과 새 메시지를 함께 사용하는 데 동의합니다.","My session is idle. Continue with its existing context and my new message.");
 function resetMemory(){
- $("chatHint").textContent=talk.value==="saved"?tr("이 PC에 최근 12문답 저장 · Ctrl+Enter","Last 12 saved locally · Ctrl+Enter"):
+ $("chatHint").textContent=fromApp()?tr("원본 앱과 같은 세션 · Ctrl+Enter","Same app session · Ctrl+Enter"):
+   talk.value==="saved"?tr("이 PC에 최근 12문답 저장 · Ctrl+Enter","Last 12 saved locally · Ctrl+Enter"):
    talk.value==="desktop"?tr("유휴 세션에 이어서 전송 · Ctrl+Enter","Continue an idle session · Ctrl+Enter"):
    tr("최근 12문답은 표시용 · Ctrl+Enter","Last 12 for display only · Ctrl+Enter");
  sharing.checked=idle.checked=consent.checked=credits.checked=false;
- $("savedPane").hidden=talk.value!=="saved";$("desktopPane").hidden=talk.value!=="desktop";
+ $("savedPane").hidden=talk.value!=="saved";$("desktopPane").hidden=talk.value!=="desktop"&&!fromApp();
+ reference.hidden=$("refLabel").hidden=fromApp();
+ $("clearChat").hidden=fromApp();box.classList.toggle("appChat",fromApp());
  reference.value=$("projectNote").value=$("savedPreview").textContent=$("sessionStatus").textContent="";
 }
-talk.onchange=()=>{resetMemory();changeRoom()};
+talk.onchange=()=>{
+ if(fromApp()&&app)vendor.value=app.vendor;
+ if(room==="board")projectMode=talk.value;
+ changeRoom();
+};
 sharing.onchange=idle.onchange=()=>{consent.checked=false;buttons()};
 const validRef=()=>/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(reference.value);
 reference.oninput=()=>{
@@ -660,6 +673,7 @@ function buttons(){
  talk.disabled=!!active||sending||!!state?.busy;
  sharing.disabled=idle.disabled=$("projectNote").disabled=$("saveNote").disabled=model.disabled;
  reference.disabled=talk.disabled;
+ if(fromApp())idle.disabled=idle.disabled||!state?.originIdle;
  if(talk.value!=="isolated")pair.disabled=true;
  relay.disabled=talk.value!=="isolated"||model.disabled||!state?.relayLimit;
  const steps=relay.checked?relaySteps():[];
@@ -679,10 +693,10 @@ function buttons(){
  hint.classList.toggle("bad",tooLong);
  if(tooLong)hint.textContent=(input.dataset.from?input.dataset.from+" · ":"")+tr("전송 전에 입력을 3,200자 이내로 줄여 주세요. ","Shorten to 3,200 characters before sending. ")+input.value.length+" / 3200";
  else if(!hint.hidden)hint.textContent=tr("가져온 답변 · ","Replies from ")+input.dataset.from+tr(" · 입력창 전체를 검토하세요."," · Check the entire draft.");
- $("send").disabled=(talk.value==="saved"&&(!sharing.checked||$("projectNote").value!==(state?.note||"")))||
+ $("send").disabled=(fromApp()&&(!state?.originIdle||!idle.checked))||(talk.value==="saved"&&(!sharing.checked||$("projectNote").value!==(state?.note||"")))||
    (talk.value==="desktop"&&(!idle.checked||!validRef()))||model.disabled||!model.value||tooLong||(!custom.hidden&&!roleText())||!input.value.trim()||!consent.checked||incomplete||(relay.checked&&(relay.disabled||!route.length))||(withClaude&&!credits.checked)||!healthy||roomChanged();
  $("clearChat").disabled=!state?.turns.length||sending||state.busy;
- vendor.disabled=sending||relay.checked||!!(state?.total&&state?.busy);input.readOnly=sending||!!active;
+ vendor.disabled=fromApp()||sending||relay.checked||!!(state?.total&&state?.busy);input.readOnly=sending||!!active;
  $("pasteLast").hidden=!state?.turns.at(-1)?.reply;
  $("pasteLast").disabled=input.readOnly;
  $("creditRow").hidden=!withClaude;
@@ -706,7 +720,7 @@ function replyActions(reply,origin){
     notice(tr("대상 초안이 깁니다. 필요한 부분만 복사하세요.","The other draft is long. Copy the relevant part."),true);return
    }
    const source=names.get(origin);
-   if(id!==vendor.value){vendor.value=id;changeRoom()}
+   if(id!==vendor.value){if(fromApp())talk.value="isolated";vendor.value=id;changeRoom()}
    input.value=(input.value?input.value+"\n\n":"")+reply;
    input.dataset.from=sources(input.dataset.from,source);
    credits.checked=consent.checked=false;buttons();
@@ -757,13 +771,15 @@ function paintChat(){
    log.append(result);
    continue;
   }
-  line(false,t.reply,t.model,t.role,true,null,t.reported);
+  if(t.reply)line(false,t.reply,t.model,t.role,true,null,t.reported);
   for(const step of t.exchange||[])line(false,step.reply,step.model,step.role,true,step,step.reported);
  }
  if(state.question){line(true,state.question);if(state.part)line(false,state.part,state.model,state.role)}
  if(!log.childElementCount){
   const intro=node("div","","intro");
-  intro.append(node("b",tr("메시지로만 대화합니다","Text conversation only")),document.createTextNode(tr("공식 프로그램에 역할과 입력 내용만 보냅니다. 받은 답변은 다른 대상의 입력창에 넣고 검토한 뒤 보낼 수 있습니다.","Only your role and message go to the official client. You can put a reply in another assistant’s editor and review it before sending.")));log.append(intro)
+  if(fromApp())intro.textContent=tr("연결된 앱에서 첫 문답을 기다리고 있습니다.","Waiting for the first exchange from the linked app.");
+  else intro.append(node("b",tr("메시지로만 대화합니다","Text conversation only")),document.createTextNode(tr("공식 프로그램에 역할과 입력 내용만 보냅니다. 받은 답변은 다른 대상의 입력창에 넣고 검토한 뒤 보낼 수 있습니다.","Only your role and message go to the official client. You can put a reply in another assistant’s editor and review it before sending.")));
+  log.append(intro)
  }
  if(bottom||reset||state.total&&state.phase==="done")log.scrollTop=log.scrollHeight;
  reset=false;
@@ -781,6 +797,7 @@ function paintChat(){
  else if(state.phase==="checking")notice(tr("구독 확인 중…","Checking subscription…"));
  else if(state.phase==="waiting")notice(tr("답변을 기다리는 중…","Waiting for response…"));
  else if(state.busy)notice(state.turn?tr("이 탭의 다른 대화에서 응답 대기 중입니다. 여기서 중단할 수 있습니다.","Another chat in this tab is active. Stop it here."):alerts.busy);
+ else if(fromApp())notice(state.originIdle?tr("같은 세션으로 이어갈 수 있습니다.","Ready to continue this session."):tr("원본 앱의 응답을 기다리고 있습니다.","Waiting for the app to finish."));
  else if(state.phase==="done")notice(tr("답변을 받았습니다.","Reply received."));
  else notice(tr("이전 대화는 전송 대상에서 제외됩니다. 계정 변경 전 탭을 닫으세요.","No automatic history. Close this tab before switching accounts."));
 }
@@ -799,6 +816,11 @@ async function followCheck(target,started,turn){
   }catch{return}
  }
 }
+function pollOrigin(){
+ if(!box.open||!fromApp()||stopped||leaving||sending)return;
+ if(document.hidden||!healthy){timer=setTimeout(pollOrigin,5000);return}
+ request("state");
+}
 async function request(action,extra={}){
  const token=++seq,key=tracked;
  clearTimeout(timer);
@@ -812,6 +834,7 @@ async function request(action,extra={}){
  try{
   const target={vendor:vendor.value,card:room,stamp,mode:talk.value};
   if(talk.value==="desktop"&&validRef())target.reference=reference.value;
+  if(fromApp())target.origin=app?.origin;
   const response=await chatPost({action,...target,rev:state?.rev,turn:state?.turn,...extra});
   if(!dispatch&&token!==seq)return;
   if(response.status===403){if(token===seq){state=null;notice(alerts.link,true)}return}
@@ -821,6 +844,10 @@ async function request(action,extra={}){
   if(fresh.cancelled){state=null;sending=false;await request("state");return}
   if(fresh.refused){
    if(dispatch)pending.delete(key);
+   if(fromApp()&&["stale","session"].includes(fresh.refused)){
+    consent.checked=idle.checked=credits.checked=false;state=null;log.replaceChildren();
+    $("sessionStatus").textContent=tr("연결이 바뀌었습니다. 대화를 닫고 다시 여세요.","Session changed. Close and reopen chat.");
+   }
    if(fresh.refused==="stale"&&(action==="cancel"||!state?.turn))state=null;
    notice(alerts[fresh.refused]||alerts.failed,true);return
   }
@@ -828,6 +855,15 @@ async function request(action,extra={}){
    if(state?.rev!==fresh.rev||state?.noteRev!==fresh.noteRev)sharing.checked=consent.checked=false;
    $("projectNote").value=fresh.note||"";
    $("savedPreview").textContent=(fresh.prior||[]).map(t=>t.question+"\n"+t.answer).join("\n\n")||tr("전달할 이전 대화 없음","No prior turns to send");
+  }
+  if(fromApp()){
+   if(action==="state"&&state&&state.rev===fresh.rev&&!fresh.busy&&!state.busy&&state.phase===fresh.phase&&!fresh.error){
+    timer=setTimeout(pollOrigin,12000);return
+   }
+   if(state?.rev!==fresh.rev||!fresh.originIdle)consent.checked=idle.checked=credits.checked=false;
+   $("sessionStatus").textContent=names.get(app.vendor)+" · …"+app.label+" · "+
+     (fresh.originIdle?tr("최근 문답 12개까지 표시 · 앱에서 새 답변이 안 보이면 세션을 다시 여세요.","Last 12 exchanges · Reopen the app session if replies are missing."):
+      tr("앱 작업 중 또는 종료 확인 전 · 읽기 전용","App active or completion unconfirmed · Read only"));
   }
   if(talk.value==="desktop")$("sessionStatus").textContent=fresh.matched?tr("응답 세션 ID 확인됨","Response session ID verified"):tr("앱에서 사용 중인 대화는 닫고 연결하세요. 응답 ID 미확인.","Close active sessions first. No verified response ID.");
   if(!!state?.turn!==!!fresh.turn)load();
@@ -851,6 +887,7 @@ async function request(action,extra={}){
   }
   paintChat();
   if(state.busy)timer=setTimeout(()=>request("state"),850);
+  else if(fromApp())timer=setTimeout(pollOrigin,12000);
  }catch{if(token===seq){state=null;notice(alerts.offline,true)}}
  finally{
   if(dispatch)dispatch.waiting=false;
@@ -869,7 +906,7 @@ function changeRoom(){
  saveDraft();
  chooser.value=vendor.value;model.replaceChildren();showQuota();localClaude();
  resetMemory();
- tracked=room+":"+vendor.value+(talk.value==="isolated"?"":":"+talk.value);
+ tracked=room+":"+vendor.value+(talk.value==="isolated"?"":":"+talk.value)+(fromApp()?":"+app.origin:"");
  const draft=drafts.get(tracked),assigned=roles.get(tracked);
  role.value=assigned?.choice||"";custom.value=assigned?.text||"";custom.hidden=role.value!=="custom";
  input.dataset.from=draft?.from||"";
@@ -881,13 +918,27 @@ function changeRoom(){
  $("consentText").textContent=singleConsent();
  log.replaceChildren();notice(tr("로컬 대화 확인 중…","Loading local history…"));request("state");
 }
-function openChat(card,target,text){
+async function openChat(card,target,text){
  if(sending){raiseWindow(box,true);return}
  if(stopped||!healthy||card&&stale)return;
+ const attempt=++opening;
+ let link=null;
+ if(!card&&proof){
+  try{
+   const res=await chatPost({action:"origin",card:"board",vendor:chooser.value});
+   if(res.ok){const info=await res.json();if(info.linked&&names.has(info.vendor))link=info}
+  }catch{}
+ }
+ if(attempt!==opening||sending||stopped||!healthy)return;
+ app=link;
+ originOption.hidden=originOption.disabled=!app;
+ if(app)originOption.textContent=tr("원본 앱 대화","Current app session")+" · "+names.get(app.vendor)+" · …"+app.label;
+ if(!card)talk.value=app&&(!projectMode||projectMode==="origin")?"origin":(projectMode&&projectMode!=="origin"?projectMode:"isolated");
+ else if(fromApp())talk.value="isolated";
  closeRecord();historyButton.hidden=!card;
  room=card?.chatKey||"board";stamp=card?.chatStamp||"";
  $("chatScope").textContent=data.project+"  /  "+(card?card.id:tr("프로젝트","Project"));
- vendor.value=card?(target?.vendor||"codex"):chooser.value;
+ vendor.value=card?(target?.vendor||"codex"):fromApp()?app.vendor:chooser.value;
  showWindow(box,$("chatHeading"),tr("대화","Chat")+(card?" · "+card.id:""));
  changeRoom();
  if(card){
@@ -915,13 +966,14 @@ $("pasteLast").onclick=()=>{
  input.value=value;consent.checked=false;buttons();input.focus();input.setSelectionRange(value.length,value.length);
 };
 $("exitChat").onclick=()=>box.close();
-box.onclose=()=>{if(box.open)return;closeRecord();++seq;clearTimeout(timer);saveDraft();tracked="";input.value="";log.replaceChildren();state=null;sending=false};
+box.onclose=()=>{if(box.open)return;++opening;closeRecord();++seq;clearTimeout(timer);saveDraft();tracked="";input.value="";log.replaceChildren();state=null;sending=false};
 $("abort").onclick=()=>request("cancel");
 $("clearChat").onclick=()=>{if(confirm(tr("이 대화의 로컬 문답을 지우고 새로 시작할까요?","Clear this local conversation and start again?")))request("new")};
 $("compose").onsubmit=async e=>{
  e.preventDefault();buttons();if($("send").disabled)return;
  const data={confirmed:true,model:model.value,role:roleText(),includedOnly:vendor.value,creditsOff:credits.checked,message:input.value};
  if(talk.value==="saved")Object.assign(data,{shareContext:sharing.checked,noteRev:state.noteRev});
+ if(fromApp())data.idleConfirmed=idle.checked;
  if(talk.value==="desktop")Object.assign(data,{reference:reference.value,idleConfirmed:idle.checked});
  sharing.checked=idle.checked=false;
  if(pair.checked)data.partner={vendor:partner.value,model:otherModel.value,role:reviewRole.value.trim(),confirmed:true,includedOnly:partner.value,creditsOff:credits.checked};

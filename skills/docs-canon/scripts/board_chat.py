@@ -24,6 +24,7 @@ MODELS = {
 }
 VENDORS = tuple(MODELS)
 CONTEXT = runpy.run_path(str(Path(__file__).resolve().with_name("board_context.py")))
+ORIGIN = runpy.run_path(str(Path(__file__).resolve().with_name("board_origin.py")))
 STATUS = runpy.run_path(str(Path(__file__).resolve().with_name("claude_statusline.py")))
 IMAGES = runpy.run_path(str(Path(__file__).resolve().with_name("board_images.py")))
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -329,7 +330,7 @@ def stop_process(proc):
             proc.wait(timeout=2)
 
 
-def run_call(job, cwd, args, payload="", authorize=False):
+def run_call(job, cwd, args, payload="", authorize=False, snapshot=None):
     """Single request, bounded output and deadline. Stdin is never a command line."""
     job.check()
     with subprocess.Popen([job.exe, *args], cwd=cwd, env=environment(), stdin=subprocess.PIPE,
@@ -338,7 +339,7 @@ def run_call(job, cwd, args, payload="", authorize=False):
         job.proc = proc
         try:
             job.check()
-            if authorize and job.vendor == "codex":
+            if (authorize or snapshot) and job.vendor == "codex":
                 def rpc(n, method, params):
                     item = {"method": method, "params": params}
                     if n:
@@ -348,22 +349,29 @@ def run_call(job, cwd, args, payload="", authorize=False):
                     if not n:
                         return
                     for _ in range(80):
-                        value = json.loads(proc.stdout.readline(262144))
+                        value = json.loads(proc.stdout.readline(1048576 if snapshot else 262144))
                         if value.get("id") == n:
                             if "error" in value:
                                 raise Refused("login")
                             return value["result"]
                     raise Refused("login")
-                rpc(1, "initialize", {"clientInfo": {"name": "docs_canon_board", "version": "1.5.0"}})
+                init = {"clientInfo": {"name": "docs_canon_board", "version": "1.5.0"}}
+                if snapshot:
+                    init["capabilities"] = {"experimentalApi": True}
+                rpc(1, "initialize", init)
                 rpc(None, "initialized", {})
-                codex_plan(rpc(2, "account/read", {"refreshToken": False}),
-                           rpc(3, "account/rateLimits/read", {}), job)
+                result = None
+                if snapshot:
+                    result = ORIGIN["read_codex"](rpc, *snapshot, guarded_text)
+                else:
+                    codex_plan(rpc(2, "account/read", {"refreshToken": False}),
+                               rpc(3, "account/rateLimits/read", {}), job)
                 proc.stdin.close()
                 try:
                     proc.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     stop_process(proc)
-                return
+                return result
             proc.stdin.write(payload.encode("utf-8"))
             proc.stdin.close()
             if authorize:
@@ -428,6 +436,7 @@ class Turn:
         self.relay = ()
         self.position = 0
         self.external = ""
+        self.verify_origin = None
         self.context = None
         self.seed_only = False
         self.reported = ""
@@ -487,6 +496,8 @@ class Turn:
                     args = CONTEXT["resume_args"](self.vendor, args, self.external)
                 if attachments:
                     args, payload = image_request(self.vendor, empty, args, payload, attachments)
+                if self.verify_origin:
+                    self.verify_origin(self)
                 run_call(self, empty, args, payload)
                 self.check()
         finally:
@@ -609,6 +620,23 @@ def review_once(sender, spec, task, deliverable):
     return guarded_text(reviewer.answer, MAX_OUT)
 
 
+def codex_snapshot(reference, root):
+    """Read the named local thread without starting, resuming or sending a turn."""
+    job = Turn("codex")
+    job.exe = executable("codex")
+    timer = threading.Timer(7, job.cancel)
+    timer.daemon = True
+    timer.start()
+    try:
+        with tempfile.TemporaryDirectory() as empty:
+            return run_call(job, empty, ["app-server", "--disable", "hooks"],
+                            snapshot=(reference, root))
+    except Exception:
+        raise Refused("session") from None
+    finally:
+        timer.cancel()
+
+
 class BoardChat:
     def __init__(self, project):
         self.project = project
@@ -625,12 +653,96 @@ class BoardChat:
         self.probe_at = {}
         self.flow = None
         self.rooms = {}
+        self.origin = None
         self.memory = CONTEXT["Memory"](self.private, project, Refused)
         self.translator = None
         try:
             self.key = link_key(project, self.nonce, True)
         except (ValueError, OSError):
             self.key = ""
+
+    def connect(self, event, root):
+        """Only the authenticated local launcher can bind a new session."""
+        if not isinstance(event, dict) or event.get("vendor") not in VENDORS:
+            raise Refused("session")
+        vendor = event["vendor"]
+        reference = CONTEXT["external_id"](event.get("id"), Refused)
+        kind = event.get("kind", "bind")
+        if kind not in ("bind", "UserPromptSubmit", "BeforeAgent", "Stop", "AfterAgent"):
+            raise Refused("session")
+        with self.lock:
+            previous = self.origin
+            same = previous and (vendor, reference) == (previous.vendor, previous.reference)
+            if self.closed or kind in ("Stop", "AfterAgent") and not same:
+                raise Refused("busy")
+            if not same:
+                self.origin = None
+            link = previous if same else ORIGIN["Origin"](vendor, reference)
+            if vendor != "codex":
+                self.connect_attempt = None
+                # An unrelated board job must not swallow a foreground start or stop.
+                if kind != "bind":
+                    link.hook(kind, event.get("text"), guarded_text)
+                link.created = time.monotonic()
+                self.origin = link
+                self.origin_root = root
+                return
+            attempt = self.connect_attempt = object()
+        with link.refresh:
+            snapshot = codex_snapshot(reference, root)
+            with self.lock:
+                if (self.closed or self.connect_attempt is not attempt
+                        or self.origin is not (previous if same else None)):
+                    raise Refused("stale")
+                link.update(*snapshot)
+                link.created = time.monotonic()
+                self.origin = link
+                self.origin_root = root
+
+    def linked(self, data):
+        link = self.origin
+        if not link or time.monotonic()-link.created > 8*3600:
+            raise Refused("session")
+        if data.get("vendor") != link.vendor or data.get("origin") != link.key:
+            raise Refused("stale")
+        return link
+
+    def refresh_origin(self, data):
+        with self.lock:
+            link = self.linked(data)
+            if link.vendor != "codex" or self.busy():
+                return
+            root = self.origin_root
+        with link.refresh:
+            with self.lock:
+                if self.busy() or (data.get("action") != "send" and time.monotonic()-link.checked < 10):
+                    return
+                rev = link.rev
+                hint = link.hint
+            if hint and data["action"] == "state" and ORIGIN["revision_hint"](hint[0]) == hint:
+                return
+            snapshot = codex_snapshot(link.reference, root)
+            with self.lock:
+                if self.origin is link and link.rev == rev and not self.busy():
+                    link.update(*snapshot)
+
+    def verify_resume(self, job):
+        """Subscription checks can take time. Re-read the target just before resume."""
+        link = job.origin
+        with link.refresh:
+            with self.lock:
+                if self.closed or self.origin is not link or link.rev != job.origin_rev:
+                    raise Refused("stale")
+                root = self.origin_root
+            snapshot = codex_snapshot(link.reference, root) if link.vendor == "codex" else None
+            with self.lock:
+                job.check()
+                if self.closed or self.origin is not link or link.rev != job.origin_rev:
+                    raise Refused("stale")
+                if snapshot:
+                    link.update(*snapshot)
+                if not link.idle or link.rev != job.origin_rev or time.monotonic()-link.created > 8*3600:
+                    raise Refused("stale")
 
     def authorized(self, key):
         return bool(self.key and hmac.compare_digest(key.encode(), self.key.encode()))
@@ -669,7 +781,13 @@ class BoardChat:
             item = {"user":question, "reply":job.answer, "model":job.model, "role":job.role, "reported":job.reported}
             with self.lock:
                 job.check()
-                if job.context:
+                if getattr(job, "origin", None):
+                    guarded_text(job.answer, MAX_OUT)
+                    if (self.origin is not job.origin or self.origin.rev != job.origin_rev
+                            or not getattr(job, "session_matched", False)):
+                        raise Refused("session")
+                    self.origin.update(turns + [item], True)
+                elif job.context:
                     guarded_text(job.answer, MAX_OUT)
                     self.memory.save(job.vendor, room[2], job.context["rev"], (turns+[item])[-12:])
                 else:
@@ -774,7 +892,7 @@ class BoardChat:
             raise Refused("invalid")
         vendor, card, action = (data.get(k) for k in ("vendor", "card", "action"))
         if (vendor not in VENDORS or not isinstance(card, str)
-                or not re.fullmatch(r"board|[0-9a-f]{64}", card) or action not in ("state", "activity", "send", "relay", "cancel", "new", "note", "usage", "usage-state")):
+                or not re.fullmatch(r"board|[0-9a-f]{64}", card) or action not in ("state", "origin", "activity", "send", "relay", "cancel", "new", "note", "usage", "usage-state")):
             raise Refused("invalid")
         session = data.get("session")
         if not isinstance(session, str) or not re.fullmatch("[a-f0-9]{32}", session):
@@ -794,7 +912,21 @@ class BoardChat:
                 raise Refused("invalid")
             return self.query_usage(vendor)
         mode = data.get("mode", "isolated")
-        if mode not in ("isolated", "saved", "desktop"):
+        if action == "origin":
+            with self.lock:
+                link = self.origin
+                if (self.closed or card != "board" or not link
+                        or time.monotonic()-link.created > 8*3600):
+                    return {"linked": False}
+                return dict(linked=True, vendor=link.vendor, origin=link.key,
+                            label=link.reference[-8:])
+        if mode == "origin":
+            if action == "send" and (data.get("confirmed") is not True or data.get("idleConfirmed") is not True):
+                raise Refused("consent")
+            if card != "board" or action not in ("state", "send", "cancel") or "reference" in data:
+                raise Refused("invalid")
+            self.refresh_origin(data)
+        if mode not in ("isolated", "saved", "desktop", "origin"):
             raise Refused("invalid")
         if mode != "isolated" and (action == "relay" or "partner" in data):
             raise Refused("invalid")
@@ -811,12 +943,22 @@ class BoardChat:
         with self.lock:
             if self.closed:
                 raise Refused("offline")
+            if (mode == "desktop" and action == "send" and self.origin and not self.origin.idle and
+                    (vendor, room[-1]) == (self.origin.vendor, self.origin.reference)):
+                raise Refused("session")
             if action == "activity":
                 if card == "board" or not self.flow:
                     raise Refused("invalid")
                 return dict(activity=self.flow.activity(card))
             rev, turns = self.rooms.get(room, ("new", []))
             memory = {}
+            if mode == "origin":
+                link = self.linked(data)
+                room += (link.key,)
+                rev, turns = link.rev, link.turns
+                memory = dict(originIdle=link.idle)
+                if action == "send" and (not link.idle or data.get("idleConfirmed") is not True):
+                    raise Refused("consent")
             if mode == "saved" and action != "cancel":
                 memory = self.memory.snapshot(vendor, card)
                 rev, turns = memory.pop("rev"), memory.pop("turns")
@@ -866,6 +1008,11 @@ class BoardChat:
                                              data.get("shareContext") is not True):
                         raise Refused("consent")
                     self.job = Turn(vendor, model_id(vendor, chosen))
+                    if mode == "origin":
+                        self.job.origin = link
+                        self.job.origin_rev = link.rev
+                        self.job.verify_origin = self.verify_resume
+                        reference = link.reference
                     self.job.external = reference
                     self.job.writing = self.writing
                     if mode == "saved":

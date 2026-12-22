@@ -146,6 +146,173 @@ class BoardExtensions(unittest.TestCase):
         self.assertFalse(call("state")["prior"])
         self.assertEqual([], context.recent([dict(user="sample", reply="."*6100)]))
 
+    def test_current_thread_excludes_tools_media_secrets_and_incomplete_answers(self):
+        rows = [
+            dict(status="interrupted", completedAt=None, items=[
+                dict(type="userMessage", content=[dict(type="text",text="pending"),dict(type="image",url="private-image")]),
+                dict(type="agentMessage", phase="commentary",text="private-progress")]),
+            dict(status="completed", completedAt=10, items=[
+                dict(type="userMessage",content=[dict(type="text",text="hello")]),
+                dict(type="commandExecution",output="private-output"),
+                dict(type="agentMessage",phase="final_answer",text="password=private-secret")])]
+        turns, idle = chat.ORIGIN["transcript"](rows,chat.guarded_text)
+        self.assertFalse(idle)
+        self.assertEqual(turns,[{"user":"hello","reply":"[…]"},{"user":"pending","reply":""}])
+        self.assertTrue(chat.ORIGIN["transcript"](rows[1:],chat.guarded_text)[1])
+        self.assertEqual(len(chat.ORIGIN["transcript"](rows*8,chat.guarded_text)[0]),12)
+
+    def test_thread_reader_verifies_project_and_id_before_reading_text(self):
+        self.home.joinpath("nested/.git").mkdir(parents=True)
+        for cwd,ref,extra in ((self.home.parent,"A",{}),(self.home/"nested","A",{}),
+                              (self.home,"B",{}),(self.home,"A",{"source":{"subAgent":{}}})):
+            def rpc(i,method,params):
+                self.assertEqual(method,"thread/read")
+                return dict(thread=dict(id=ref,cwd=str(cwd),**extra))
+            with self.assertRaises(ValueError):
+                chat.ORIGIN["read_codex"](rpc,"A",self.home,chat.guarded_text)
+
+    def test_typed_app_hook_forwards_only_the_current_public_message(self):
+        import contextlib, io, json, os
+        root = self.home/"demo"
+        (root/"docs").mkdir(parents=True)
+        (root/"docs/TODO.md").write_text("# Work",encoding="utf8")
+        (root/"README.md").write_text("# Demo",encoding="utf8")
+        ref = "01234567-1234-1234-1234-0123456789ab"
+        for vendor,event,text in (
+            ("claude", dict(session_id=ref,hook_event_name="UserPromptSubmit",prompt="hello"), "hello"),
+            ("claude", dict(session_id=ref,hook_event_name="Stop",last_assistant_message="final"), "final"),
+            ("agy",dict(conversationId=ref,hookEventName="PreInvocation",lastUserInput="hello"),"hello"),
+            ("agy",dict(conversationId=ref,hookEventName="Stop",fullyIdle=True),None),
+            ("agy",dict(conversationId=ref,rootConversationId="other",hookEventName="PreInvocation",
+                        lastUserInput="private"),None)):
+            with patch.dict(os.environ,{"DISPLAY":":0"},clear=True), patch("sys.stdin") as stream, \
+                    patch("subprocess.run") as run, contextlib.redirect_stdout(io.StringIO()):
+                stream.buffer=io.BytesIO(json.dumps(dict(event,cwd=str(root),tool_output="private")).encode())
+                docs.main(["--agent-work",vendor])
+                if text is None:
+                    run.assert_not_called()
+                else:
+                    payload=json.loads(run.call_args.kwargs["input"])
+                    self.assertEqual(payload["text"],text)
+                    self.assertEqual(payload["vendor"],vendor)
+                    self.assertNotIn("private",str(payload))
+                    self.assertNotIn(text,run.call_args.args[0])
+
+    def test_failed_replacement_does_not_expose_the_previous_session(self):
+        ref = "01234567-1234-1234-1234-0123456789ab"
+        data = dict(action="origin",vendor="codex",card="board",session="1"*32)
+        self.chat.connect(dict(vendor="claude",id=ref),self.home)
+        with patch.object(chat, "codex_snapshot", side_effect=chat.Refused("session")):
+            with self.assertRaises(chat.Refused):
+                self.chat.connect(dict(vendor="codex",id="f"+ref[1:]),self.home)
+        self.assertFalse(self.chat.handle(data,None)["linked"])
+
+        for vendor,kind in (("claude","UserPromptSubmit"),("agy","BeforeAgent")):
+            self.chat.connect(dict(vendor=vendor,id=ref),self.home)
+            with self.assertRaises(ValueError):
+                self.chat.connect(dict(vendor=vendor,id="f"+ref[1:],kind=kind,text=""),self.home)
+            self.assertFalse(self.chat.handle(data,None)["linked"])
+
+    def test_changed_session_or_new_app_turn_during_plan_check_prevents_resume(self):
+        ref = "01234567-1234-1234-1234-0123456789ab"
+        for switch in (True, False):
+            event = dict(vendor="codex",id=ref)
+            data = dict(vendor="codex",card="board",session="1"*32)
+            def check(job, cwd, args, payload="", authorize=False):
+                if switch:
+                    self.chat.connect(dict(vendor="claude",id=ref),self.home)
+                else:
+                    read.return_value=([dict(user="another question",reply="")],False,None)
+            with patch.object(chat,"codex_snapshot",return_value=([dict(user="done",reply="yes")],True,None)) as read, \
+                    patch.object(chat,"executable",return_value="unused"), patch.object(chat,"run_call",side_effect=check) as invoke:
+                self.chat.retry_at.clear()
+                self.chat.connect(event,self.home)
+                link = self.chat.origin
+                self.chat.handle(dict(data,action="send",mode="origin",origin=link.key,rev=link.rev,
+                                      message="new",includedOnly="codex",confirmed=True,idleConfirmed=True),None)
+                self.chat.worker.join(3)
+                self.assertEqual(self.chat.job.error,"stale")
+                self.assertEqual(invoke.call_count,1)
+                self.assertTrue(invoke.call_args.kwargs["authorize"])
+
+    def test_nested_document_project_rejected_and_opt_out_when_auto_disabled(self):
+        project=self.home/"project"
+        child=project/"smaller"
+        for folder in (project,child):
+            (folder/"docs").mkdir(parents=True)
+            (folder/"docs/TODO.md").write_text("# Work",encoding="utf8")
+            (folder/"README.md").write_text("# Project",encoding="utf8")
+        def rpc(i,method,params):
+            self.assertEqual(method,"thread/read")
+            return dict(thread=dict(id="A",cwd=str(child)))
+        with self.assertRaises(ValueError):
+            chat.ORIGIN["read_codex"](rpc,"A",project,chat.guarded_text)
+        with patch.object(docs,"board_identity",return_value=self.project):
+            docs.board_option(self.project,"no-auto",True)
+            self.assertEqual(docs.main([str(project),"--board","ensure","--app-link","off"]),0)
+            self.assertTrue(docs.board_option(self.project,"no-origin"))
+
+    def test_bound_session_requires_latest_idle_revision_and_same_project_room(self):
+        ref = "01234567-1234-1234-1234-0123456789ab"
+        data = dict(vendor="codex",card="board",session="1"*32)
+        link = dict(vendor="codex",id=ref)
+        def call(action, **kwargs):
+            return self.chat.handle(dict(data,action=action,**kwargs),lambda *args: True)
+        self.assertFalse(call("origin")["linked"])
+        seen = []
+        def respond(turn,prompt):
+            seen.append((turn.external,prompt))
+            turn.session_matched=True
+            turn.answer="app answer"
+        with patch.object(chat,"codex_snapshot",return_value=([dict(user="app question",reply="")],False,None)) as read:
+            self.chat.connect(link,self.home)
+            info = call("origin")
+            self.assertNotIn(ref,str(info))
+            data.update(mode="origin",origin=info["origin"])
+            rev = call("state")["rev"]
+            with self.assertRaisesRegex(chat.Refused,"invalid"):
+                call("state",card="a"*64)
+            with self.assertRaisesRegex(chat.Refused,"invalid"):
+                call("new")
+            with self.assertRaisesRegex(chat.Refused,"stale"):
+                call("state",vendor="claude")
+            args = dict(rev=rev,message="board question",includedOnly="codex",confirmed=True,idleConfirmed=True)
+            with self.assertRaisesRegex(chat.Refused,"consent"):
+                call("send",**args)
+            with self.assertRaisesRegex(chat.Refused,"session"):
+                call("send",mode="desktop",reference=ref,**args)
+            read.return_value=([dict(user="app question",reply="app reply")],True,None)
+            with self.assertRaisesRegex(chat.Refused,"stale"):
+                call("send",**args)
+            args["rev"]=call("state")["rev"]
+            with patch.object(chat.Turn,"run",respond):
+                call("send",**args)
+                self.chat.worker.join(3)
+            result = call("state")
+            self.assertTrue(result["matched"])
+            self.assertEqual(result["turns"][-1]["reply"],"app answer")
+            self.assertEqual(len(seen),1)
+            self.assertEqual(seen[0][0],ref)
+            self.assertNotIn("app question",seen[0][1])
+            self.chat.connect(dict(link,id="f"+ref[1:]),self.home)
+            with self.assertRaisesRegex(chat.Refused,"stale"):
+                call("state")
+
+    def test_app_hooks_keep_one_session_and_discard_late_stop(self):
+        for vendor,start,end in (("claude","UserPromptSubmit","Stop"),("agy","BeforeAgent","AfterAgent")):
+            event=dict(vendor=vendor,id="01234567-1234-1234-1234-0123456789ab")
+            self.chat.job = chat.Turn("codex")
+            for kind,value in ((start,"test"),(start,"test"),(end,"answer"),(end,"answer")):
+                self.chat.connect(dict(event,kind=kind,text=value),self.home)
+            self.assertEqual(self.chat.origin.turns,[dict(user="test",reply="answer")])
+            with self.assertRaises(chat.Refused):
+                self.chat.connect(dict(event,id="f"+event["id"][1:],kind=end,text="wrong"),self.home)
+            self.assertTrue(self.chat.origin.idle)
+            self.chat.job = None
+            self.chat.origin.created-=9*3600
+            self.assertFalse(self.chat.handle(dict(action="origin",card="board",session="1"*32,
+                                                   vendor=vendor),None)["linked"])
+
     def test_resume_flags_and_idle_consent(self):
         ref = "01234567-1234-1234-1234-0123456789ab"
         for vendor, original, expected in (
