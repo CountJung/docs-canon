@@ -1,5 +1,6 @@
 """Personal board workflows. Tools only produce proposals. File writes require local review."""
 import ast
+from contextlib import nullcontext
 import difflib
 import hashlib
 import json
@@ -47,7 +48,11 @@ def builtin(name="standard"):
     return {"nodes":nodes,"retries":2}
 
 
-def skill_files():
+def retryable(error):
+    return error not in ("limit","empty","rejected","scope","sensitive","stale","conflict")
+
+
+def skill_files(root=None):
     result={}
     for folder in (".claude",".agents",".codex"):
         base=Path.home()/folder/"skills"
@@ -56,6 +61,16 @@ def skill_files():
         for p in base.iterdir():
             if SKILL.fullmatch(p.name) and not linked(p) and (p/"SKILL.md").is_file() and not linked(p/"SKILL.md"):
                 result.setdefault(p.name,p/"SKILL.md")
+    if root:
+        for folder in (".agents",".claude",".github",".gemini"):
+            base=root/folder/"skills"
+            if not base.is_dir() or linked(base) or linked(base.parent) or base.resolve()!=base:
+                continue
+            for p in base.iterdir():
+                path=p/"SKILL.md"
+                if (SKILL.fullmatch(p.name) and not linked(p) and not linked(path)
+                        and path.is_file() and path.stat().st_nlink==1):
+                    result.setdefault(p.name,path)
     result["docs-canon"]=Path(__file__).resolve().parent.parent/"SKILL.md"
     return result
 
@@ -136,7 +151,7 @@ class Workflow(SHARING["Sharing"]):
         self.deny=api["Refused"]
         self.guard=api["guarded_text"]
         self.store=chat.private/"workflows"
-        self.skills=skill_files()
+        self.skills=skill_files(root)
         self.job=None
         self.uploads={}
         self.recent={}
@@ -144,6 +159,7 @@ class Workflow(SHARING["Sharing"]):
         self.closed=False
         self.alive=lambda view:True
         self.view_epochs={}
+        self.queue=None
 
     def need(self,ok,code="invalid"):
         if not ok:
@@ -183,6 +199,7 @@ class Workflow(SHARING["Sharing"]):
         return self.store/(scope+suffix+".json")
 
     def settings(self,card):
+        self.skills=skill_files(self.root)
         rev={}
         choices={}
         invalid=[]
@@ -297,6 +314,8 @@ class Workflow(SHARING["Sharing"]):
                 guides["docs-canon/"+n["kind"]]=SHARING["guidance"](n)
             elif name and name not in guides:
                 p=self.skills[name]
+                if p.is_relative_to(self.root):
+                    self.need(p.resolve()==p and p.stat().st_nlink==1,"skill")
                 self.need(not linked(p) and not linked(p.parent) and p.stat().st_size<=80000,"skill")
                 guides[name]=self.guard(p.read_text(encoding="utf-8-sig"),20000)
         hashes={name:hashlib.sha256(body).hexdigest() if body is not None else None for name,body in raw.items()}
@@ -312,8 +331,13 @@ class Workflow(SHARING["Sharing"]):
         return dict(key=key,automatic=automatic,suggestions=suggestions,task=task,spec=spec,card=data["card"],stamp=data["stamp"],label=card["id"],
                     rights=rights,assets=assets,derived=derived,files=data["files"],raw=raw,original=content.copy(),work=content,editable=editable,guides=guides)
 
-    def active(self):
+    retryable=staticmethod(retryable)
+
+    def single_active(self):
         return self.job and self.job["state"] in ("running","pausing","cancelling")
+
+    def active(self):
+        return (self.queue and self.queue.busy()) or self.single_active()
 
     def lock_project(self):
         self.store.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -524,7 +548,7 @@ class Workflow(SHARING["Sharing"]):
                     break
         except self.deny as exc:
             error=str(exc)
-            status="failed" if error in ("limit","empty","rejected","scope","sensitive","stale","conflict") else "paused"
+            status="paused" if retryable(error) else "failed"
             if error in ("login","timeout","quota","failed"):
                 with self.chat.lock:
                     self.chat.retry_at[j["spec"]["nodes"][j["index"]]["vendor"]]=time.monotonic()+60
@@ -537,10 +561,10 @@ class Workflow(SHARING["Sharing"]):
                     j["assets"].clear()
                 j.update(turn=None,state="cancelled" if j["cancel"] else status,error="" if j["cancel"] else error)
 
-    def apply(self,j,data):
+    def apply(self,j,data,leased=False):
         self.need(j["state"]=="approval" and data.get("apply") is True and
                   digest(self.diff(j))==data.get("diffKey"),"consent")
-        with self.lock_project():
+        with (nullcontext() if leased else self.lock_project()):
             self.check_files(j)
             writes=[]
             for name in j["editable"]:
@@ -580,6 +604,7 @@ class Workflow(SHARING["Sharing"]):
                 else:
                     j.update(state="approval",error="rolledback")
                 return
+            j["hashes"]={name:hashlib.sha256(new).hexdigest() for name,_,_,new in writes}
             j["error"]=""
             j["state"]="applied"
 
@@ -593,7 +618,7 @@ class Workflow(SHARING["Sharing"]):
         result["log"]=list(j["log"])
         result["applied"]=list(j["applied"])
         result["recovery"]=list(j["recovery"])
-        if not self.active() and j["state"]!="cancelled":
+        if not self.single_active() and j["state"]!="cancelled":
             result["diff"]=self.diff(j)
             result["diffKey"]=digest(result["diff"])
         return result
@@ -607,21 +632,25 @@ class Workflow(SHARING["Sharing"]):
         with self.chat.lock:
             # A stopped tab still sends heartbeats. Revoke its pending requests
             # even if the user restarts the tab before discovery returns.
+            if self.queue:
+                self.queue.away(view)
             self.view_epochs[view]=None
             if len(self.view_epochs)>128:
                 del self.view_epochs[next(iter(self.view_epochs))]
             j=self.job
-            if j and j["view"]==view and (self.active() or j["state"] in ("paused","approval")):
+            if j and j["view"]==view and (self.single_active() or j["state"] in ("paused","approval")):
                 self.cancel(j)
 
     def cancel(self,j):
-        j.update(cancel=True,state="cancelling" if self.active() else "cancelled")
+        j.update(cancel=True,state="cancelling" if self.single_active() else "cancelled")
         if j["turn"]:
             j["turn"].cancel()
-        elif not self.active():
+        elif not self.single_active():
             j["assets"].clear()
 
     def away(self,view):
+        if self.queue:
+            self.queue.away(view)
         self.view_epochs.pop(view,None)
         j=self.job
         if j and j["view"]==view:
@@ -717,7 +746,7 @@ class Workflow(SHARING["Sharing"]):
                     self.need(j["state"]=="running","stale")
                     j.update(pause=True,state="pausing")
                 elif action=="flow-cancel":
-                    self.need(self.active() or j["state"] in ("approval","paused"),"stale")
+                    self.need(self.single_active() or j["state"] in ("approval","paused"),"stale")
                     self.cancel(j)
                 elif action=="flow-resume":
                     self.need(j["state"]=="paused" and j["index"]<len(j["spec"]["nodes"]),"stale")
@@ -731,10 +760,12 @@ class Workflow(SHARING["Sharing"]):
             return {"run":self.view(j)}
 
     def shutdown(self):
+        if self.queue:
+            self.queue.shutdown()
         with self.chat.lock:
             self.closed=True
             self.uploads.clear()
-            if self.active():
+            if self.job and self.job["state"] in ("running","pausing","cancelling"):
                 self.job["cancel"]=True
                 if self.job.get("turn"):
                     self.job["turn"].cancel()

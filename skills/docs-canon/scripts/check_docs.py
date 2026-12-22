@@ -216,7 +216,7 @@ def work_table(lines):
     return [], 0
 
 
-def kanban_issues(root, todo, pending, histories):
+def kanban_issues(root, todo, pending, histories, verified=None):
     """Opt-in metadata check; neither a scheduler nor proof that a test ran."""
     if not todo.is_file():
         return []
@@ -278,6 +278,8 @@ def kanban_issues(root, todo, pending, histories):
                 continue
             satisfied = (before not in graph and before not in waiting
                          and has_closure(history.get(before, []), before))
+            if satisfied and verified is not None:
+                verified.add(before)
             if states[key] in active and not satisfied:
                 issues.append(f"{key}: 선행 {before} 완료 근거 없음 또는 열린 상태")
     # Kahn 순회: 재귀 깊이 제한 없이 순환으로 막힌 ID만 남긴다.
@@ -718,7 +720,7 @@ def find_registry(root,files,docs_dir):
         candidates.append(generated)
     return min(candidates,key=lambda p:len(unregistered(root,p,docs_dir,files))) if candidates else root/"AGENTS.md"
 
-BOARD_VERSION = "1.4.7"
+BOARD_VERSION = "1.5.0"
 
 
 def project_init():
@@ -1140,7 +1142,7 @@ def translation_report(root, paths, options, explicit, strict):
     return int(strict and failed)
 
 
-def board_paths(root, a):
+def board_paths(root, a, *, identify_only=False):
     directory = root / (a.docs_dir or "docs")
     paths = {"todo": root / a.todo if a.todo else directory / "TODO.md",
              "pending": root / a.pending if a.pending else directory / "PENDING.md"}
@@ -1154,7 +1156,7 @@ def board_paths(root, a):
             raise ValueError("칸반 입력은 저장소 안의 Markdown이어야 합니다.")
     if len({p.resolve() for p in paths.values()}) != 3:
         raise ValueError("TODO·PENDING·완료 이력은 서로 다른 파일을 지정하세요.")
-    if any(localized_file(p) for p in paths.values()):
+    if not identify_only and any(localized_file(p) for p in paths.values()):
         raise ValueError("A translation cannot be a canonical task document.")
     return paths
 
@@ -1256,11 +1258,14 @@ def snapshot_cards(docs, issues):
     warnings.extend(issues)
     affected = {line.partition(":")[0] for line in issues}
     for c in cards.values():
-        if c["group"] == "ready" and (c["id"] in affected or c["id"] + ":todo:" + c["anchor"] in cards or
+        if c["group"] in ("ready","active","review") and (c["id"] in affected or c["id"] + ":todo:" + c["anchor"] in cards or
                                       c["id"]+":pending" in cards or
                                       any(line.startswith("선행 순환") and c["id"] in task_ids(line) for line in issues)):
-            c["group"] = "waiting"
-            c["status"] += " · 선행 또는 범위 확인 필요"
+            relevant=[line for line in issues if line.startswith(c["id"]+":")]
+            c["dependencyOnly"]=bool(relevant and c["deps"] and all("완료 근거 없음 또는 열린 상태" in line for line in relevant))
+            if c["group"]=="ready":
+                c["group"] = "waiting"
+                c["status"] += " · 선행 또는 범위 확인 필요"
     # Only explicit terminal headings, not mentions inside old results.
     history_lines = visible(docs["history"]).splitlines()
     heading_status = re.compile(r"\((Done|완료|Cancelled|취소)\)\s*$", re.I)
@@ -1329,7 +1334,8 @@ def board_snapshot(root, paths, git_state=None, options=None):
                 in_section = bool(re.match(r"^#{1,4}\s+(현재 상태|현재 현황|진행 현황|Current status)\s*$", row, re.I))
             elif in_section and row.strip():
                 overview.append(board_text(row))
-    issues = kanban_issues(root, selected["todo"], selected["pending"], [selected["history"]])
+    verified=set()
+    issues = kanban_issues(root, selected["todo"], selected["pending"], [selected["history"]],verified)
     results, warnings, done = snapshot_cards(docs, issues)
     translated = {}
     if views:
@@ -1391,7 +1397,7 @@ def board_snapshot(root, paths, git_state=None, options=None):
         c["instruction"] = "\n".join(lines)
         c["chatStamp"] = chat_digest(c)
     return {"project": root.name, "branch": branch, "revision": revision, "dirty": dirty,
-            "cards": results, "language": options, "warnings": [tr(w) for w in warnings], "historyCount": len(done), "overview": "\n".join(overview)}
+            "verifiedDependencies": sorted(verified), "cards": results, "language": options, "warnings": [tr(w) for w in warnings], "historyCount": len(done), "overview": "\n".join(overview)}
 
 
 def append_board_card(cards, warnings, key, source, group, status, title, scope, nxt, owner, update, anchor):
@@ -1467,11 +1473,11 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure"):
         if state.get("version") != BOARD_VERSION:
             print(f"기존 보드 버전이 다릅니다. 작성한 답변을 보관한 뒤 --board stop, --board ensure 순으로 실행하세요. {url}")
             return 0
-        if show and (force or not state.get("tab")):
+        if show and (force or state.get("suspended") or not state.get("tab")):
             try:
                 with opener.open(url + "board-open", data=b"", timeout=1) as reply:
                     allowed = reply.read(16) == b"open"
-                if allowed or force:
+                if allowed or (force and not state.get("suspended")):
                     address = url
                     if state.get("chatNonce"):
                         try:
@@ -1487,7 +1493,7 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure"):
                             raise OSError()
                     label += " · 브라우저 열기 요청"
                 else:
-                    label += " · 열기 요청 진행 중"
+                    label += " · 기존 탭 재시작 요청" if state.get("suspended") else " · 열기 요청 진행 중"
             except (OSError, ValueError):
                 label += " · 자동 열기 실패, 주소를 직접 여세요"
         elif show:
@@ -1497,7 +1503,8 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure"):
 
     ports = [port]
     if port == 8765:
-        ports.append(18000 + int(identity[:6], 16) % 20000)
+        fallback=18000 + int(identity[:6], 16) % 20000
+        ports.extend((fallback,fallback+1))
     for candidate in ports:
         url = f"http://127.0.0.1:{candidate}/"
         state = health(url)
@@ -1507,7 +1514,7 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure"):
             print(f"Docs Canon {state.get('version', 'legacy')} · {root.name} · {url}")
             return 0
         if action == "stop":
-            with opener.open(url, timeout=2) as response:
+            with opener.open(Request(url,headers={"X-Board-Client":"terminal","X-Board-Project":identity}), timeout=2) as response:
                 html = response.read(128*1024).decode("utf-8",errors="ignore")
             token = re.search(r'name="board-control" content="([a-zA-Z0-9_-]+)"', html)
             if not token or f'project="{identity}"' not in html or not health(url):
@@ -1711,6 +1718,7 @@ def board_page(root, options):
         if workflow.is_file():
             panel += workflow.read_text(encoding="utf-8").replace(
                 "/* board-files */",workflow.with_name("board_files.js").read_text(encoding="utf-8"))
+            panel+=workflow.with_name("board_queue.html").read_text(encoding="utf-8")
     return (page.replace("</body>", panel + "</body>").replace("__LOCALE__", options["selected"])
             .replace("__GROUPS__", json.dumps([(key, tr(name)) for key, name in BOARD_COLUMNS])))
 
@@ -1729,6 +1737,9 @@ def serve_board(root, paths, port):
     last = {"launch": float("-inf")}
     tabs = {}
     departed = {}
+    suspended=set()
+    waking=set()
+    terminals=set()
 
     def active_tab(view="", remove=False, check_only=False):
         now = time.monotonic()
@@ -1736,6 +1747,9 @@ def serve_board(root, paths, port):
             for key in list(tabs):
                 if now-tabs[key] >= 150:
                     del tabs[key]
+                    suspended.discard(key)
+                    terminals.discard(key)
+                    waking.discard(key)
             if check_only:
                 return view in tabs
             if remove:
@@ -1744,6 +1758,9 @@ def serve_board(root, paths, port):
                 if len(departed) > 128:
                     del departed[next(iter(departed))]
                 tabs.pop(view, None)
+                terminals.discard(view)
+                suspended.discard(view)
+                waking.discard(view)
                 if not tabs:
                     last["launch"] = float("-inf")
             elif view in departed:
@@ -1768,6 +1785,9 @@ def serve_board(root, paths, port):
         if source.is_file():
             chat.flow = runpy.run_path(str(source))["Workflow"](root,paths,chat,module)
             chat.flow.alive=lambda view:active_tab(view,check_only=True)
+            queue_module=runpy.run_path(str(source.with_name("board_queue.py")))
+            chat.flow.queue=queue_module["Queue"](chat.flow,lambda:board_snapshot(root,paths,("","",False)),task_ids,
+                                               lambda:board_git_state(root)[:2])
     except (ImportError, OSError):
         pass
 
@@ -1794,15 +1814,29 @@ def serve_board(root, paths, port):
                         self.send_error(503, "Cannot refresh Git status.")
                         return
                     data = board_snapshot(root, paths, state, self.options())
-                    if chat and chat.flow and self.headers.get("X-Board-Restart")=="1":
-                        chat.flow.resume_view(self.headers.get("X-Board-View",""))
+                    if self.headers.get("X-Board-Restart")=="1":
+                        view=self.headers.get("X-Board-View","")
+                        with lock:
+                            suspended.discard(view)
+                            waking.discard(view)
+                        if chat and chat.flow:
+                            chat.flow.resume_view(view)
                 except (ValueError, OSError):
                     self.send_error(503, "Task documents are not readable.")
                     return
                 self.send_data("application/json", json.dumps(data, ensure_ascii=False))
             elif route == "/board-health":
-                self.send_data("application/json", json.dumps({"protocol":2, "version":BOARD_VERSION, "project":identity, "tab":active_tab(), "chatNonce":chat.nonce if chat else ""}))
+                active_tab()
+                with lock:
+                    visible=tabs.keys()-terminals
+                    opened=bool(visible)
+                    asleep=opened and suspended.issuperset(visible)
+                self.send_data("application/json", json.dumps({"protocol":2, "version":BOARD_VERSION, "project":identity, "tab":opened, "suspended":asleep, "chatNonce":chat.nonce if chat else ""}))
             elif route == "/":
+                # Local controls must remain reachable while task files are being replaced.
+                if self.headers.get("X-Board-Client")=="terminal" and self.headers.get("X-Board-Project")==identity:
+                    self.send_data("text/html",f'<meta name="board-control" content="{control}" project="{identity}">')
+                    return
                 try:
                     page = board_page(root, self.options()).replace("__BOARD_CONTROL__", control)
                 except (ValueError, OSError):
@@ -1840,7 +1874,10 @@ def serve_board(root, paths, port):
                     return
                 with lock:
                     now = time.monotonic()
-                    allowed = now - last["launch"] > 6
+                    visible=tabs.keys()-terminals
+                    if visible and not waking and suspended.issuperset(visible):
+                        waking.add(next(iter(visible)))
+                    allowed = not waking and now - last["launch"] > 6
                     if allowed:
                         last["launch"] = now
                 self.send_data("text/plain", "open" if allowed else "wait")
@@ -1878,11 +1915,22 @@ def serve_board(root, paths, port):
                     self.send_error(400)
                     return
                 if self.path=="/board-suspend":
+                    with lock:
+                        if view in tabs:
+                            suspended.add(view)
+                            waking.discard(view)
                     if chat and chat.flow:
                         chat.flow.stop_view(view)
                     self.send_data("text/plain", "ok")
                     return
                 remaining = active_tab(view, remove=self.path != "/board-alive")
+                with lock:
+                    if self.path=="/board-alive" and self.headers.get("X-Board-Client")=="terminal" and view in tabs:
+                        terminals.add(view)
+                    wake=view in waking
+                if wake:
+                    self.send_data("text/plain","wake")
+                    return
                 if self.path!="/board-alive" and chat and chat.flow:
                     with chat.lock:
                         chat.flow.away(view)
@@ -1925,7 +1973,13 @@ def serve_board(root, paths, port):
                         items=board_snapshot(root,paths,read_git(True),options)["cards"]
                         rows=[v for v in items if v["chatKey"]==key]
                         return rows[0] if len(rows)==1 and rows[0]["chatStamp"]==stamp else None
-                    result=chat.flow.handle(data,card,self.headers.get("X-Board-View"))
+                    if str(data.get("action","")).startswith("queue-") and chat.flow.queue:
+                        try:
+                            result=chat.flow.queue.handle(data,self.headers.get("X-Board-View"))
+                        except queue_module["STORE"]["JournalError"] as exc:
+                            result={"refused":"database-"+str(exc)}
+                    else:
+                        result=chat.flow.handle(data,card,self.headers.get("X-Board-View"))
                 else:
                     result = chat.handle(data, current)
             except module["Refused"] as exc:
@@ -1981,7 +2035,8 @@ BOARD_HTML = r"""<!doctype html>
 <meta name="board-control" content="__BOARD_CONTROL__"><title>작업 칸반</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f4f6f9;color:#152942;font:15px/1.52 "Segoe UI","Malgun Gothic",sans-serif;overflow-wrap:anywhere}
-main,.top{width:min(1540px,94%);margin:auto}header{background:#132c41;color:white}.top,.row,.tools,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+:root{--board-width:calc(100% - min(6%,48px))}
+main,.top{width:var(--board-width);margin:auto}header{background:#132c41;color:white}.top,.row,.tools,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .top{padding:19px 0}.logo{display:flex;gap:4px;align-items:flex-start;background:#154d57;padding:10px;border-radius:8px;margin-right:4px}.logo i{background:#79ecce;width:6px;height:23px;border-radius:4px}.logo i:nth-child(2){height:14px}.logo i:last-child{height:19px}
 h1,h2,h3,p,dl{margin:0}h1{font-size:21px;letter-spacing:-.5px}h2{font-size:17px}h3{font-size:16px}small,.muted,dt{font-size:13px;color:#506278}
 header small,#sync{color:#c1d8e9;font-size:13px}.space{flex:1}button,input,select,textarea{font:inherit;color:inherit;border:1px solid #c5cfdb;background:#fff;border-radius:8px;padding:8px 12px;max-width:100%}
@@ -1998,6 +2053,11 @@ button,select,summary{cursor:pointer}button{font-size:14px;font-weight:600}butto
 .fold-toggle[aria-expanded=true]::before{transform:rotate(45deg) translate(-1px,-1px)}
 .lane-toggle{width:100%;font:inherit;color:inherit;background:transparent;border-color:transparent;padding:9px 5px}
 .lane-toggle:hover{background:#ffffff75;color:inherit;border-color:currentColor}
+@media(min-width:1024px){
+ .lane-cards:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr));gap:10px}
+ .lane-cards .card+.card{margin-top:0}
+ .lane-cards .card{min-width:0;align-self:stretch;display:flex;flex-direction:column;align-items:stretch}
+}
 .lane-cards{padding-top:4px}.lane:has(.lane-toggle[aria-expanded=false]){padding-bottom:0}
 #steps{margin-bottom:10px}#steps .fold-toggle{margin:5px 0;width:100%}
 .decision{--tone:#9a4507;background:#faebd8}.active{--tone:#075995;background:#e0edf9}.ready,.done{--tone:#11675c;background:#dfeeea}.review{--tone:#6d4796;background:#ebe7f7}.waiting{--tone:#973b42;background:#f4e6e9}
@@ -2345,10 +2405,10 @@ async function load(fresh=false,restarting=false){
     if(restarting){location.reload();return false}
     throw Error("locale");
    }
-   data=next;paint();prior=text;
+   data=next;paint();prior=text;window.updateQueueCards?.();
   }
   healthy=true;$("error").textContent="";
-  window.syncRoom?.();
+  window.syncRoom?.();window.syncQueue?.();
   if(modal.open&&(changed||recovered)){
    const match=current();
    stale=!match||JSON.stringify(match)!==JSON.stringify(selected);
@@ -2432,7 +2492,8 @@ window.addEventListener("pagehide",e=>{
  post(stopped?"/board-release":"/board-away").catch(()=>{});
 });
 // A stopped tab can resume. Keep its lease without reading task data or starting Git.
-setInterval(()=>{if(!leaving&&(document.hidden||stopped))post("/board-alive").catch(()=>{})},30000);
+setInterval(()=>{if(!leaving&&document.hidden&&!stopped)post("/board-alive").catch(()=>{})},30000);
+setInterval(()=>{if(!leaving&&stopped&&!stopping&&!starting)post("/board-alive").then(r=>r.text()).then(v=>{if(v==="wake"&&!leaving&&stopped)startBoard()}).catch(()=>{})},3500);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)load()});
 startBoard(true);
 </script></body></html>"""
@@ -2440,6 +2501,8 @@ startBoard(true);
 
 def board_project(data, env):
     if not isinstance(data, dict) or data.get("hook_event_name", "SessionStart") != "SessionStart":
+        return None
+    if data.get("read_only") or data.get("readonly"):
         return None
     if data.get("source") in ("compact", "clear", "subagent") or data.get("agent_id") or data.get("subagent_id"):
         return None
@@ -2482,11 +2545,14 @@ def board_project(data, env):
     return None
 
 
-def board_session_start():
+def board_session_start(work=False):
     """세션 시작 시 작업 경로만 읽고 대화 내용이나 설정은 기록하지 않는다."""
     import json
     try:
-        root = board_project(json.loads(sys.stdin.buffer.read(1024*1024).decode("utf-8-sig")), os.environ)
+        event=json.loads(sys.stdin.buffer.read(1024*1024).decode("utf-8-sig"))
+        if work and isinstance(event,dict) and event.get("hook_event_name") in ("UserPromptSubmit","BeforeAgent"):
+            event=dict(event,hook_event_name="SessionStart")
+        root = board_project(event, os.environ)
         if root:
             checker = Path(__file__).resolve()
             subprocess.run([sys.executable, "-I", "-B", "-S", "-X", "utf8", str(checker),
@@ -2534,8 +2600,8 @@ def main(argv=None):
     args=sys.argv[1:] if argv is None else argv
     if args[:1]==["--handoff"]:
         return agent_review(args[1:])
-    if (sys.argv[1:] if argv is None else argv) == ["--session-start"]:
-        return board_session_start()
+    if args in (["--session-start"],["--agent-work"]):
+        return board_session_start(args==["--agent-work"])
     if hasattr(sys.stdout,"reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     ap=argparse.ArgumentParser(description=__doc__)
@@ -2565,12 +2631,17 @@ def main(argv=None):
     opening.add_argument("--open", action="store_true", help="ensure로 탭 다시 열기")
     ap.add_argument("--kanban",action="store_true",help="TODO 표·체크 항목의 명시적 선행 ID 검사")
     ap.add_argument("--strict-warnings",action="store_true")
+    import runpy
+    queue_cli=runpy.run_path(str(Path(__file__).resolve().with_name("queue_cli.py")))
+    queue_cli["arguments"](ap)
     a=ap.parse_args(argv)
     root=Path(a.root).resolve()
     _listing.clear()
     if not root.is_dir() or a.max_line<1:
         ap.error("존재하는 루트와 양수 max-line이 필요합니다.")
-    if any(localized_file(root / name) for name in (a.todo, a.pending, *a.history) if name):
+    # Stop and status must still reach the running board when a ledger is locked.
+    control=a.queue in ("status","pause","stop","discard")
+    if not control and any(localized_file(root / name) for name in (a.todo, a.pending, *a.history) if name):
         ap.error("Translations cannot be used as canonical task documents.")
     if a.lang and not (a.translations or a.board in ("check", "markdown")):
         ap.error("--lang requires --translations, --board check or --board markdown.")
@@ -2583,6 +2654,15 @@ def main(argv=None):
         ap.error("Use --init alone or with --board ensure/serve.")
     if a.board in ("ensure","serve") and not (int(a.board=="ensure")<=a.port<=65535):
         ap.error("Invalid board port.")
+    if a.queue:
+        if (a.init or a.board or a.translations or a.changed or a.kanban or a.registry or
+                a.auto_ids or a.updated_id or a.closed_id or ((a.after or a.now) and a.queue!="pause")):
+            ap.error("Use one queue command at a time.")
+        try:
+            return queue_cli["cli"](a,root,board_paths(root,a,identify_only=control),globals())
+        except (ValueError,OSError) as exc:
+            print(str(exc) if isinstance(exc,ValueError) else "Board connection failed.",file=sys.stderr)
+            return 1
     if a.init or a.board or a.translations:
         try:
             paths = board_paths(root, a)

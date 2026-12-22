@@ -1,4 +1,4 @@
-"""Real loopback UI with synthetic files. Stop at preview. No provider access."""
+"""Real loopback UI with synthetic files. Run real local checks and stop agent actions at preview. No provider access."""
 import json
 import re
 from pathlib import Path
@@ -22,7 +22,9 @@ def exercise(browser, url, locale):
     page.on("pageerror", lambda error: errors.append(str(error)))
 
     def block_delivery(route):
-        if route.request.post_data_json.get("action") in ("send", "flow-start"):
+        payload=route.request.post_data_json
+        if payload.get("action") in ("send", "flow-start", "queue-resume") or (
+                payload.get("action")=="queue-start" and payload.get("agents") is not False):
             errors.append("Unexpected provider dispatch")
             route.abort()
         else:
@@ -31,6 +33,37 @@ def exercise(browser, url, locale):
     page.route(re.compile(r"/board-(chat|flow)$"), block_delivery)
     page.goto(url)
     find = page.locator
+    expect(find("#qOpen")).to_be_visible()
+    expect(find(".card").first).to_be_visible()
+    assert find("#qBar").bounding_box()["width"] >= find("#lanes").bounding_box()["width"]-1
+    for width in (1920,2560):
+        page.set_viewport_size({"width":width,"height":1000})
+        main=find("main").bounding_box()
+        assert main["width"]>=width-70
+        for selector in (".top","#quotaBar .quotaRow","#qBar","#summary"):
+            bounds=find(selector).first.bounding_box()
+            assert abs(bounds["x"]-main["x"])<=1 and abs(bounds["width"]-main["width"])<=1,selector
+        find("#fileToggle").click()
+        expect(find("#fileClose")).to_be_in_viewport()
+        assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+        find("#fileClose").click()
+    page.set_viewport_size({"width":1280,"height":820})
+    find("#qOpen").click()
+    find("#qMode").select_option("selected")
+    find('#qPick input[value="UI-1"]').check()
+    find("#qPreview").click()
+    expect(find("#qRun")).to_be_disabled()
+    expect(find("#qPlan")).to_contain_text("UI-1")
+    find("#qConfirm").check()
+    find("#qRun").click()
+    expect(find("#qBox")).to_be_hidden()
+    expect(find("#qSummary")).to_contain_text("1 / 1")
+    find("#stop").click()
+    expect(find("#start")).to_be_enabled()
+    with urlopen(url.split("#")[0]+"board-open",data=b"",timeout=2) as wake:
+        assert wake.read()==b"wait"
+    expect(find("#stop")).to_be_enabled(timeout=12000)
+    expect(find("#qOpen")).to_be_visible()
     # Dashboard, status filter, search and lanes share the same scope.
     total = find('.metric[data-group="all"] b')
     expect(total).to_have_text("2")
@@ -142,6 +175,8 @@ def exercise(browser, url, locale):
     expect(find("#cardModel")).to_have_value("")
     find("#extra").fill("Update src/example.py")
     find("#flowCard").click()
+    expect(find("#flow")).to_be_visible()
+    expect(find("#fTab-edit")).to_be_visible()
     expect(find("#grants .f-unit")).to_have_count(0)
     find("#fPreview").click()
     expect(find("#fAdjust")).to_be_visible()
@@ -158,6 +193,12 @@ def exercise(browser, url, locale):
     expect(find("#message")).to_have_value(re.compile("Only this card"))
     find("#exitChat").click()
     page.set_viewport_size({"width": 375, "height": 740})
+    find("#qOpen").click()
+    find("#qMode").select_option("custom")
+    find("#qCustom").fill("Check the selected project")
+    expect(find("#qClose")).to_be_in_viewport()
+    expect(find("#qPreview")).to_be_in_viewport()
+    find("#qClose").click()
     find("#fileToggle").click()
     expect(find("#fileClose")).to_be_in_viewport()
     find("#fileClose").click()
@@ -173,6 +214,12 @@ def exercise(browser, url, locale):
 
 
 def main():
+    with sync_playwright() as pw:
+        for engine in (pw.chromium, pw.firefox, pw.webkit):
+            trial(engine, "ko-KR" if engine == pw.firefox else "en-US")
+
+
+def trial(engine, locale):
     with tempfile.TemporaryDirectory() as base:
         root = Path(base).resolve()
         home = root / "home"
@@ -208,14 +255,16 @@ def main():
                 link = runpy.run_path(str(SCRIPTS / "board_chat.py"))["link_key"]
                 link.__globals__["PRIVATE"] = home / ".docs-canon/chat"
                 proof = link(info["project"], info["chatNonce"])
-                with sync_playwright() as pw:
-                    for engine in (pw.chromium, pw.firefox, pw.webkit):
-                        browser = engine.launch()
-                        try:
-                            exercise(browser, url + "#chat=" + proof, "ko-KR" if engine == pw.firefox else "en-US")
-                            print(engine.name, "board checks passed", flush=True)
-                        finally:
-                            browser.close()
+                policy=home/".docs-canon/chat/queues"/info["project"]/"checks.json"
+                policy.parent.mkdir(parents=True,exist_ok=True)
+                policy.write_text(json.dumps({"checks":[[str(PYTHON[0]),"-I","-c",
+                    "import pathlib;assert pathlib.Path('src/example.py').is_file()"]]}),encoding="utf8")
+                browser = engine.launch()
+                try:
+                    exercise(browser, url + "#chat=" + proof, locale)
+                    print(engine.name, "board checks passed", flush=True)
+                finally:
+                    browser.close()
             finally:
                 server.terminate()
                 server.wait(timeout=10)

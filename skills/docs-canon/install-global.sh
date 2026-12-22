@@ -24,7 +24,7 @@ fi
 
 command -v dirname >/dev/null || fail "dirname이 필요합니다. 시스템 기본 유틸리티를 확인하세요."
 SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-for file in SKILL.md scripts/doctor.py scripts/check_docs.py scripts/board_chat.py scripts/claude_statusline.py scripts/board_chat.html scripts/test_board_chat.py scripts/init_project.py scripts/test_init_project.py scripts/board_flow.py scripts/board_flow.html scripts/test_board_flow.py; do
+for file in SKILL.md scripts/doctor.py scripts/check_docs.py scripts/board_chat.py scripts/claude_statusline.py scripts/board_chat.html scripts/test_board_chat.py scripts/init_project.py scripts/test_init_project.py scripts/board_flow.py scripts/board_flow.html scripts/test_board_flow.py scripts/board_queue.py scripts/queue_cli.py scripts/queue_store.py scripts/board_queue.html scripts/test_board_queue.py; do
   [[ -s "$SOURCE/$file" ]] || fail "스킬 패키지가 불완전합니다. 누락 파일 — $file"
 done
 TARGET="$HOME/.claude/skills/docs-canon"
@@ -161,7 +161,7 @@ if (( WITH_RULES )); then
   END_MARK='<!-- docs-canon:global:end -->'
   BLOCK="${BEGIN_MARK}
 저장소에서 작업을 착수·재개·완료·보류하거나 TODO·PENDING·완료 이력·정본 문서를 고칠 때 설치된 \`docs-canon\` 스킬을 따른다.
-로컬 프로젝트 작업 착수·재개 시 TODO가 없어도 docs-canon의 scripts/check_docs.py에 프로젝트 루트와 --board ensure를 주어 칸반을 열고 주소를 알린다. 기존 탭을 재사용하며 원격·CI·조회 전용·명시적 비활성화는 제외한다. docs-canon -init 요청은 --init --board ensure로 처리한다. 초기화 시 현재 에이전트가 구현과 문서를 대조해 상태와 근거 있는 작업 후보를 기록한다. 사용자가 구현·검토 연계를 지정한 경우 docs-canon의 자동 검토 절차에 따라 구현·자체 검증 후 --handoff로 검토 의견을 받아 대조하고 반영 결과를 알린다.
+로컬 프로젝트 작업 착수·재개 시 TODO가 없어도 docs-canon의 scripts/check_docs.py에 프로젝트 루트와 --board ensure를 주어 칸반을 열고 주소를 알린다. 같은 세션에서도 새 변경 작업마다 이를 실행해 꺼진 보드를 다시 켜고, 중단된 일괄 작업은 자동 재개하지 않는다. 작업에 필요한 스킬은 착수 때 점검하고 docs-canon의 관련 스킬 개선 기준에 따라 보완하거나 없으면 프로젝트에 신설한다. 기존 탭을 재사용하며 원격·CI·조회 전용·명시적 비활성화는 제외한다. docs-canon -init 요청은 --init --board ensure로 처리한다. 초기화 시 현재 에이전트가 구현과 문서를 대조해 상태와 근거 있는 작업 후보를 기록한다. 사용자가 구현·검토 연계를 지정한 경우 docs-canon의 자동 검토 절차에 따라 구현·자체 검증 후 --handoff로 검토 의견을 받아 대조하고 반영 결과를 알린다.
 칸반 사용 시 같은 검사기의 --translations로 추가 문서 요청을 확인한다. 관리 대상으로 선택한 언어만 원본을 보존하며 갱신하고 완료 전에 다시 검사한다.
 프로젝트의 더 엄격한 규칙이 우선이며, 이 지침은 삭제·커밋·푸시·배포 권한을 새로 부여하지 않는다.
 ${END_MARK}"

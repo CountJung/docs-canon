@@ -1,5 +1,48 @@
 # Version history
 
+## v1.5.0
+
+Run a batch from the board or the command line. Review its scope, pause at a safe boundary or interrupt the current process, then inspect the checkpoint before resuming. The local journal upgrades separately from the skill. A new change request reopens the board without restarting paused work. At task intake, agents look for a relevant procedure and create a focused project skill if needed.
+
+[Release and hosted verification](https://github.com/CountJung/docs-canon/releases/tag/v1.5.0) · [Usage and recovery](../skills/docs-canon/README.md#150-일괄-실행)
+
+The Windows package passed 211 regression tests with no skips. Browser checks ran on Chromium, Firefox and WebKit. Local project checks ran on the working board. Provider replies and limits were simulated. No subscription messages were sent.
+
+### BATCH-1 — Select and order batches (Done)
+
+- Owner: Maintainer
+- Evidence: Passed range, selection, custom task, duplicate ID, dependency and stale plan tests.
+
+### BATCH-2 — Pause and resume workflows (Done)
+
+- Owner: Maintainer
+- Evidence: The local board paused after one of seven cards. Reload and explicit approval resumed the run to seven of seven. Child process interruption and stop passed in temporary projects.
+
+### BATCH-3 — Preserve checkpoints across upgrades (Done)
+
+- Owner: Maintainer
+- Evidence: Passed migration of a paused run, backup, rollback, incompatible database, stale writer and interrupted run tests.
+
+### BATCH-4 — Reuse collaboration steps (Done)
+
+- Owner: Maintainer
+- Evidence: Simulated plan, edit, review, rework, verification and approval produced the expected file. Project skill discovery passed.
+
+### BATCH-5 — Check the project and preserve results (Done)
+
+- Owner: Maintainer
+- Evidence: Real local commands passed. A failed check, a changed output and uncertain finalization each prevented automatic continuation.
+
+### BATCH-6 — Enforce workflow limits (Done)
+
+- Owner: Maintainer
+- Evidence: Call limits, simulated quota exhaustion, review stops, changed scope and independent work past a blocked card passed.
+
+### BATCH-7 — Restore the board and verify the release path (Done)
+
+- Owner: Maintainer
+- Evidence: Browser restart, wide desktop layouts and CLI recovery passed. Clean profile checks now run the queue, restart and read the same run on each hosted OS.
+
 ## v1.4.7
 
 Choose a model on the card, then prepare a message or assign a workflow. Review the proposed files and recipients before execution. Switch between open windows without losing drafts. Dashboard counts follow the active filters. The skill now explains when to update an existing procedure or create a project skill.

@@ -1,0 +1,226 @@
+<style>
+#qBar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:8px 0 20px;padding:12px 15px;background:#edf6f5;border:1px solid #c7dfdc;border-radius:10px;color:#15384a}
+#qBar strong{font-size:15px}#qProgress{accent-color:#00695d;height:9px;max-width:120px}
+#qBar button,#qBox button{min-height:36px}#qBar [hidden],#qBox [hidden]{display:none!important}
+#qBar .row{gap:6px}#qSummary{font-size:14px;overflow-wrap:anywhere;flex:1;min-width:190px}
+#qBox{width:min(820px,96vw);background:#fff;overflow:auto}
+#qBox h2{margin:0;font-size:19px}#qBox .head{z-index:2}
+#qBox section{padding:16px 22px}#qBox .q-grid>*{min-width:0}#qBox .row>label{min-width:0;max-width:100%}#qBox .row{flex-wrap:wrap}#qHistory{max-height:200px;overflow:auto}#qHistory:empty{display:none}#qBox label{font-size:14px;margin:0}
+#qBox label:has(input[type=checkbox]){display:flex;align-items:center;gap:8px;font-weight:500}
+#qBox input[type=checkbox]{width:17px;height:17px;margin:0;flex:none;accent-color:#00695d}
+#qBox select,#qBox input[type=number]{display:block;max-width:100%;margin-top:5px}
+#qBox input[type=number]{width:94px}#qBox textarea{width:100%;min-height:90px}
+#qBox .row{gap:12px}#qBox .q-grid{display:grid;gap:11px}
+#qBox .q-list{max-height:235px;overflow:auto;border:1px solid #d5e1e8;border-radius:8px}
+#qBox .q-list label,#qBox .q-item{padding:10px 13px;border-bottom:1px solid #e0e9ef;overflow-wrap:anywhere}
+#qBox .q-item:last-child,#qBox .q-list label:last-child{border-bottom:none}
+#qBox .q-list label:has(:checked),#qBox .q-item.current{background:#e5f6f1}
+#qBox .q-item span{font-size:13px;color:#425d6e}
+#qBox details{margin:0;border:1px solid #d5e1e8;border-radius:8px;padding:10px 12px}
+#qBox details[open]>summary{margin-bottom:12px}#qBox pre{max-height:235px;overflow:auto;overflow-wrap:anywhere;background:#f5f8fa;color:#19384a;padding:12px}
+#qBox footer{display:flex;align-items:center;justify-content:flex-end;gap:9px;flex-wrap:wrap}
+#qMsg{font-size:14px;flex:1;min-width:130px;color:#914111;overflow-wrap:anywhere}
+#qStatus{font-weight:600;color:#07584d}
+@media(max-width:680px){#qBox section{padding:12px}#qBox .row{gap:8px}#qBar{gap:7px}#qSummary{flex-basis:100%}#qBar .row{width:100%}#qBar button{font-size:13px;padding:6px 9px}#qBox .head h2{font-size:16px}}
+</style>
+<dialog id="qBox" aria-labelledby="qTitle">
+<div class="row head"><h2 id="qTitle"></h2><div class="space"></div><button id="qClose"></button></div>
+<section class="q-grid">
+<div id="qStatus" role="status"></div>
+<div id="qHistory"></div>
+<div id="qSetup" class="q-grid">
+<div class="row"><label><span id="qRangeTitle"></span><select id="qMode"></select></label><label id="qFromLabel"><span></span><select id="qFrom"></select></label><label id="qUntilLabel"><span></span><select id="qUntil"></select></label></div>
+<div id="qPick" class="q-list"></div><textarea id="qCustom" maxlength="3000"></textarea>
+<div id="qGuide" class="muted"></div>
+<div class="row"><label><span id="qRouteTitle"></span><select id="qRoute"></select></label><label><input type="checkbox" id="qSkip"><span></span></label></div>
+<details><summary id="qPolicy"></summary><div class="q-grid">
+<div class="row"><label><span id="qTime"></span><input id="qMinutes" type="number" min="1" max="1440" value="60"></label>
+<label><span id="qCost"></span><input id="qCalls" type="number" min="1" max="500" value="24"></label>
+<label><span id="qRetry"></span><input id="qRetries" type="number" min="0" max="5" value="2"></label></div>
+<label><input type="checkbox" id="qApply"><span></span></label>
+<label><input type="checkbox" id="qFinish"><span></span></label>
+<div id="qProfile" class="muted"></div>
+</div></details>
+</div>
+<div id="qPlan" class="q-grid" hidden></div>
+</section>
+<footer><div id="qMsg" role="alert"></div><button id="qPreview"></button><button class="primary" id="qRun" disabled></button></footer>
+</dialog>
+<script>
+window.connectBoardFlow?.(({post,linked,tr:T})=>{
+ const box=$("qBox"), bar=node("div",""), actions=node("div","","row"), summary=node("div",""), progress=node("progress","");
+ let current={state:"idle",items:[]}, review=null, loading=false, serial=0, polling=false, sequence=0;
+ const selected=new Set();
+ const button=(id,text,click)=>{const b=node("button",text);b.id=id;b.onclick=click;return b};
+ const set=(id,k,e)=>$(id).textContent=T(k,e);
+ const active=()=>["running","pausing","stopping"].includes(current.state);
+ const paused=()=>current.state==="paused";
+ const stateLabels={running:T("진행 중","Running"),paused:T("일시정지","Paused"),pausing:T("정지 중","Pausing"),stopping:T("중단 중","Stopping"),stopped:T("중단됨","Stopped"),idle:T("대기","Idle"),ready:T("준비","Ready"),complete:T("실행 완료","Run complete"),waiting:T("대기","Waiting"),done:T("통과","Passed"),discarded:T("폐기됨","Discarded")};
+ const reasons={
+  approval:T("변경 검토 후 적용 여부를 확인하세요.","Review the diff before applying."),
+  branch:T("프로젝트나 브랜치가 변경되었습니다. 기준 커밋을 확인하세요.","Check the project, branch and base commit."),
+  rejected:T("검토자가 중단을 요청했습니다.","Reviewer stopped this run."),
+  limit:T("재작업 한도에 도달했습니다.","Rework limit reached."),
+  files:T("수정할 파일을 찾지 못했습니다. 카드에 대상 경로를 명시하거나 읽기 전용으로 설정하세요.","Name the target files on the card or use a read-only workflow."),
+  consent:T("계획이나 동의 범위가 변경되었습니다. 다시 확인하세요.","Review the changed plan or permissions."),
+  cooldown:T("이전 요청의 대기 시간이 끝난 후 다시 확인하세요.","Check the account before resuming after cooldown."),
+  scope:T("파일 권한 또는 적용 정책을 확인하세요.","Check file permissions and the approved policy."),
+  storage:T("로컬 실행 기록을 확인하세요.","Check the local execution journal."),
+  gate:T("선행 작업, 보류 사유 또는 사용자 판단을 확인하세요.","Check dependencies, holds or decisions."),
+  range:T("중복 없이 문서 순서대로 대상 작업을 선택하세요.","Select unique, ordered open tasks."),
+  quota:T("구독 한도에 도달했습니다. 한도를 확인하고 직접 재개하세요.","Check your usage limit before resuming."),
+  budget:T("실행 한도 도달. 결과를 확인하고 남은 작업만 새로 지정하세요.","Limit reached. Start a new run for the remaining work."),
+  profile:T("프로젝트 실행 설정을 확인하세요.","Check your local execution profile."),
+  verification:T("프로젝트 검사 실패. 결과를 확인한 후 재개하세요.","Check failed. Investigate before resuming."),
+  interrupted:T("이전 실행을 복구했습니다. 마지막 요청 결과를 확인하세요.","Recovered. Check the last request before resuming."),
+  reconcile:T("적용·후처리 결과를 직접 확인하세요. 자동 재시도하지 않습니다.","Inspect the previous write or finalization. No automatic retry."),
+  conflict:T("작업본과 원본이 달라 재개할 수 없습니다.","The source changed since the checkpoint."),
+  stale:T("작업이 변경되었습니다. 다시 확인하세요.","The task changed. Review again."),
+  link:T("실행기에서 --board ensure --open 으로 연결하세요.","Open from the launcher with --board ensure --open."),
+  busy:T("다른 실행이 진행 중입니다.","Another run is active."),
+  offline:T("보드를 다시 시작하세요.","Restart the board."),
+  now:T("마지막 완료 단계까지 보존했습니다.","Kept the last completed step."),
+  pause:T("다음 단계 전에 멈췄습니다.","Paused before the next step."),
+  after:T("현재 카드까지 실행했습니다.","Paused after this card."),
+  "database-newer":T("최신 버전으로 열어야 하는 DB입니다.","Open this database with a newer release.")};
+ const reason=k=>reasons[k]||k||"";
+ bar.id="qBar";summary.id="qSummary";progress.id="qProgress";progress.setAttribute("aria-label",T("대기열 진행률","Queue progress"));
+ const open=button("qOpen",T("일괄 실행","Batch run"),()=>openBox());
+ bar.append(open,summary,progress,actions);
+ document.querySelector("main>.tools").after(bar);
+ set("qTitle","작업 대기열","Task queue");set("qClose","닫기","Close");set("qRangeTitle","실행 범위","Run scope");
+ set("qRouteTitle","수행 방식","Mode");set("qPolicy","실행 정책과 한도","Policy and limits");
+ set("qTime","최대 시간(분)","Minutes");set("qCost","최대 모델 요청","Max calls");set("qRetry","카드별 재작업","Reworks per card");
+ $("qFromLabel").firstElementChild.textContent=T("시작","From");$("qUntilLabel").firstElementChild.textContent=T("마지막 카드","Through");
+ $("qCustom").placeholder=T("실행할 작업이나 검증 목표를 입력하세요.","Describe the task or verification goal.");
+ $("qCustom").setAttribute("aria-label",$("qCustom").placeholder);
+ $("qSkip").nextElementSibling.textContent=T("막힌 카드는 대기하고 독립 작업 진행","Continue independent tasks past blockers");
+ $("qApply").nextElementSibling.textContent=T("로컬 정책이 허용한 파일 자동 적용","Auto-apply files allowed by local policy");
+ $("qFinish").nextElementSibling.textContent=T("검증 후 등록된 후처리 실행","Run configured finalizers after checks");
+ set("qGuide","열린 카드를 문서 순서로 표시합니다. 선택한 범위에 새 카드는 자동으로 추가되지 않습니다.","Open cards follow document order. Newly added cards stay out of this run.");
+ set("qProfile","프로젝트별 checks.json에서 검사와 후처리를 지정합니다. 한도·실패 시 대기하며 다른 구독으로 전환하지 않습니다.","Configure checks and finalizers in the private checks.json. Limits and failures pause execution without switching subscriptions.");
+ for(const [v,k,e] of [["until","지정 카드까지","Through a card"],["range","지정 구간","Range"],["selected","선택한 카드","Selected cards"],["single","카드 한 건","One card"],["ready","착수 가능 전체","Ready tasks"],["all","열린 작업 전체","All open tasks"],["custom","직접 입력","Custom task"]])$("qMode").add(new Option(T(k,e),v));
+ $("qRoute").add(new Option(T("프로젝트 검사만 · 전송 없음","Project checks only · offline"),"checks"));
+ $("qRoute").add(new Option(T("에이전트 협업 및 검사","Agents and project checks"),"agents"));
+ async function api(action,payload={}){
+  if(!linked())throw Error("link");
+  const r=await post({action:"queue-"+action,...payload});if(!r.ok)throw Error(r.status===403?"link":"offline");
+  const result=await r.json();if(result.refused)throw Error(result.refused);return result;
+ }
+ function reset(){
+  serial++;review=null;$("qPlan").replaceChildren();$("qPlan").hidden=true;$("qRun").disabled=true;$("qMsg").textContent="";
+ }
+ function mode(){
+  const m=$("qMode").value;
+  $("qFromLabel").hidden=m!=="range";$("qUntilLabel").hidden=!["until","range","single"].includes(m);
+  $("qPick").hidden=m!=="selected";$("qCustom").hidden=m!=="custom";
+  for(const id of ["qApply","qFinish"]){$(id).disabled=$("qRoute").value!=="agents";if($(id).disabled)$(id).checked=false}
+ }
+ function cards(){
+  if(!data)return;
+  const rows=data.cards.filter(c=>c.group!=="done");
+  for(const id of ["qFrom","qUntil"]){
+   const old=$(id).value;$(id).replaceChildren();
+   for(const c of rows)$(id).add(new Option(c.id+" · "+c.title.slice(0,35),c.id));
+   if(rows.some(c=>c.id===old))$(id).value=old;
+  }
+  $("qPick").replaceChildren();
+  for(const c of rows){
+   const label=node("label",""),check=node("input","");check.type="checkbox";check.value=c.id;check.checked=selected.has(c.id);
+   check.onchange=()=>check.checked?selected.add(c.id):selected.delete(c.id);
+   label.append(check,node("span",c.id+" · "+c.title));$("qPick").append(label);
+  }
+  if(!rows.length)$("qMode").value="custom";
+  mode();
+ }
+ function request(){
+  if(paused())return {id:current.id};
+  const m=$("qMode").value,end=$("qUntil").value;
+  return {mode:m,ids:m==="range"?[$("qFrom").value,end]:m==="selected"?Array.from($("qPick").querySelectorAll(":checked"),i=>i.value):[end],
+   custom:$("qCustom").value,agents:$("qRoute").value==="agents",skip:$("qSkip").checked,apply:$("qApply").checked,finish:$("qFinish").checked,
+   minutes:+$("qMinutes").value,calls:+$("qCalls").value,retries:+$("qRetries").value};
+ }
+ function details(title,body){
+  const d=node("details","");d.append(node("summary",title),node("pre",body));return d;
+ }
+ function consent(parent,id,text){
+  const label=node("label",""),el=node("input","");el.type="checkbox";el.id=id;label.append(el,node("span",text));parent.append(label);
+  el.onchange=()=>{$("qRun").disabled=!!parent.querySelector("input:not(:checked)")};
+ }
+ async function preview(){
+  reset();const token=serial, req=request();$("qPreview").disabled=true;
+  try{
+   const p=await api("preview",req);if(token!==serial)return;
+   review={req,p};const out=$("qPlan");out.hidden=false;
+   out.append(node("strong",T("실행 순서 및 공유 범위","Run order and sharing scope")));
+   for(const row of p.items){
+    if(row.state==="done")continue;
+    const info=[row.task,JSON.stringify(row.nodes||[],null,2),...(row.nodes||[]).map(n=>n.kind+" · "+n.vendor+" / "+n.model+" · "+n.skill+" "+n.instruction+" "+n.accept),
+     JSON.stringify(row.files,null,2),JSON.stringify(row.derived||[]),...Object.entries({...row.guides,...row.inputs}).map(([k,v])=>k+"\n"+v)].filter(Boolean);
+    out.append(details(row.id+" · "+row.title+" · "+stateLabels[row.state],info.join("\n")));
+   }
+   const policy=p.profile;
+   out.append(details(T("실제 검사 및 적용 범위","Commands and permissions"),JSON.stringify({target:p.target,options:p.options,checks:policy.checks,finish:p.options.finish?policy.finish:[],paths:p.options.apply?policy.paths:[]},null,2)));
+   if(p.diff){const d=details(T("적용할 변경","Proposed changes"),p.diff);d.open=true;out.append(d);consent(out,"qEdit",T("위 변경을 원본에 적용","Apply this diff to the project"))}
+   if(p.vendors.length)consent(out,"qShare",p.vendors.join(", ")+" · "+T("공유 범위와 기본 구독 사용에 동의하며 추가 크레딧은 껐습니다.","I reviewed the recipients and included usage. Extra credits are off."));
+   if(p.items.some(r=>r.derived?.length))consent(out,"qDerived",T("작업본을 통한 추가 공유 허용","Allow the listed derived sharing"));
+   consent(out,"qConfirm",T("표시된 실행 범위와 명령, 이 PC의 복구 기록 저장을 확인했습니다.","I approve this scope, the commands and local checkpoints."));
+   box.scrollTop+=out.getBoundingClientRect().top-box.querySelector(".head").getBoundingClientRect().bottom-14;
+  }catch(e){$("qMsg").textContent=reason(e.message)}finally{$("qPreview").disabled=false}
+ }
+ function render(){
+  const rows=current.items,n=rows.length,count=rows.filter(x=>x.state==="done").length,cur=rows[current.index];
+  const state=stateLabels[current.state]||current.state;
+  summary.title=reason(current.reason);
+  summary.textContent=n?state+" · "+count+" / "+n+(cur&&(active()||paused())?" · "+cur.id+" "+(cur.step||""):"")+(paused()?" · "+reason(current.reason):""):T("카드 선택 또는 지정 작업까지 순차 실행","Choose cards or run through a target");
+  progress.hidden=!n;progress.max=n||1;progress.value=count;actions.replaceChildren();
+  function add(id,k,e,act){actions.append(button(id,T(k,e),()=>controlQueue(act)))}
+  if(current.state==="running"){add("qPause","일시정지","Pause","pause");add("qAfter","현재 카드까지","Finish card","after")}
+  if(active()&&current.state!=="stopping")add("qNow","즉시정지","Pause now","now");
+  if(paused())actions.append(button("qResume",T("재개","Resume"),()=>openBox(true)));
+  if((active()||paused())&&current.state!=="stopping")add("qStop","중단","Stop","stop");
+  if(!box.open)return;
+  $("qStatus").textContent=summary.textContent+" "+reason(current.reason)+(n?" · "+(current.calls||0)+T("회 요청"," calls"):"");
+  $("qSetup").hidden=active()||paused();$("qRun").hidden=$("qPreview").hidden=active();
+  $("qPreview").textContent=T("공유 범위 확인","Preview run");$("qRun").textContent=paused()?T("재개","Resume"):T("지시 수행","Run");
+  const hist=$("qHistory");hist.replaceChildren();
+  for(const r of rows){
+   const item=node("div","","q-item"+(cur===r?" current":""));
+   item.append(node("b",r.id+" · "+stateLabels[r.state]+" "),node("span",r.title));
+   if(r.recovery?.length)item.append(details(T("복구 파일","Recovery files"),JSON.stringify(r.recovery,null,2)));
+   if(r.step||r.summary||r.checks?.length)item.append(details(r.step||T("결과","Result"),[...(r.history||[]).map(h=>h.role+" "+h.vendor+" · "+h.verdict+" · "+h.summary),...(r.applied||[]),...(r.checks||[]).map(c=>c[0]+" #"+c[1]+" · exit "+c[2])].filter(Boolean).join("\n")));
+   hist.append(item);
+  }
+  if(paused()||current.state==="stopped"){
+   const drop=button("qDrop",T("복구용 초안 폐기","Discard checkpoint"),()=>{drop.disabled=true;hist.append(button("qDiscard",T("폐기 확인","Confirm discard"),()=>controlQueue("discard")))});hist.append(drop);
+  }
+ }
+ async function controlQueue(action,payload={id:current.id}){
+  if(loading)return;
+  loading=true;sequence++;$("qRun").disabled=true;
+  try{current=await api(action,payload);reset();render();if(action==="start"||action==="resume")box.close()}
+  catch(e){reset();$("qMsg").textContent=reason(e.message);if(!box.open)summary.textContent=reason(e.message)}
+  finally{loading=false}
+ }
+ async function sync(){
+  if(!linked()||polling||loading||leaving||stopped||document.hidden)return;
+  polling=true;const id=sequence;
+  try{const r=await api("status");if(id===sequence&&JSON.stringify(r)!==JSON.stringify(current)){reset();current=r;render()}}
+  catch(e){summary.textContent=reason(e.message)}
+  finally{polling=false}
+ }
+ async function openBox(resume=false){
+  reset();cards();showWindow(box,$("qTitle"),$("qTitle").textContent);render();
+  if(!linked())$("qMsg").textContent=reason("link");
+  await sync();if(resume&&paused())preview();
+ }
+ $("qClose").onclick=()=>box.close();
+ $("qSetup").oninput=()=>{reset();mode()};
+ $("qPreview").onclick=preview;
+ $("qRun").onclick=()=>{if(!review||$("qRun").disabled)return;const {req,p}=review;
+  controlQueue(paused()?"resume":"start",{...req,key:p.key,confirmed:true,includedOnly:p.vendors,creditsOff:!!$("qShare")?.checked,allowDerived:!!$("qDerived")?.checked,approveEdits:!!$("qEdit")?.checked})};
+ window.syncQueue=sync;
+ window.updateQueueCards=()=>{if(box.open&&!active()){cards();reset()}sync()};
+ render();sync();setInterval(()=>{if(active()||box.open)sync()},1200);
+});
+</script>

@@ -101,7 +101,7 @@ def install(source, home, env):
     return target, adapter
 
 
-def check_board(check):
+def check_board(check, todo=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -122,6 +122,23 @@ def check_board(check):
         first = health()
         require(url in board("ensure") and health() == first, "Board server was not reused")
         require(url in board("status"), "Running board missing from status")
+        args=("--port",str(port),"-run","--custom","Check project documentation")
+        plan=json.loads(check(*args))
+        require(not plan["vendors"] and not plan["options"]["agents"], "Unrequested provider")
+        result=json.loads(check(*args,"--approve",plan["key"]))
+        require(result["state"]=="complete" and result["calls"]==0, "Local queue failed")
+        require("Stopped" in board("stop"), "Could not stop completed board")
+        require(url in board("ensure"), "Could not restart board")
+        status=json.loads(check("--port",str(port),"-status"))
+        require(status["id"]==result["id"] and status["state"]=="complete", "Journal not restored")
+        if todo:
+            held=todo.with_suffix(".held")
+            todo.rename(held)
+            try:
+                status=json.loads(check("--port",str(port),"-status"))
+                require(status["id"]==result["id"], "Queue controls required readable task documents")
+            finally:
+                held.rename(todo)
     finally:
         stopped = board("stop")
     require("Stopped" in stopped and "Not running" in board("status"), "Board did not stop")
@@ -156,7 +173,7 @@ def main():
             markdown = check("--board", "markdown", "--lang", lang)
             require(markdown.startswith("# " + title) and "[CI-1]" in markdown,
                     f"Missing {lang} board heading or task")
-        check_board(check)
+        check_board(check,docs/"TODO.md")
         print("Release verification passed.")
 
 

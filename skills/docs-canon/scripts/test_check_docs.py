@@ -192,12 +192,12 @@ class CheckerTests(unittest.TestCase):
         paths = self.language_fixture()
         with patch("urllib.request.build_opener") as client:
             client.return_value.open.return_value.__enter__.return_value.read.side_effect = [
-                b'{"protocol":2,"project":"different"}', b'{"protocol":2,"project":"different"}']
+                b'{"protocol":2,"project":"different"}']*3
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(check.ensure_board(self.root, paths, 8765, action="stop"),0)
             self.assertIn("Not running", output.getvalue())
             calls = client.return_value.open.call_args_list
-            self.assertEqual(len(calls),2)
+            self.assertEqual(len(calls),3)
             self.assertTrue(all(call.args[0].endswith("/board-health") for call in calls))
 
     def test_translation_form_and_markdown(self):
@@ -358,6 +358,21 @@ class CheckerTests(unittest.TestCase):
                                 input=json.dumps({"cwd":str(self.root),"hook_event_name":"SessionStart"}),
                                 capture_output=True,encoding="utf8",timeout=5)
         self.assertEqual((result.returncode,result.stdout.strip(),result.stderr),(0,"{}",""))
+
+    def test_work_hook_respects_opt_out_and_does_not_forward_prompts(self):
+        import io, json, os
+        self.write("docs/TODO.md","- [ ] CARD-201 work\n")
+        self.write("README.md","project")
+        for name in ("SessionStart","UserPromptSubmit","BeforeAgent"):
+            for flags,expected in (({},1),({"read_only":True},0),({"agent_id":"sub"},0)):
+                payload=dict(cwd=str(self.root),hook_event_name=name,prompt="UNSHARED",**flags)
+                with patch.dict(os.environ,{"DISPLAY":":0","USERPROFILE":str(Path.home()),"HOME":str(Path.home())},clear=True), patch("sys.stdin") as stream, \
+                     patch("subprocess.run") as run, contextlib.redirect_stdout(io.StringIO()):
+                    stream.buffer=io.BytesIO(json.dumps(payload).encode())
+                    check.main(["--agent-work"])
+                    self.assertEqual(run.call_count,expected)
+                    if expected:
+                        self.assertEqual(run.call_args.args[0][-3:],[str(self.root),"--board","ensure"])
 
     def test_board_session_boundary(self):
         self.write("docs/TODO.md","- [ ] CARD-201 작업\n")
@@ -570,6 +585,15 @@ class CheckerTests(unittest.TestCase):
         paths=check.board_paths(self.root,argparse.Namespace(docs_dir=None,todo=None,pending=None,history=[]))
         data=check.board_snapshot(self.root,paths)
         self.assertEqual([(c["id"],c["group"]) for c in data["cards"]],[("CARD-101","waiting")])
+
+    def test_queue_controls_can_identify_locked_documents(self):
+        self.write("docs/TODO.md","# Locked")
+        with patch.object(check,"localized_file",side_effect=PermissionError) as read, \
+             patch.object(check,"ensure_board") as connect, contextlib.redirect_stderr(io.StringIO()):
+            for flag in ("-status","-pause","-stop"):
+                self.assertEqual(self.run_check("--todo","docs/TODO.md",flag)[0],1)
+            read.assert_not_called()
+            self.assertEqual(connect.call_count,3)
 
     def test_board_identity_separates_document_sets(self):
         import argparse
