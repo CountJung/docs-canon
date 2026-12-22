@@ -49,6 +49,7 @@
 <script>
 window.connectBoardFlow?.(({post,linked,tr:T})=>{
  const box=$("qBox"), bar=node("div",""), actions=node("div","","row"), summary=node("div",""), progress=node("progress","");
+ let activeRow="";
  let current={state:"idle",items:[]}, review=null, loading=false, serial=0, polling=false, sequence=0;
  const selected=new Set();
  const button=(id,text,click)=>{const b=node("button",text);b.id=id;b.onclick=click;return b};
@@ -169,6 +170,8 @@ window.connectBoardFlow?.(({post,linked,tr:T})=>{
   }catch(e){$("qMsg").textContent=reason(e.message)}finally{$("qPreview").disabled=false}
  }
  function render(){
+  const executing=current.state==="running"?current.items[current.index]?.id:"";
+  if(executing!==activeRow){activeRow=executing;load()}
   const rows=current.items,n=rows.length,count=rows.filter(x=>x.state==="done").length,cur=rows[current.index];
   const state=stateLabels[current.state]||current.state;
   summary.title=reason(current.reason);

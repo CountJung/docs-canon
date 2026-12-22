@@ -221,7 +221,10 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
   b.querySelector(".f-badge")?.remove();
   if(j)b.append(el("span",summary(j),"f-badge"));
  };
+ let executing="";
  function badges(){
+  const active=run&&["running","pausing"].includes(run.state)?run.card:"";
+  if(active!==executing){executing=active;load()}
   document.querySelectorAll(".card[data-flow]").forEach(b=>window.boardFlowBadge(b,b.dataset.flow));
   statusBtn.textContent=modes.status+(pending(run)?" · "+states[run.state]:"");
  }
@@ -440,6 +443,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
     access.dataset.field="access";
     extra.append(field(T("직접 지정할 역할","Custom role"),input(n.role,v=>n.role=v,60)),
      field(T("권한","Access"),access),
+     field(T("대화 기억","Context"),select({off:T("독립 실행","Isolated"),card:T("이 카드와 프로젝트 메모 이어가기","Use card history and project note")},n.memory||"off",v=>{n.memory=v;refresh(i)})),
      field(T("세부 지시","Step instruction"),input(n.instruction,v=>n.instruction=v,800,2)),
      field(T("완료 기준","Acceptance criteria"),input(n.accept,v=>n.accept=v,400,2)));
     if(["work","report"].includes(n.kind)){
@@ -524,6 +528,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
   };
   add(vendors(spec).map(k=>names.get(k)).join(" · ")+T("의 기본 구독 한도와 공유 범위를 확인했습니다. 지정된 단계와 재작업 전송에 동의합니다."," · I verified my included allowances and approve sharing for these steps and rework."),"fConsent");
   if(vendors(spec).includes("claude"))add(T("Claude의 잔여량과 추가 크레딧 사용 중지를 확인했습니다.","I verified remaining Claude usage and disabled extra credits."),"fCredits");
+  if(spec.nodes.some(n=>n.memory==="card"))add(T("이전 대화와 메모를 선택한 단계에서 활용하며 요약과 수정본에 반영될 수 있음을 확인했습니다.","Allow saved context on selected steps. Its contents may influence shared summaries and edits."),"fMemory");
   if(derived.length){
    for(const x of derived){
     const who=id=>{const i=spec.nodes.findIndex(n=>n.id===id);return (i+1)+" "+names.get(spec.nodes[i].vendor)};
@@ -532,7 +537,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
    add(T("위 파일의 수정본에는 작업자 전용 자료에서 나온 내용이 포함될 수 있습니다. 해당 단계에 수정본 공유를 허용합니다.","Edits to these files may reflect the worker’s restricted inputs. I approve sharing the edits with these steps."),"fDerived");
   }
   button.disabled=true;
-  return ()=>({allowDerived:!!$("fDerived")?.checked,confirmed:checks.every(x=>x.checked),creditsOff:!!$("fCredits")?.checked,includedOnly:vendors(spec)});
+  return ()=>({shareContext:!!$("fMemory")?.checked,allowDerived:!!$("fDerived")?.checked,confirmed:checks.every(x=>x.checked),creditsOff:!!$("fCredits")?.checked,includedOnly:vendors(spec)});
  }
  function previewPage(){
   const {request:q,view:v}=packet;
@@ -552,6 +557,11 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
    const u=el("div","","f-unit");
    u.append(el("b",(i+1)+" · "+(n.role||labels[n.kind])+" · "+names.get(n.vendor)+" / "+(cfg.models[n.vendor][n.model]||T("기본 모델","Default"))),
      el("p",(n.skill||"—")+" · "+(n.access==="edit"?T("작업본 수정","Edit working copy"):T("읽기 전용","Read only"))));
+   const prior=v.context?.[n.id];
+   if(prior){
+    u.append(el("b",T("이 단계의 요약 3개를 저장합니다. 다음 기록이 결과에 포함될 수 있습니다.","Keep 3 step summaries. This context can influence shared results.")),
+      el("pre",JSON.stringify({note:prior.note,prior:prior.prior,steps:prior.steps},null,2)));
+   }
    const grant=v.rights[n.id];
    for(const path of grant.files)u.append(el("p",(grant.writable.includes(path)?T("수정","Edit"):T("읽기","Read"))+" · "+path));
    for(const row of packet.snapshot.filter(r=>r.url&&r.access[n.id])){
@@ -665,6 +675,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
    raiseWindow(box,true);
    showMsg(T("다른 지시를 열려면 현재 협업 창을 먼저 닫으세요. 작성 중인 내용은 유지했습니다.","Close this workflow before opening another instruction. Your draft is still here."),true);return;
   }
+  foot.replaceChildren(msg);
   originalText=text;firstTarget=target;
   const token=++seq;
   card=selectedCard;mode=which;cfg=null;packet=null;
@@ -686,7 +697,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
   }catch(e){if(token===seq&&mode!=="tips")fail(e)}
  }
  $("fClose").textContent=T("닫기","Close");$("fClose").onclick=()=>box.close();
- box.onclose=()=>{if(box.open)return;++seq;document.querySelector(".dc-image-edit[open]")?.close();packet=null;attached.length=0;drawGrants=null;hideDrawer(false);body.replaceChildren()};
+ box.onclose=()=>{if(box.open)return;++seq;document.querySelector(".dc-image-edit[open]")?.close();packet=null;attached.length=0;drawGrants=null;hideDrawer(false);body.replaceChildren();foot.replaceChildren(msg)};
  const settingsBtn=btn(modes.settings,()=>open("settings"),"flowSettings");
  const statusBtn=btn(modes.status,()=>open("status"),"flowStatus");
  const tipsBtn=btn(modes.tips,()=>open("tips"),"flowTips");

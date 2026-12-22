@@ -216,7 +216,7 @@ def render(root, files, api, ko):
             while f"INIT-{i}" in reserved:
                 i += 1
             key = f"INIT-{i}"
-        out.append(f"| [{key}](#{key.lower()}) | {title} | Backlog | {tr('에이전트','Agent')} | {nxt} | {accept} | {ref} | {today} |")
+        out.append(f"| [{key}](#{key.lower()}) | {title} | {tr('예정','Backlog')} | {tr('에이전트','Agent')} | {nxt} | {accept} | {ref} | {today} |")
         detail.extend(["",f"## {key}","",tr(f"초기 근거 · {ref}",f"Initial evidence · {ref}")])
     index = [MARK,tr("# 프로젝트 문서","# Project documents"),"", "- [STATUS](STATUS.md)","- [TODO](TODO.md)"]
     index += [f"- [{quote(p.relative_to(root/'docs').as_posix())}]({quote(p.relative_to(root/'docs').as_posix())})"
@@ -256,7 +256,7 @@ def office_plan(kind,ko):
             "| ID | Task | Status | Owner | Scope | Depends on | Next | Acceptance | Evidence | Approval | Updated |"),
          "|---|---|---|---|---|---|---|---|---|---|---|"]
     for i,(title,nxt,accept) in enumerate(tasks,1):
-        state="Ready" if i==1 else "Backlog" if i<4 else "Blocked"
+        state=tr("착수 가능","Ready") if i==1 else tr("예정","Backlog") if i<4 else tr("차단","Blocked")
         owner=tr("담당자","Owner") if i==4 else tr("검토자","Reviewer") if i==3 else tr("에이전트","Agent")
         gate=tr("사람의 판단 필요","Owner decision required") if i==4 else ""
         evidence=tr("판단 대기","Awaiting decision") if i==4 else tr("검증 전","Unverified")
@@ -314,7 +314,7 @@ def prepare(root, paths, args, api):
             raise ValueError("Cannot check document exclusions.") from exc
         if ignored.returncode!=1:
             raise ValueError("Check ignored document paths before initialization.")
-    code = api["system_language"]().lower()
+    code = api["document_language"]()
     if (directory/"kanban.json").is_file():
         import json
         config = directory/"kanban.json"

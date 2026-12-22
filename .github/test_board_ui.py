@@ -18,7 +18,7 @@ SCRIPTS = ROOT / "skills/docs-canon/scripts"
 def prevent_delivery(page, errors):
     def block_delivery(route):
         payload=route.request.post_data_json
-        if payload.get("action") in ("send", "relay", "flow-start", "queue-resume") or (
+        if payload.get("action") in ("send", "relay", "flow-start", "translate-start", "queue-resume") or (
                 payload.get("action")=="queue-start" and payload.get("agents") is not False):
             errors.append("Unexpected provider dispatch")
             route.abort()
@@ -39,6 +39,26 @@ def exercise(browser, url, locale):
     find = page.locator
     expect(find("#qOpen")).to_be_visible()
     expect(find(".card").first).to_be_visible()
+    expect(find("#automatic")).to_be_checked()
+    find("#automatic").uncheck()
+    expect(find("#automatic")).to_be_enabled()
+    expect(find("#automatic")).not_to_be_checked()
+    expect(find("#coverage")).to_contain_text(page.evaluate("data.language.writing"))
+    find("#automatic").check()
+    expect(find("#automatic")).to_be_enabled()
+    page.evaluate("data.running=data.cards[0].chatKey;paint()")
+    active = find(".card.is-running")
+    expect(active).to_have_count(1)
+    expect(active).to_have_attribute("aria-busy","true")
+    expect(active.locator(".live-badge")).to_be_visible()
+    assert active.evaluate('b=>getComputedStyle(b,"::after").animationName')=="dc-spin"
+    page.emulate_media(reduced_motion="reduce")
+    assert active.evaluate('b=>getComputedStyle(b,"::after").animationName')=="none"
+    page.emulate_media(reduced_motion="no-preference")
+    page.evaluate("markOffline()")
+    expect(active).to_have_count(0)
+    page.evaluate("() => load(true)")
+    expect(find("#error")).to_be_empty()
     assert find("#qBar").bounding_box()["width"] >= find("#lanes").bounding_box()["width"]-1
     for width in (1920,2560):
         page.set_viewport_size({"width":width,"height":1000})
@@ -93,6 +113,12 @@ def exercise(browser, url, locale):
     expect(find(".dc-preview pre")).to_contain_text("ready = True")
     find("#fileClose").click()
     find(".card").first.click()
+    with page.expect_popup() as opened:
+        find("#original").click()
+    source = opened.value
+    expect(source.locator(":target")).to_have_count(1)
+    assert source.evaluate('location.hash')=="#ui-1"
+    source.close()
     expect(find("#stepMiddle")).to_be_hidden()
     find(".steps-toggle").click()
     expect(find("#stepMiddle")).to_be_visible()
@@ -103,11 +129,26 @@ def exercise(browser, url, locale):
     expect(find("#task")).to_be_in_viewport(ratio=1)
     expect(find("#chatCard")).to_be_in_viewport(ratio=1)
     expect(find("#flowCard")).to_be_in_viewport(ratio=1)
-    find("#chatCard").click()
+    # Click during the automatic refresh. No second user action should be needed.
+    find("#chatCard").evaluate("button => { load(); button.click() }")
     expect(find("#chatModel")).to_have_value("sonnet")
     expect(find("#vendor")).to_have_value("claude")
     expect(find("#message")).to_have_value(find("#preview").input_value())
     expect(find("#send")).to_be_disabled()
+    find("#showRecord").click()
+    expect(find("#cardRecord")).to_be_visible()
+    expect(find("#compose")).to_be_hidden()
+    expect(find("#recordEntries article")).to_have_count(0)
+    expect(find("#recordImage")).to_be_hidden()
+    sample = find("#chatScope").screenshot()
+    find("#recordFile").set_input_files([])  # A cancelled selection is harmless.
+    with page.expect_file_chooser() as dialog:
+        find("#openShot").click()
+    dialog.value.set_files({"name":"sample.png", "mimeType":"image/png", "buffer":sample})
+    expect(find("#recordImage")).to_be_visible()
+    assert find("#recordImage").evaluate("e=>e.decode().then(()=>e.naturalWidth)") > 0
+    find("#showRecord").click()
+    expect(find("#message")).to_have_value(find("#preview").input_value())
     # Click a visible part of the card behind chat. Move it by pointer and keyboard.
     title = find("#task")
     before = title.bounding_box()
@@ -209,6 +250,18 @@ def exercise(browser, url, locale):
     find("#windowList button").first.click()
     expect(find("#message")).to_have_value(re.compile("Only this card"))
     find("#exitChat").click()
+    for index in (1, 0):
+        find(".card").nth(index).click()
+        find("#chatCard").click()
+        find("#showRecord").click()
+        if index:
+            expect(find("#recordImage")).to_be_hidden()
+        else:
+            expect(find("#recordImage")).to_be_visible()
+            find("#removeShot").click()
+            expect(find("#recordImage")).to_be_hidden()
+        find("#exitChat").click()
+        find("#close").click()
     page.set_viewport_size({"width": 375, "height": 740})
     find("#qOpen").click()
     find("#qMode").select_option("custom")
@@ -224,6 +277,7 @@ def exercise(browser, url, locale):
     expect(find("#chatCard")).to_be_in_viewport()
     assert find("#cardModel").bounding_box()["width"] > 185
     find("#flowCard").click()
+    expect(find("#fPreview")).to_be_visible()
     expect(find("#fPreview")).to_be_in_viewport()
     expect(find("#fStart")).to_be_in_viewport()
     assert not errors, errors

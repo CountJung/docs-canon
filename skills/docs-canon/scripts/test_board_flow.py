@@ -74,6 +74,39 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(self.flow.thread.is_alive())
         return self.call("state")["run"]
 
+    def test_context_is_opt_in_and_bound_to_the_preview(self):
+        node=self.data["config"]["nodes"][1]
+        self.chat.writing="ko-KR"
+        node["memory"]="card"
+        node["role"]="Temporary custom worker"
+        key=self.call("preview")["key"]
+        with self.assertRaisesRegex(chat.Refused,"consent"):
+            self.call("start",key=key)
+        self.chat.memory.save(node["vendor"],"@note","new","project note")
+        with self.assertRaisesRegex(chat.Refused,"stale"):
+            self.call("start",key=key,shareContext=True)
+        self.data["shareContext"]=True
+        self.begin()
+        self.assertEqual("approval",self.wait()["state"])
+        for _,_,body in self.calls:
+            if body["stage"]["id"]==node["id"]:
+                self.assertEqual("project note",body["savedBackground"]["note"])
+            else:
+                self.assertNotIn("savedBackground",body)
+        self.assertTrue(self.flow.job["context"][node["id"]]["steps"])
+        self.assertIn("ko-KR",self.flow.prompt(self.flow.job,node))
+        query=dict(action="activity",session=self.data["session"],vendor="codex",card=self.data["card"])
+        rows=self.chat.handle(query,lambda *_:True)["activity"]
+        self.assertEqual(["updated","updated"],[row["summary"] for row in rows])
+        self.assertFalse(self.flow.activity("e"*64))
+        with self.assertRaisesRegex(chat.Refused,"stale"):
+            self.chat.handle(query,lambda *_:False)
+        self.flow.check_context(self.flow.job)
+        rev,_=self.chat.memory.read(node["vendor"],"@note")
+        self.chat.memory.save(node["vendor"],"@note",rev,"")
+        with self.assertRaisesRegex(chat.Refused,"stale"):
+            self.flow.check_context(self.flow.job)
+
     def test_work_review_rework_verify_and_commit_to_disk(self):
         self.begin()
         j=self.wait()

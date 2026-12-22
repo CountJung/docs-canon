@@ -1,0 +1,119 @@
+<style>
+#translation{width:min(900px,95vw);max-height:88vh;overflow:auto}
+#translation .tPair{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr))}
+#translation [hidden]{display:none!important}
+#translation label{display:block;margin:8px 0;min-width:0}
+#translation textarea{display:block;box-sizing:border-box;width:100%;min-height:230px;font:14px/1.6 system-ui}
+#translation select{max-width:100%}
+#translation [role=status]{margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+<dialog id="translation" aria-labelledby="tTitle">
+<div class="row head"><h2 id="tTitle"></h2><div class="space"></div><button id="tClose"></button></div>
+<div class="row"><select id="tFile"></select><select id="tAgent"></select><button id="tPreview"></button></div>
+<div role="status" id="tStatus"></div>
+<div class="tPair">
+<label id="tSourceLabel" hidden><span id="tSourceTitle"></span><textarea readonly id="tSource"></textarea></label>
+<label id="tOldLabel" hidden><span id="tOldTitle"></span><textarea readonly id="tOld"></textarea></label>
+</div>
+<div id="tConsent" hidden>
+<label><input type="checkbox" id="tCheck"> <span id="tScope"></span></label>
+<label id="tExtraLabel" hidden><input type="checkbox" id="tExtra"> <span id="tCredit"></span></label>
+<button id="tStart" class="primary" disabled></button>
+</div>
+<div id="tReview" hidden>
+<label><span id="tDraftTitle"></span><textarea id="tDraft" maxlength="64000"></textarea></label>
+<label><input type="checkbox" id="tApprove"> <span id="tReplace"></span></label>
+<button id="tApply" class="primary" disabled></button>
+</div>
+<button id="tCancel" hidden></button>
+</dialog>
+<script>
+window.connectBoardFlow?.(({post,linked,tr:T,names})=>{
+ const dlg=$("translation"),list=$("tFile"),agents=$("tAgent"),status=$("tStatus");
+ const labels={tTitle:["지금 번역·동기화","Translate now"],tClose:["닫기","Close"],tPreview:["원문 확인","Preview source"],
+  tSourceTitle:["전송할 원문","Source to share"],tOldTitle:["기존 번역 · 전송하지 않음","Existing translation · stays here"],
+  tScope:["이 원문을 선택한 에이전트에 공유하고 구독 기본 한도만 사용합니다.","Share this source with the selected assistant using included usage only."],
+  tCredit:["Claude 추가 사용량이 꺼져 있습니다.","Claude usage credits are off."],tStart:["번역 시작","Translate"],
+  tDraftTitle:["번역 초안 · 수정 가능","Editable translation"],tApply:["번역본 저장","Save translation"],
+  tReplace:["원문과 대조하고 기존 편집을 병합했습니다. 이 번역본을 저장합니다.","I reviewed the source and merged any existing edits. Save this translation."],
+  tCancel:["중단 및 초안 폐기","Stop and discard draft"]};
+ for(const [id,pair] of Object.entries(labels))$(id).textContent=T(...pair);
+ list.setAttribute("aria-label",T("번역 파일","Translation file"));
+ agents.setAttribute("aria-label",T("번역 담당과 모델","Translator and model"));
+ let generation=0,key="",id="",timer,tag="",pending=false;
+ const send=async(action,fields={})=>{
+  if(!linked()||stopped||!healthy&&!["cancel","state"].includes(action))throw Error(T("실행기로 보드를 열고 다시 시도하세요.","Open the board with its launcher."));
+  const res=await post({action:"translate-"+action,tag,...fields});
+  if(!res.ok)throw Error(T("보드 연결을 확인하세요.","Check the board connection."));
+  const d=await res.json();
+  if(d.refused)throw Error(({stale:T("원문이나 번역이 바뀌었습니다. 다시 확인하세요.","Files changed. Preview again."),
+   structure:T("ID, 상태, 링크, 코드 또는 날짜가 다릅니다. 초안을 수정하세요.","Review IDs, status, links, code and dates."),
+   sensitive:T("인증정보가 의심되어 전송을 막았습니다.","Possible credentials detected."),
+   busy:T("다른 요청이 진행 중입니다.","Another request is in progress.")})[d.refused]||T("요청을 처리할 수 없습니다 · ","Request refused · ")+d.refused);
+  return d;
+ };
+ function controls(){
+  list.disabled=agents.disabled=!!id||pending;
+  $("tPreview").disabled=pending||!!id||!list.value;
+  $("tStart").disabled=pending||!key||!!id||!$("tCheck").checked||(!$("tExtraLabel").hidden&&!$("tExtra").checked);
+  $("tApply").disabled=pending||!id||!$("tApprove").checked;
+  $("tCancel").hidden=!id;
+  $("tCancel").disabled=pending;
+  $("tClose").disabled=pending;
+ }
+ function clear(){
+  ++generation;clearTimeout(timer);key=id="";pending=false;
+  for(const name of ["tCheck","tExtra","tApprove"])$(name).checked=false;
+  for(const name of ["tSourceLabel","tOldLabel","tReview","tConsent"])$(name).hidden=true;
+  for(const name of ["tSource","tOld","tDraft"])$(name).value="";
+  status.textContent="";controls();
+ }
+ async function run(action){
+  if(pending)return;
+  const ticket=++generation, [vendor,model]=agents.value.split(":");
+  pending=true;controls();
+  try{
+   const d=await send(action,{name:list.value,vendor,model,key,id,confirmed:$("tCheck").checked,includedOnly:vendor,
+       creditsOff:$("tExtra").checked,apply:$("tApprove").checked,body:action==="apply"?$("tDraft").value:undefined});
+   if(ticket!==generation)return;
+   if(action==="list"){
+    for(const [file,state] of Object.entries(d.files))list.add(new Option(file+" · "+state,file));
+    for(const [owner,options] of Object.entries(d.models))for(const [m,label] of Object.entries(options))
+     agents.add(new Option(names.get(owner)+" · "+(label||T("기본 모델","Default")),owner+":"+m));
+    status.textContent=list.value?T("파일 한 개를 선택해 공유 범위를 확인하세요.","Choose one file to review."):T("갱신할 문서가 없습니다.","All documents are current.");
+   }else if(action==="preview"){
+    key=d.key;$("tSource").value=d.text;$("tOld").value=d.previous;
+    $("tOldLabel").hidden=!d.previous;$("tSourceLabel").hidden=$("tConsent").hidden=false;
+    $("tExtraLabel").hidden=vendor!=="claude";$("tCheck").checked=$("tExtra").checked=false;
+    status.textContent=T("원문을 나눠 전송합니다. 총 요청 수 ","Requests for this source · ")+d.count;
+   }else if(action==="cancel"){clear()}
+   else if(d.state==="saved"){
+    list.remove(list.selectedIndex);clear();status.textContent=T("번역본을 저장했습니다.","Translation saved.");$("reload").click();
+   }else if(d.state==="error"){
+    clear();status.textContent=T("번역 중지 · ","Translation stopped · ")+d.error;
+   }else{
+    id=d.id;$("tConsent").hidden=true;
+    if(d.state==="running"){
+     status.textContent=T("번역 중 ","Translating ")+d.progress+" / "+d.count;
+     timer=setTimeout(()=>run("state"),1300);
+    }else{
+     $("tReview").hidden=false;$("tDraft").value=d.body;
+     status.textContent=d.valid?T("구조 검사 통과 · 의미를 확인하세요.","Structure checked. Review the meaning."):T("원문과 구조가 다릅니다. 수정 후 저장하세요.","Structure mismatch. Edit before saving.");
+    }
+   }
+  }catch(e){status.textContent=e.message}
+  finally{if(ticket===generation){pending=false;controls()}}
+ }
+ list.onchange=agents.onchange=clear;
+ $("tCheck").onchange=$("tExtra").onchange=$("tApprove").onchange=controls;
+ $("tDraft").oninput=()=>{$("tApprove").checked=false;controls()};
+ for(const step of ["Preview","Start","Apply","Cancel"])$("t"+step).onclick=()=>run(step.toLowerCase());
+ $("tClose").onclick=()=>{if(id){status.textContent=T("저장하거나 초안을 폐기한 뒤 닫으세요.","Save or discard first.");return}dlg.close()};
+ dlg.oncancel=e=>{if(id||pending)e.preventDefault()};
+ dlg.onclose=clear;
+ $("translateNow").onclick=()=>{
+  if(!dlg.open){clear();list.replaceChildren();agents.replaceChildren();tag=data.language.selected;run("list")}
+  showWindow(dlg,$("tTitle"),$("tTitle").textContent);
+ };
+});
+</script>

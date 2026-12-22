@@ -143,6 +143,7 @@ class Queue:
         spec["retries"]=min(opts["retries"],spec["retries"])
         task="\n".join(str(c.get(k,"")) for k in ("id","title","scope","next","accept","detail")).strip()
         data=dict(config=spec,card=c["chatKey"],stamp=stamp(c),task=task,files=[],auto=True)
+        self.need(all(n.get("memory","off")=="off" for n in spec["nodes"]),"scope")
         packet=f.packet(data,lambda *_:c,f.suggest(data))
         self.need(packet["editable"] or all(n["access"]!="edit" for n in spec["nodes"]),"files")
         return packet
