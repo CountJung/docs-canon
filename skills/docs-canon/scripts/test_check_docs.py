@@ -11,6 +11,14 @@ from pathlib import Path
 import check_docs as check
 
 class ConsoleTests(unittest.TestCase):
+    def test_disabled_mac_notice_never_probes_preferences(self):
+        with patch.object(check.sys, "platform", "darwin"), \
+                patch.object(check, "korean_console", side_effect=AssertionError("locale probe")), \
+                patch.dict(check.os.environ, {"LC_ALL": "ko_KR.UTF-8"}), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            check.auto_disabled_notice()
+        self.assertIn("자동 시작·갱신 꺼짐", output.getvalue())
+
     def test_console_follows_system_display_language(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -26,7 +34,9 @@ class ConsoleTests(unittest.TestCase):
                 with self.subTest(tag=tag), patch.object(check, "system_language", return_value=tag), \
                         contextlib.redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(check.main([folder, "--closed-id", "DOC-7"]), 1)
-                    with patch.object(check, "board_option", return_value=True):
+                    with patch.object(check, "board_option", return_value=True), \
+                            patch.dict(check.os.environ, {"LC_ALL": tag}), \
+                            patch("subprocess.Popen", side_effect=AssertionError("disabled")):
                         self.assertEqual(check.main([folder, "--board", "ensure"]), 0)
                     for expected in (summary, detail, notice, "DOC-7"):
                         self.assertIn(expected, output.getvalue())

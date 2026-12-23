@@ -1287,6 +1287,17 @@ def cli(korean, english):
     return korean if korean_console() else english
 
 
+def auto_disabled_notice():
+    # Disabled boards must not spawn macOS defaults, even to select a message.
+    if sys.platform == "darwin":
+        tag = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG")
+        korean = locale_tag(tag).split("-")[0] == "ko"
+    else:
+        korean = korean_console()
+    print(("자동 시작·갱신 꺼짐" if korean else "Automatic start and updates disabled") +
+          " · --board ensure --open")
+
+
 def localized_file(path):
     # Treat a translation of a task ledger as a view even after deletion of its original.
     match = re.fullmatch(r"(.+?)[.-](" + TAG + ")", path.stem)
@@ -2223,8 +2234,7 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
     identity = board_identity(root, paths)
 
     if action=="ensure" and show and not force and board_option(identity,"no-auto"):
-        print(cli("자동 시작·갱신 꺼짐 · --board ensure --open",
-                  "Automatic start and updates disabled · --board ensure --open"))
+        auto_disabled_notice()
         return 0
     # Reading the macOS display and format locales can launch a process.
     build = board_build()
@@ -4178,8 +4188,7 @@ def main(argv=None):
                         raise ValueError("Run this option directly from the trusted docs-canon checkout.")
                     board_option(identity,"development",True)
                 if not a.init and not a.no_open and not a.open and board_option(identity,"no-auto"):
-                    print(cli("자동 시작·갱신 꺼짐 · --board ensure --open",
-                              "Automatic start and updates disabled · --board ensure --open"))
+                    auto_disabled_notice()
                     return 0
                 if (board_option(identity,"development") and local.is_file() and local.resolve()==local
                         and local!=Path(__file__).resolve()):

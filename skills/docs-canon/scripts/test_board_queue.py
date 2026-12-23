@@ -135,12 +135,23 @@ class Batches(unittest.TestCase):
         self.assertFalse(self.q.busy())
         return self.call("status")
 
-    def working(self):
-        for i in range(300):
-            if self.q.proc:
+    def working(self, phase=None):
+        deadline = time.monotonic() + 20
+        while self.q.busy() and time.monotonic() < deadline:
+            if self.q.proc and (phase is None or self.q.q["items"][0]["phase"] == phase):
                 return
             time.sleep(.01)
         self.fail(str(self.q.status()))
+
+    # Keep the real child alive until the test changes the card or pauses the batch.
+    wait_for_signal = """import time
+from pathlib import Path
+deadline = time.monotonic() + 15
+while not Path("continue-check").exists():
+    if time.monotonic() >= deadline:
+        raise SystemExit(1)
+    time.sleep(.01)
+"""
 
     def test_select_ranges_and_reject_changed_consent(self):
         for mode,ids,count in (("ready",[],3),("all",[],3),("range",["QA-2","QA-3"],2),
@@ -383,25 +394,23 @@ class Batches(unittest.TestCase):
         self.q.check_applied(self.q.q["items"][0])
 
     def test_revoked_card_prevents_finalization(self):
-        self.profile("import time;time.sleep(.35)",autoApply=True,paths=["case.py"],
+        self.profile(self.wait_for_signal,autoApply=True,paths=["case.py"],
                      finish=[[sys.executable,"-I","-c","open('published','w').close()"]])
         self.run_plan(agents=True,apply=True,finish=True)
         self.working()
         self.rows[0]["group"]="decision"
+        (self.root/"continue-check").touch()
         self.assertEqual(self.wait()["reason"],"gate")
         self.assertFalse((self.root/"published").exists())
 
     def test_pause_in_last_finalizer_keeps_completed_card_and_rechecks_output(self):
         self.rows[1].update(deps="qa-1",group="review")
         self.profile("pass",autoApply=True,paths=["case.py"],
-                     finish=[[sys.executable,"-I","-c","import time;time.sleep(.4)"]])
+                     finish=[[sys.executable,"-I","-c",self.wait_for_signal]])
         self.run_plan(mode="until",ids=["QA-2"],agents=True,apply=True,finish=True)
-        for _ in range(300):
-            if self.q.proc and self.q.q["items"][0]["phase"]=="finishing":
-                break
-            time.sleep(.01)
-        self.assertEqual(self.q.q["items"][0]["phase"],"finishing")
+        self.working("finishing")
         self.call("pause")
+        (self.root/"continue-check").touch()
         state=self.wait()
         self.assertEqual(state["items"][0]["phase"],"done")
         self.assertEqual(state["state"],"paused")
