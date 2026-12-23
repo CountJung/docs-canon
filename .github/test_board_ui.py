@@ -833,6 +833,35 @@ def task_tree(browser, url, locale, project, env):
         journal.unlink()
 
 
+def empty_board(browser, url, locale, project):
+    todo, waiting, journal = (project/"docs"/name for name in ("TODO.md", "PENDING.md", "HISTORY.md"))
+    saved = {p: p.read_bytes() if p.exists() else None for p in (todo, waiting, journal)}
+    page=browser.new_page(locale=locale)
+    errors=[]
+    page.on("pageerror",lambda error: errors.append(str(error)))
+    prevent_delivery(page,errors)
+    notice=page.locator("#lanes > p.muted")
+    try:
+        todo.write_text("# Tasks\n\n| ID | Status | Task |\n| --- | --- | --- |\n",encoding="utf8")
+        waiting.unlink(missing_ok=True)
+        journal.write_text("### UI-1 — Example · 2026-01-02 (완료)\n",encoding="utf8")
+        page.goto(url)
+        expect(notice).to_have_text(re.compile("^(No open tasks|표시할 열린 작업이 없습니다)"))
+        expect(page.locator("#warnings p")).to_have_count(0)
+        page.locator("#search").fill("UI-1")
+        expect(notice).to_have_count(0)
+        page.locator("#search").fill("")
+        todo.write_text("# Tasks\n\n- Fix sign-in\n",encoding="utf8")
+        page.evaluate("() => load(true)")
+        expect(page.locator("#warnings p")).to_have_text(re.compile("^TODO 3"))
+        expect(notice).to_have_count(0)
+        assert not errors, errors
+    finally:
+        page.close()
+        for path, content in saved.items():
+            path.unlink(missing_ok=True) if content is None else path.write_bytes(content)
+
+
 def trial(engine, locale):
     with tempfile.TemporaryDirectory() as base:
         root = Path(base).resolve()
@@ -883,6 +912,7 @@ def trial(engine, locale):
                     relay_and_archive(browser, url + "#chat=" + proof, locale, project)
                     linked_conversation(browser,url,locale,link,info,proof)
                     suggested_replies(browser, url + "#chat=" + proof, locale, project)
+                    empty_board(browser,url,locale,project)
                     language_controls(browser,url,locale)
                     print(engine.name, "board checks passed", flush=True)
                 finally:

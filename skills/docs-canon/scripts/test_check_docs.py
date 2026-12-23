@@ -513,6 +513,50 @@ class CheckerTests(unittest.TestCase):
         self.assertEqual(cards, {"ASK-1": "active", "ASK-2": "ready", "ASK-3": "review",
                                  "ASK-4": "decision", "ASK-5": "decision", "ASK-6": "decision"})
 
+    def test_empty_task_list_is_not_reported_as_missing(self):
+        header = "| ID | 상태 | 작업 |\n|---|---|---|\n"
+        for text in ("# TODO\n", "# TODO\n\n" + header,
+                     "# TODO\n\n" + header + "\n| 구획 | 무엇 |\n|---|---|\n| UI | 화면 |\n\n- 완료하면 이력으로 옮긴다.\n",
+                     "현재 착수할 구현 항목은 모두 마쳤다.\n", "지금 바로 진행할 코드 작업은 없다.\n",
+                     "- [x] 설치\n  - 경로와 포트\n- [x] 배포\n", "## 할 일\n\n- 없음\n", "- 현재 열린 작업은 없습니다.\n",
+                     "- No open tasks\n", "- 진행 중인 작업 없음\n", "- 없음 (2026-12-23)\n",
+                     header + "| UI-1 | 완료 | 화면 |\n\n### UI-1 화면\n\n완료했다.\n\n- [x] 저장\n- [ ] 선택 확인\n",
+                     "- [x] UI-1 화면\n  - [ ] 선택 확인\n",
+                     header + "| UI-1 | 완료 | 화면 |\n\n### UI-1 화면\n\n### UI-2 저장 (완료)\n"):
+            with self.subTest(text=text):
+                self.write("docs/TODO.md", text)
+                data = self.board_data()
+                self.assertEqual((data["warnings"], data["empty"]), ([], check.NO_OPEN_TASKS))
+                self.assertIn(check.NO_OPEN_TASKS, check.board_markdown(data, {"todo": self.root/"docs/TODO.md"}))
+
+    def test_unreadable_tasks_are_reported_with_their_line(self):
+        for text, line in (("# TODO\n\n- 로그인 오류 수정\n", 3), ("# TODO\n\n### UI-3 화면 정리\n", 3),
+                           ("| 작업 | 상태 |\n|---|---|\n| 배포 | 진행 중 |\n", 3),
+                           ("- 로그인 버튼 반응 없음\n", 1), ("  - 로그인 수정\n", 1),
+                           ("남은 작업이 없으면 이력으로 옮긴다.\n\n- 로그인 수정\n", 3),
+                           ("| ID | 상태 |\n|---|---|\n| UI-1 | 완료 |\n\n- [ ] 로그인 수정\n", 5),
+                           ("| ID | 상태 |\n|---|---|\n| UI-1 | 완료 |\n\n### UI-3 화면\n", 5)):
+            with self.subTest(text=text):
+                self.write("docs/TODO.md", text)
+                data = self.board_data()
+                self.assertEqual(data["warnings"], [f"TODO {line}{check.UNREAD_TASK}"])
+                self.assertFalse(data["empty"])
+        self.write("docs/TODO.md", "# TODO\n")
+        self.write("docs/PENDING.md", "- [ ] 서버 확인\n")
+        self.assertEqual(self.board_data()["warnings"], [f"PENDING 1{check.UNREAD_TASK}"])
+
+    def test_row_without_id_is_not_called_empty(self):
+        for cell in ("-", ""):
+            self.write("docs/TODO.md", f"| ID | 상태 | 작업 |\n|---|---|---|\n| {cell} | 진행 중 | 로그인 수정 |\n")
+            data = self.board_data()
+            self.assertEqual(len(data["warnings"]), 1)
+            self.assertFalse(data["empty"])
+
+    def test_waiting_work_keeps_the_board_open(self):
+        self.write("docs/TODO.md", "# TODO\n")
+        self.write("docs/PENDING.md", "| ID | 작업 |\n|---|---|\n| UI-1 | 현장 확인 |\n")
+        self.assertFalse(self.board_data()["empty"])
+
     def test_default_ask_answer_examples(self):
         self.write("docs/TODO.md", '#### ASK-001\n| 항목 | 내용 |\n|---|---|\n'
                    '| 정리안 | 추천 설명 |\n| 답하는 법 | 예: "① 지운다" / "② 둔다" |\n'

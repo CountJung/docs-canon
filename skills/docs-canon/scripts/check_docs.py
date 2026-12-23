@@ -1075,6 +1075,44 @@ def board_enrich(card, rows, fields):
         card["status"] += " · 조건 확인 필요"
 
 
+UNREAD_TASK = "행 · 카드로 읽지 못한 항목이 있습니다. 작업 ID를 붙이거나 ID 열이 있는 표에 적으세요."
+NO_OPEN_TASKS = "표시할 열린 작업이 없습니다. ID 없이 적은 작업은 카드로 표시되지 않습니다."
+NOTHING = re.compile(r"(?:(?:(?:현재|열린|남은|진행할|착수할|할|해당|(?:진행|대기|보류)(?:\s*중인)?)\s*)*(?:작업|업무|항목|일|질문)?"
+                     r"(?:은|는|이|가)?\s*(?:없음|없다|없습니다)|none|n/a|no (?:open |pending |remaining )?(?:tasks?|items?))"
+                     r"\.?(?:\s*\([^)]*\))?", re.I)
+
+
+def unread_task(lines, details, listed):
+    """열린 카드가 없을 때 작업으로 보이지만 읽지 못한 첫 행을 찾는다."""
+    missed = [entry[0] for key, entries in details.items() if key not in listed for entry in entries
+              if not re.search(r"\((?:완료|취소|done|cancelled)\)\s*$", entry[1], re.I)]
+    # 카드가 된 작업의 하위 단계는 이미 그 카드에 담겨 있다.
+    owned = {n for key, entries in details.items() if key in listed
+             for idx, _, body, _ in entries for n in range(idx, idx + 1 + len(body))}
+    task_columns = {name for key in ("title", "status", "next") for name in BOARD_FIELDS[key]}
+    loose, id_table, under_box = [], False, False
+    for i, line in enumerate(lines):
+        box = BOARD_BOX.match(line)
+        if box:
+            under_box = True
+            if box[2] == " " and not board_id(box[3]) and i not in owned:
+                missed.append(i)
+            continue
+        if line.strip() and not line[0].isspace():
+            under_box = False
+        if "|" in line and i + 1 < len(lines) and SEP.match(lines[i + 1]):
+            names = table_values(line)
+            if id_column(names) is not None or {"id · 우선순위", "작업 번호"} & set(names):
+                id_table = True
+            elif task_columns & set(names) and i + 2 < len(lines) and "|" in lines[i + 2]:
+                loose.append(i + 2)
+        item = re.match(r"\s*(?:[-+*]|\d+[.)])\s+(\S.*)", line)
+        if item and not under_box and i not in owned and not NOTHING.fullmatch(board_text(item[1]).strip()):
+            loose.append(i)
+    # ID 표를 둔 문서의 나머지 목록과 표는 안내문이나 색인으로 본다.
+    return min(missed + ([] if id_table else loose), default=None)
+
+
 def collect_cards(source, text, cards, warnings):
     lines = visible(text).splitlines()
     spots = anchor_locations(lines)
@@ -1195,8 +1233,10 @@ def collect_cards(source, text, cards, warnings):
                 while ref in listed or ref in details:
                     ref = "REF-" + ref
                 add(idx, ref, board_text(box[3]), {}, f"line-{idx+1}", [], "Backlog")
-    if not listed and text.strip() and "No open tasks found in the scanned scope." not in text and not re.search(r"(?:열린|착수할|남은).{0,16}(?:업무|항목|작업).{0,12}(?:없|0개)", text):
-        warnings.append(f"{source.upper()}에서 작업 ID 표 또는 체크 항목을 찾지 못했습니다. 원문을 확인하세요.")
+    if not any(c["source"] == source and c["group"] not in ("done", "cancelled") for c in cards.values()):
+        missed = unread_task(lines, details, listed)
+        if missed is not None:
+            warnings.append(f"{source.upper()} {missed+1}{UNREAD_TASK}")
 
 
 def board_plain(value):
@@ -1979,7 +2019,9 @@ def board_snapshot(root, paths, git_state=None, options=None):
     from datetime import date
     return {"project": root.name, "branch": branch, "revision": revision, "dirty": dirty,
             "earlier": list(earlier_cards(results, date.today())),
-            "verifiedDependencies": sorted(verified), "cards": results, "language": options, "warnings": [tr(w) for w in warnings], "historyCount": len(done), "overview": "\n".join(overview)}
+            "verifiedDependencies": sorted(verified), "cards": results, "language": options,
+            "empty": "" if warnings or any(c["group"] != "done" for c in results) else tr(NO_OPEN_TASKS),
+            "warnings": [tr(w) for w in warnings], "historyCount": len(done), "overview": "\n".join(overview)}
 
 
 def append_board_card(cards, warnings, key, source, group, status, title, scope, nxt, owner, update, anchor):
@@ -2005,6 +2047,8 @@ def board_markdown(snapshot, paths, recent=None):
     if snapshot["warnings"]:
         out.extend("- " + tr("확인 필요") + ": " + esc(w) for w in snapshot["warnings"])
         out.append("")
+    if snapshot["empty"]:
+        out += [snapshot["empty"], ""]
     by_id = {c["id"]: c for c in snapshot["cards"]}
     branches = {}
     for c in snapshot["cards"]:
@@ -2620,7 +2664,8 @@ ENGLISH = {
     "선행 순환 또는 순환에 의존": "Cycle or dependency on a cycle",
     "선행 ": "Prerequisite ",
     "에 같은 ID가 있습니다. 범위를 원문에서 확인하세요.": " contains a duplicate ID. Check the scope in the original.",
-    "에서 작업 ID 표 또는 체크 항목을 찾지 못했습니다. 원문을 확인하세요.": " has no task table or checklist. Check the original.",
+    UNREAD_TASK: ": item not readable as a card. Add a task ID or list it in a table with an ID column.",
+    NO_OPEN_TASKS: "No open tasks to show. Tasks without an ID do not appear as cards.",
     "행: 업무 ID 확인 필요": ": check task ID",
     "행에 대응하는 상세 링크 확인 필요": ": check detail link",
     "상태는 착수 가능으로 간주하지 않습니다.": "does not indicate readiness.",
@@ -3634,7 +3679,8 @@ function render(){
   toggle.addEventListener("click",placeRunningBadge);
  }
  placeRunningBadge();
- if(!total)view.append(node("p","일치하는 카드가 없습니다."));
+ if(data.empty&&!filtering)view.prepend(node("p",data.empty,"muted"));
+ else if(!total)view.append(node("p","일치하는 카드가 없습니다."));
  if(focus?.matches(".lane-toggle,.card,.task-row,.task-branch .fold-toggle,.parent-path"))restoreBoardFocus(focus);
 }
 function restoreBoardFocus(previous){
