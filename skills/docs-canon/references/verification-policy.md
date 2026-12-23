@@ -1,20 +1,20 @@
-# 문서 규칙과 실행 검증 / Verification policy
+# 문서 규칙과 실행 검증
 
 [MIT 고지](../LICENSE.md)
 현재 저장소의 승인·검증 요구와 이 스킬의 [상세 규칙](rules.md)을 함께 적용한다.
 
-## 책임 분리 / Ownership
+## 책임 분리
 - 루트 AGENTS.md는 공통 작업 규칙과 진입점이다. CLAUDE.md는 기존 포인터나 명시적 import 방식으로 유지한다. 같은 내용을 복제하지 않는다.
 - 작업 지침과 별개인 판단 기준이 반복해서 필요할 때만 선택적으로 docs/REVIEW.md를 둔다. 기존에 같은 역할의 문서가 있으면 사용한다. 적용 경로, 검토 기준, 실패 예시와 제외 범위를 적는다. 도구별 자동 로딩은 보장되지 않으므로 리뷰 요청에 파일 경로를 명시한다. 플랫폼별 자동 리뷰는 읽는 파일 위치·브랜치·버전을 공식 문서와 작은 시험에서 확인한다.
 - HARNESS_MAP.md는 검사의 실행 조건, 위치, 명령 또는 CI 링크, 담당과 증거 위치를 잇는다. 이미 있는 스크립트와 출력은 복사하지 않는다.
-- Keep one canonical source per fact. Scope review criteria explicitly and confirm discovery in the actual tool.
+- 같은 사실은 한 곳에서 관리한다. 검토 기준이 적용되는 범위를 밝히고 실제 도구가 기준을 찾는지 확인한다.
 
-## 실제 검사 / Enforcement
+## 실제 검사
 - 값싼 문서 링크·ID 검사는 정적 검사에, 구현 결과는 단위·통합·E2E에 맡긴다. 로컬·CI·시험 사이트·현장 검증은 구분한다.
 - Hook은 프로젝트별 선택 사항이다. 경고 방식으로 시작하고 허용·거부·실패·시간 초과를 합성 테스트로 확인한다. 차단은 복구 방법을 문서화한 뒤 승인 범위 안에서만 적용한다. 이벤트와 실패 처리는 도구와 버전별로 확인한다. Hook이 CI나 전체 보안 경계를 대신하지 않는다.
 - 누적 결함이 많아 점진적으로 도입한다면 기존 결함만 고정 기준선으로 추적한다. 새 위반을 기준선에 자동 추가하지 않는다.
 - 도구가 생성한 지침 블록과 직접 관리하는 지침을 구분한다. 업그레이드 전후 차이를 보고 각 블록의 설정·동작을 별도로 검증한다. 예: Next.js의 문서 지침과 업그레이드 알림은 독립된 설정이다.
-- Use observable checks, then pilot enforcement only after testing expected allows, denials, and failure recovery. Do not auto-enable hooks.
+- 결과를 확인할 수 있는 검사를 사용한다. 허용, 거절, 실패 후 복구를 시험한 뒤 제한된 범위에서 적용한다. 훅을 자동으로 켜지 않는다.
 
 ### 검증 범위에 맞는 참고 스킬
 
@@ -56,18 +56,18 @@
 3. 같은 입력과 상태에서 정상 흐름과 교체의 영향이 있는 오류·취소·재시도를 실제 조작으로 확인한다. 해당하는 경우 입력값, 검증 메시지, 연결된 상태, 저장 후 다시 열었을 때의 값을 비교한다. 의도한 동작 차이는 이유와 영향 범위를 작업 기록에 남긴다.
 4. 실행한 조작과 기대·실제 결과를 시각 증거와 구분해 기록한다. 확인할 수 없었던 동작은 미검증으로 표시한다. 플랫폼별 세부 확인에는 프로젝트 기준과 해당 플랫폼의 UI 검증 지침을 적용한다.
 
-## 설정과 재현 근거 / Configuration and evidence
+## 설정과 재현 근거
 - 자격증명의 별도 인계가 필요하면 [프로젝트별 적용 절차](credential-protection.md)를 따른다. [최소 합격 기준](credential-protection.md#최소-합격-기준)과 [증거 기록](credential-protection.md#증거-기록)에 따라 합성 시험과 실제 인증 결과를 구분한다.
 - 환경변수가 있는 프로젝트에서만 이미 쓰는 스키마나 기존 설정 정의를 정본으로 둔다. 안전한 .env.example과 시작 전 검사로 키 이름, 타입, 필수 여부, 허용 값을 확인한다. 오류에는 문제인 키 이름과 이유만 적고 값, 자격증명, 전체 환경이나 민감 로그를 남기지 않는다. 특정 외부 도구를 요구하지 않는다.
 - 실패 기록은 작업 ID, 실제 환경·도구 버전, 안전한 재현 명령, 결과, 증거 위치, 다음 행동으로 제한한다. 무작위 테스트라면 시드를 남긴다. 확인하지 않은 환경을 완료로 표시하지 않는다.
 - 작은 합성 사례부터 시험한다. 깨진 문서 링크 발견, 같은 시드로 실패 재현, 가짜 비밀값이 로그에 나오지 않음을 각각 점검한다. 실행하지 않은 검사는 미검증으로 둔다.
-- Validate configuration before startup without logging values. Record safe reproduction details and a seed when applicable. Mark untested environments explicitly.
+- 시작 전에 설정을 검사하되 값을 기록하지 않는다. 안전한 재현 절차와 필요한 경우 난수 시드를 남긴다. 시험하지 않은 환경을 명시한다.
 
-## 선택적 코드 탐색 / Optional code navigation
+## 선택적 코드 탐색
 
 - 기존 HARNESS_MAP.md를 사용하는 프로젝트는 탐색 도구 항목 한 줄에 도구·버전, 허용된 소스 범위, 그래프 기준 커밋 또는 갱신 시점, 조회 예, 결과 확인 방법을 적는다. 예: 권한 서비스 변경 전 호출자 경로 탐색 → 권한 코드와 역할별 테스트에서 확인. 그래프 때문에 새 지도 문서를 만들지 않는다.
 - 그래프가 현재 코드와 맞는 경우만 등록된 범위에서 질문 하나를 조회한다. 예: `graphify query "공통 권한 검사 호출자는 어디인가?"`. 두 구성 요소의 연결을 좁힐 때는 설치본에서 지원되는 `graphify path`를 쓸 수 있다. 조회 결과에서 소스 파일을 찾아 확인하고, 추론한 연결·동적 호출·실행 경로는 관련 테스트로 검증한다.
 - 오래된 그래프, 누락된 언어·경로, 미설치 도구에서는 기존 프로젝트 맵과 소스 검색으로 돌아간다. 설치·Hook·외부 분석에는 별도 승인이 필요하다. 그래프는 재생성 가능한 탐색 산출물로, 기본적으로 정본이나 Git 관리 대상으로 삼지 않는다.
-- Use Graphify only to narrow unclear cross-module impact. Follow the project's existing harness entry, check graph freshness and scope, query one question, then verify the result in source and tests. Fall back to source search if the graph is missing or stale. [Graphify's query and confidence model](https://github.com/Graphify-Labs/graphify#see-it-in-action).
+- 모듈 사이의 영향 범위가 불분명할 때만 Graphify를 쓴다. 프로젝트의 검증 진입점에서 그래프의 최신 여부와 범위를 확인하고 한 번에 한 가지를 질의한다. 결과는 소스와 시험으로 확인한다. 그래프가 없거나 오래됐으면 소스를 검색한다. [Graphify의 질의와 신뢰도 기준](https://github.com/Graphify-Labs/graphify#see-it-in-action)을 참고한다.
 
 공식 참고: [Codex 리뷰 규칙](https://developers.openai.com/blog/custom-code-review-rules-for-codex), [Claude Code Review](https://code.claude.com/docs/en/code-review), [Codex Hooks](https://learn.chatgpt.com/docs/hooks), [Next.js 에이전트 지침](https://nextjs.org/docs/app/guides/ai-agents).

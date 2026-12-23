@@ -1,3 +1,4 @@
+<!-- docs-canon:writing multilingual -->
 # docs-canon
 
 **One local Kanban board for the people and AI agents working in your repository.**

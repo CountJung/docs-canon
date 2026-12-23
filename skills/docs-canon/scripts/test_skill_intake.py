@@ -137,7 +137,7 @@ class SkillIntake(unittest.TestCase):
         docs.mkdir()
         (self.root/"notes.txt").write_text("synthetic",encoding="utf8")
         (docs/"kanban.json").write_text('{"source":"ko","default":"en","languages":["ko","en"]}',encoding="utf8")
-        with contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(check_docs,"system_language",return_value="ko-KR"), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(check_docs.main([str(self.root),"--init","--office","medical"]),0)
         paths={k:docs/f"{k.upper()}.md" for k in ("todo","history","pending")}
         original=check_docs.read(paths["todo"])

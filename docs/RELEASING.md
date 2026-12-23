@@ -1,13 +1,13 @@
-# Publishing a release
+# 릴리즈 게시 절차
 
-The installable skill lives in [skills/docs-canon](../skills/docs-canon/). Keep repository metadata, release automation and local settings outside that directory. The Git tag identifies the source. The release ZIP contains only the skill, with a single `docs-canon/` folder at the top.
+설치할 스킬은 [skills/docs-canon](../skills/docs-canon/)에 둔다. 저장소 메타데이터, 배포 자동화와 개인 설정은 이 폴더 밖에 둔다. Git 태그로 원본을 식별한다. 배포 ZIP의 최상위에는 스킬 파일을 담은 `docs-canon/` 폴더 하나만 둔다.
 
-## Prepare
+## 준비
 
-1. Choose a version in `MAJOR.MINOR.PATCH` form. Use a patch for compatible fixes, a minor for compatible features and a major for breaking changes. Never move a published tag.
-2. Review [open work](TODO.md). Update the package manual, `BOARD_VERSION` in `scripts/check_docs.py`, the client version in `scripts/board_chat.py` and the download links in the [repository README](../README.md). Write the release notes in [HISTORY.md](HISTORY.md).
-3. Review the exact file list, license, contact details, generated files and potential credentials. Do not include personal settings, private tasks, logs, test captures or Git metadata.
-4. From the repository root, run the commands below. Use `python3` if needed. For screen or behavior changes also exercise the affected board workflows. Separate simulated provider replies from actual service tests.
+1. 버전은 `MAJOR.MINOR.PATCH` 형식으로 정한다. 호환되는 수정은 패치, 호환되는 기능 추가는 마이너, 호환성이 깨지는 변경은 메이저 버전을 올린다. 공개한 태그는 옮기지 않는다.
+2. [남은 작업](TODO.md)을 검토한다. 패키지 사용법, `scripts/check_docs.py`의 `BOARD_VERSION`, `scripts/board_chat.py`의 클라이언트 버전과 [저장소 README](../README.md)의 다운로드 링크를 갱신한다. 변경 내용은 [변경 이력](HISTORY.md)에 기록한다.
+3. 배포할 파일 목록, 라이선스, 연락처, 생성 파일과 인증정보 포함 여부를 확인한다. 개인 설정, 비공개 작업, 로그, 시험 캡처와 Git 메타데이터는 제외한다.
+4. 저장소 루트에서 아래 명령을 실행한다. 필요하면 `python3`을 사용한다. 화면이나 동작을 바꿨으면 해당 보드에서 작업 흐름도 확인한다. 제공자 응답을 모의한 결과와 실제 서비스 검증을 구분한다.
 
 ```sh
 python -I -B -S -X utf8 skills/docs-canon/scripts/doctor.py
@@ -16,16 +16,16 @@ git diff --cached --check
 git ls-files skills/docs-canon
 ```
 
-## Hosted verification
+## GitHub에서 검증
 
-The [verification workflow](../.github/workflows/verify.yml) runs on main, codex branches, pull requests and manual dispatch. Verify the exact commit on Windows, Ubuntu, Apple silicon and Intel macOS. The [installer check](../.github/verify_release.py) compares the ZIP to Git and runs two installations in a temporary profile. The [browser check](../.github/test_board_ui.py) exercises the local board in Chromium, Firefox and WebKit. Keep provider credentials out of CI. WebKit coverage does not certify Safari or screen capture permission dialogs.
+[검증 워크플로](../.github/workflows/verify.yml)는 main과 codex 브랜치, 풀 리퀘스트, 수동 실행을 지원한다. 같은 커밋을 Windows, Ubuntu, Apple silicon과 Intel macOS에서 검증한다. [설치 검사](../.github/verify_release.py)는 ZIP과 Git을 대조하고 임시 프로필에서 두 번 설치한다. [브라우저 검사](../.github/test_board_ui.py)는 Chromium, Firefox, WebKit에서 로컬 보드를 확인한다. CI에는 제공자 인증정보를 넣지 않는다. Safari와 화면 캡처 권한 창은 별도로 확인한다.
 
-## Package and publish
+## 패키지 생성과 게시
 
-After independent review, commit the approved files. Inspect the commits being pushed. Create an annotated `vMAJOR.MINOR.PATCH` tag on that exact commit. For example, replace the version and use Git to export the tagged subdirectory.
+독립 검토를 마치면 승인된 파일을 커밋하고 푸시할 커밋 범위를 확인한다. 게시 대상 커밋에 주석이 있는 `vMAJOR.MINOR.PATCH` 태그를 붙인다. 아래 명령의 버전을 바꿔 태그가 가리키는 하위 폴더를 내보낸다.
 
 ```sh
 git archive --format=zip --prefix=docs-canon/ -o docs-canon-X.Y.Z.zip vX.Y.Z:skills/docs-canon
 ```
 
-Test the extracted ZIP with a clean user profile. Verify that the files equal the tagged tree and calculate SHA-256 for the ZIP. Publish a GitHub release from the verified tag, attaching `docs-canon-X.Y.Z.zip` and `SHA256SUMS`. Verify the public README, license, topics, tag commit, asset download and checksum from a signed-out client. Publish a new patch version for any correction to released files.
+새 사용자 프로필에서 ZIP을 풀어 시험한다. 각 파일이 태그의 원본과 일치하는지 대조하고 ZIP의 SHA-256을 계산한다. 검증한 태그로 GitHub 릴리즈를 게시하고 `docs-canon-X.Y.Z.zip`과 `SHA256SUMS`를 첨부한다. 로그아웃 상태에서 공개 README, 라이선스, 주제 태그, 버전 태그의 커밋, 파일 다운로드와 체크섬을 확인한다. 배포 파일을 수정할 때는 새 패치 버전으로 게시한다.

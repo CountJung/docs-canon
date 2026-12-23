@@ -129,6 +129,17 @@ class CheckerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check.save_language(self.root, paths, {"tag":v, "manage":True})
 
+    def test_regional_writing_does_not_depend_on_display_override(self):
+        paths = self.language_fixture()
+        self.write("docs/kanban.json", '{"writing":"ko-KR"}')
+        for menu in ("", "en", "ko-KR"):
+            settings = check.language_settings(self.root,paths,override=menu)
+            self.assertEqual(settings["writing"], "ko-KR")
+        self.assertEqual(check.save_language(self.root,paths,dict(tag="en",manage=False))["writing"], "ko-KR")
+        self.write("docs/kanban.json", '{"writing":"ko-KR","languages":["ko","en"]}')
+        with self.assertRaises(ValueError):
+            check.language_settings(self.root,paths)
+
     def test_language_view_and_source_identity(self):
         paths = self.language_fixture()
         check.save_language(self.root, paths, {"tag":"en", "manage":True})
@@ -165,6 +176,63 @@ class CheckerTests(unittest.TestCase):
         self.assertIn("invalid docs/TODO-en.md",self.run_check("--translations")[1])
         self.assertEqual(self.run_check("--board","check","--strict-warnings")[0],1)
         self.assertEqual(self.board_data()["cards"][0]["next"], "")
+
+    def test_existing_tab_wins_over_explicit_open_and_simultaneous_requests(self):
+        import json
+        paths = self.language_fixture()
+        state = dict(protocol=2, project=check.board_identity(self.root,paths),
+                     version=check.BOARD_VERSION, build=check.board_build(), tab=True)
+        with patch("urllib.request.build_opener") as client, patch.object(check,"open_browser") as launch, \
+                contextlib.redirect_stdout(io.StringIO()):
+            read = client.return_value.open.return_value.__enter__.return_value.read
+            read.return_value = json.dumps(state).encode()
+            for force in (False,True):
+                check.ensure_board(self.root,paths,8765,force=force)
+            self.assertEqual(client.return_value.open.call_count,2)
+            state["tab"]=False
+            read.side_effect=[json.dumps(state).encode(),b"wait",json.dumps(state).encode(),b"open"]
+            check.ensure_board(self.root,paths,9000,force=True)
+            launch.assert_not_called()
+            check.ensure_board(self.root,paths,9000)
+            launch.assert_called_once_with("http://127.0.0.1:9000/")
+            read.side_effect=[json.dumps(state).encode(),json.dumps(dict(state,tab=True)).encode()]
+            check.ensure_board(self.root,paths,8765)
+            self.assertEqual(launch.call_count,1)
+            for action in ("status","ensure"):
+                read.side_effect=[json.dumps(state).encode(),json.dumps(dict(state,tab=True)).encode()]
+                with contextlib.redirect_stdout(io.StringIO()) as target:
+                    check.ensure_board(self.root,paths,8765,show=False,action=action)
+                self.assertNotIn(":8765/",target.getvalue())
+                self.assertIn("127.0.0.1",target.getvalue())
+
+    def test_reconnecting_port_survives_another_upgrade_request(self):
+        import json
+        paths = self.language_fixture()
+        state = dict(protocol=2,project=check.board_identity(self.root,paths),
+                     version=check.BOARD_VERSION,build=check.board_build(),tab=False)
+        for build in (state["build"],"older"):
+            with patch("urllib.request.build_opener") as client, patch.object(check,"open_browser") as launch, \
+                    patch("subprocess.Popen") as spawn, contextlib.redirect_stdout(io.StringIO()) as out:
+                read = client.return_value.open.return_value.__enter__.return_value.read
+                read.side_effect = [json.dumps(item).encode() for item in
+                                    (state,dict(state,build=build,reconnecting=True),state)]
+                check.ensure_board(self.root,paths,8765,force=True)
+                self.assertIn("재연결",out.getvalue())
+                self.assertNotIn(":8765/",out.getvalue())
+                launch.assert_not_called()
+                spawn.assert_not_called()
+
+    def test_legacy_tab_alone_does_not_open_a_second_board(self):
+        import json
+        paths=self.language_fixture()
+        stale=dict(protocol=2,project=check.board_identity(self.root,paths),version="1.5.0",tab=True)
+        with patch("urllib.request.build_opener") as client, patch("subprocess.Popen") as spawn, \
+                patch.object(check,"open_browser") as launch, contextlib.redirect_stdout(io.StringIO()):
+            read=client.return_value.open.return_value.__enter__.return_value.read
+            read.return_value=json.dumps(stale).encode()
+            self.assertEqual(check.ensure_board(self.root,paths,9123),0)
+            launch.assert_not_called()
+            spawn.assert_not_called()
 
     def test_legacy_server_requires_explicit_restart(self):
         paths = self.language_fixture()
@@ -737,9 +805,13 @@ class CheckerTests(unittest.TestCase):
         from urllib.request import build_opener, ProxyHandler, Request
         from urllib.error import HTTPError
         self.write("docs/TODO.md","- [ ] CARD-101 준비\n")
+        import argparse, hashlib
+        paths = check.board_paths(self.root, argparse.Namespace(docs_dir=None, todo=None, pending=None, history=[]))
+        inherited = check.board_identity(self.root,paths) + ":" + hashlib.sha256(b"retired").hexdigest()
         with subprocess.Popen([sys.executable,"-I","-B","-S","-X","utf8",str(Path(check.__file__).resolve()),
                                str(self.root),"--board","serve","--port","0"],
-                              env=dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root)),
+                              env=dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root),
+                                       DOCS_CANON_TAB_HANDOVER=inherited),
                               stdout=subprocess.PIPE,encoding="utf8") as server:
             try:
                 url=server.stdout.readline().strip().split()[-1]
@@ -766,8 +838,40 @@ class CheckerTests(unittest.TestCase):
                     read("board-alive",{"X-Board-View":"a"*32},True)
                 self.assertEqual(forged.exception.code,403)
                 self.assertFalse(json.loads(read("board-health"))["tab"])
+                terminal={**headers,"X-Board-View":"e"*32,"X-Board-Client":"terminal"}
+                read("board-alive",terminal,True)
+                read("board-away",terminal,True)
+                self.assertEqual(read("board-open",post=True),"wait")
+                def close_browser(view):
+                    h={**headers,"X-Board-View":view*32}
+                    read("board-alive",h,True)
+                    read("board-away",h,True)
+                close_browser("f")
+                previous={**headers,"X-Board-View":"1"*32,"X-Board-Control":"retired"}
+                with self.assertRaises(HTTPError) as reconnect:
+                    read("board-alive",previous,True)
+                self.assertEqual((reconnect.exception.code,reconnect.exception.read()),(403,b"wake"))
+                with self.assertRaises(HTTPError) as retired:
+                    read("board-stop",previous,True)
+                self.assertEqual(retired.exception.code,403)
+                self.assertFalse(json.loads(read("board-health"))["tab"])
+                self.assertEqual(read("board-open",post=True),"wait")
+                self.assertTrue(json.loads(read("board-health"))["reconnecting"])
+                close_browser("1")
+                self.assertFalse(json.loads(read("board-health"))["reconnecting"])
+                terminal["X-Board-View"]="2"*32
+                self.assertEqual(read("board-open",post=True),"open")
+                read("board-alive",terminal,True)
+                read("board-away",terminal,True)
+                self.assertEqual(read("board-open",post=True),"wait")
                 hidden={**headers,"X-Board-View":"c"*32}
                 self.assertEqual(read("board-alive",hidden,True),"ok")
+                # A second launcher can race with the first tab registering.
+                self.assertEqual(read("board-open",post=True),"wait")
+                self.assertEqual(read("board-suspend",hidden,True),"ok")
+                self.assertEqual(read("board-open",post=True),"wait")
+                self.assertEqual(read("board-alive",hidden,True),"wake")
+                read("board.json",{**hidden,"X-Board-Project":project,"X-Board-Restart":"1"})
                 self.assertTrue(json.loads(read("board-health"))["tab"])
                 with self.assertRaises(HTTPError) as untrusted:
                     read("board-release", {"X-Board-View":"a"*32}, True)
@@ -1083,6 +1187,63 @@ class CheckerTests(unittest.TestCase):
                         check.open_browser("http://127.0.0.1:1/")
                 self.assertEqual(browser.call_count,opened)
 
+    @patch.object(check,"system_language",return_value="ko-KR")
+    def test_language_gate_checks_changed_prose_and_board(self,_system):
+        self.write("docs/README.md","[작업](TODO.md)")
+        old = "# Old tasks from another team\n"
+        self.write("docs/TODO.md",old)
+        self.commit_all()
+        self.write("docs/TODO.md",old + "| 작업 | 다음 행동 |\n|---|---|\n| 작업 확인 | Check the new results |\n")
+        for args in (("--changed",), (), ("--board","check")):
+            result,out=self.run_check(*args,"--strict-warnings")
+            self.assertEqual(result,1,out)
+            self.assertIn("docs/TODO.md:4 · ko-KR",out)
+            self.assertNotIn("docs/TODO.md:1 ·",out)
+        self.assertIn("docs/TODO.md:1 ·",self.run_check("--check-language")[1])
+        self.write("docs/TODO.md",old+"## 작업 확인\n")
+        self.assertEqual(self.run_check("--changed","--strict-warnings")[0],0)
+        self.write("docs/new.md","# Review the report\n")
+        self.assertIn("docs/new.md:1 · ko-KR", self.run_check("--changed")[1])
+
+    @patch.object(check,"system_language",return_value="ko-KR")
+    def test_language_checks_only_changed_cells(self,_system):
+        self.write("docs/README.md","[작업](TODO.md)")
+        table="| 작업 | 확인일 |\n|---|---|\n| Review old report | 2026-10-01 |\n"
+        self.write("docs/TODO.md",table)
+        self.commit_all()
+        self.write("docs/TODO.md",table.replace("10-01","10-02")+"\nVisual Studio Code\n")
+        result,out=self.run_check("--changed","--strict-warnings")
+        self.assertEqual(result,0,out)
+        self.write("docs/TODO.md",table.replace("old report","new report 한"))
+        self.assertIn("docs/TODO.md:3 · ko-KR",self.run_check("--changed")[1])
+
+    @patch.object(check,"system_language",return_value="ko-KR")
+    def test_moved_row_uses_id_when_inserting_another_task(self,_system):
+        self.write("docs/README.md","[작업](TODO.md)")
+        head="| ID | 작업 | 갱신일 |\n|---|---|---|\n"
+        row="| LANG-12 | Check older items | 2026-10-01 |\n| DOC-12.C02 | Verify older items | 2026-10-01 |\n"
+        self.write("docs/TODO.md",head+row)
+        self.commit_all()
+        inserted="| LANG-13 | Check new items | 2026-10-02 |\n"
+        self.write("docs/TODO.md",head+inserted+row.replace("10-01","10-02"))
+        out=self.run_check("--changed")[1]
+        self.assertIn("docs/TODO.md:3 · ko-KR",out)
+        self.assertNotIn("docs/TODO.md:4 · ko-KR",out)
+        self.assertNotIn("docs/TODO.md:5 · ko-KR",out)
+
+    def test_language_exceptions_and_explicit_target(self):
+        path=self.write("docs/notes.md", "# Windows SDK · UTF-8 · office-legal\n"
+                        "> An exact quote from the source\n"
+                        "~~~sh\nrun a command\n~~~\n"
+                        "본문 · [docs-canon](https://example.org) · `git status --short`\n"
+                        "<!-- preserve this original statement -->\n"
+                        "## Check the results\n")
+        other=self.write("docs/notes-en.md","Keep this translation unchanged")
+        multi=self.write("README.md","<!-- docs-canon:writing multilingual -->\nAn English guide")
+        explicit=self.write("docs/guide.md","<!-- docs-canon:writing en -->\n# English guide\n한국어로 쓴 문장")
+        found=check.writing_checks()["warnings"](self.root,[path,other,multi,explicit],{},"ko",vars(check))
+        self.assertEqual(found,["docs/notes.md:8 · ko 작성 언어 확인","docs/guide.md:3 · en 작성 언어 확인"])
+
     def test_changed_in_repository_subfolder(self):
         table="| 상태 | ID |\n|---|---|\n| 진행 중 | [SUB-1](#sub-1) |\n{}\n## SUB-1\n"
         self.write("app/README.md","[tasks](docs/TODO.md)\n[history](docs/JOURNAL.md)\n[shared](../shared.md)")
@@ -1095,8 +1256,10 @@ class CheckerTests(unittest.TestCase):
         self.root=self.root/"app"
         self.assertEqual(self.run_check("--changed","--strict-warnings")[0],0)
         self.write("docs/TODO.md",table.format("| 진행 중 | SUB-2 |\n")+"[x](missing.md)\n")
-        self.write("docs/JOURNAL.md","# History\n")
-        result,out=self.run_check("--changed","--auto-ids")
+        self.write("docs/JOURNAL.md","# History\nReview the new results.\n")
+        with patch.object(check,"system_language",return_value="ko-KR"):
+            result,out=self.run_check("--changed","--auto-ids")
+        self.assertIn("docs/JOURNAL.md:2 · ko-KR",out)
         self.assertEqual(result,1)
         self.assertIn("docs/TODO.md: missing.md",out)
         self.assertIn("자동 감지한 갱신 ID: SUB-2\n",out)
@@ -1246,6 +1409,8 @@ class CheckerTests(unittest.TestCase):
 
     def lifecycle(self, todo="", pending="", history="", history_name="COMPLETED.md"):
         self.write("docs/README.md", f"[작업](TODO.md) [대기](PENDING.md) [이력]({history_name})")
+        # This fixture models a project whose records are always written in Korean.
+        self.write("docs/kanban.json", '{"writing":"ko"}')
         self.write("docs/TODO.md", todo or "현재 착수할 작업이 없다.")
         self.write("docs/PENDING.md", "# 대기\n" + pending)
         self.write("docs/" + history_name, "# 이력\n" + history)

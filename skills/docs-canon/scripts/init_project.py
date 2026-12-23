@@ -121,7 +121,7 @@ def existing(root, files):
 def summary(text):
     if PRIVATE.search(text) or any(x in text for x in ("=", "<", ">", "\\", "|", "`", "[", "]")):
         return ""
-    return " ".join(text.replace("*", "").split())[:96].rstrip()
+    return text.strip()[:96].rstrip()
 
 
 def inspect(root, files, api, ko):
@@ -199,7 +199,15 @@ def render(root, files, api, ko):
     entries = []
     for kind, title, path, n, source_id in facts:
         ref = quote(path, safe="/-_.")
-        entries.append((f"{kind} · {title}",f"{ref} (L{n})",
+        evidence = f"{ref} (L{n})"
+        if (ko and not re.search("[가-힣]",title)) or (not ko and re.search("[가-힣]",title)):
+            # Preserve a sanitized excerpt as evidence. The agent names the task after reviewing it.
+            evidence += f" · {chr(96)}{title}{chr(96)}"
+            title = tr(f"{path.rsplit('/',1)[-1]} {n}행 미완료 항목 확인",
+                       f"Review open item in {path.rsplit('/',1)[-1]} at line {n}")
+        else:
+            title = " ".join(title.replace("*", "").split()) or tr("원문에서 내용 확인","Review at source")
+        entries.append((f"{kind} · {title}",evidence,
                         tr("현재 구현과 원문을 대조해 남은 범위를 정한다.","Compare the source with the current implementation."),
                         tr("남은 범위와 검증 방법 또는 이미 해결된 근거를 기록한다.",
                            "Record the remaining scope and verification, or evidence of prior resolution."),source_id))
@@ -327,17 +335,11 @@ def prepare(root, paths, args, api):
             raise ValueError("Cannot check document exclusions.") from exc
         if ignored.returncode!=1:
             raise ValueError("Check ignored document paths before initialization.")
-    code = api["initial_language"](root,paths)
     if (directory/"kanban.json").is_file():
-        import json
         config = directory/"kanban.json"
         if linked(config) or config.stat().st_size>65536:
             raise ValueError("Invalid kanban.json")
-        settings = json.loads(api["read"](config))
-        if not isinstance(settings,dict):
-            raise ValueError("Invalid kanban.json")
-        if "source" in settings:
-            code = api["language"](settings["source"])
+    code = api["initial_language"](root,paths)
     if office and any(p.parent in (root,directory) and p.name.lower() in
                       ("pending.md","history.md","journal.md","completed.md") for p in files):
         raise ValueError("Check existing task history before starting a new office workflow.")
@@ -378,4 +380,7 @@ def prepare(root, paths, args, api):
                         raise ValueError("Document target changed during initialization.")
     finally:
         lock.unlink(missing_ok=True)
-    print("docs-canon init:",", ".join(created),count,"office steps. Confirm inputs before drafting." if office else "Backlog. Verify candidates against project evidence.")
+    if code.startswith("ko"):
+        print("문서 초기화 ·", ", ".join(created), f"· {count}건", "작성 전에 입력 자료를 확인하세요." if office else "작업 후보를 원문과 대조하세요.")
+    else:
+        print("docs-canon init:",", ".join(created),count,"office steps. Confirm inputs before drafting." if office else "Backlog. Verify candidates against project evidence.")

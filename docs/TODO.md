@@ -1,6 +1,6 @@
-# Open work
+# 남은 작업
 
-Use [GitHub Issues](https://github.com/CountJung/docs-canon/issues) to propose a change. Track accepted work here with a stable ID. Move completed work to [version history](HISTORY.md).
+[GitHub Issues](https://github.com/CountJung/docs-canon/issues)에서 개선을 제안한다. 채택한 작업은 고유 ID로 추적하고 완료한 항목은 [변경 이력](HISTORY.md)으로 옮긴다.
 
 | 우선순위 | 상태 | ID | 작업 | 담당 | 다음 행동 | 완료 조건 | 근거 | 갱신일 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

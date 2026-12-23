@@ -772,17 +772,32 @@ def touched_lines(root,path):
     diff = git_lines(root,"diff","-U0","HEAD","--",rel(path,root))
     if not diff:
         return None
-    touched = set()
+    touched = {}
+    removed = []
+    start = None
     for line in diff:
         if m:=HUNK.match(line):
-            start,count=int(m[1]),int(m[2] or 1)
-            touched.update(range(start,start+count))
+            start = int(m[1])
+            removed = []
+            offset = 0
+        elif start is not None and line.startswith("-"):
+            removed.append(line[1:])
+        elif start is not None and line.startswith("+"):
+            # Pair replaced rows in order. Extra rows have no previous cells.
+            touched[start + offset] = removed[offset] if offset < len(removed) else None
+            offset += 1
     return touched
 
-def long_lines(root,files,limit,only_touched):
+@lru_cache(maxsize=1)
+def writing_checks():
+    import runpy
+    return runpy.run_path(str(Path(__file__).resolve().with_name("writing.py")))
+
+
+def long_lines(root,files,limit,touched):
     found=[]
     for f in files:
-        keep=touched_lines(root,f) if only_touched else None
+        keep=touched.get(f)
         found.extend(f"{rel(f,root)}:{n} {len(line)}자" for n,line in enumerate(read(f).splitlines(),1)
                      if len(line)>limit and (keep is None or n in keep))
     return found
@@ -1188,8 +1203,7 @@ def writing_language(mode, regional):
 
 
 def initial_language(root, paths):
-    mode = local_languages(root, paths).get("writing", "system")
-    return writing_language(mode, regional_language())
+    return language_settings(root, paths)["writing"]
 
 
 def language_settings(root, paths, browser="", override=""):
@@ -1201,12 +1215,18 @@ def language_settings(root, paths, browser="", override=""):
     if not isinstance(cfg, dict) or not isinstance(cfg.get("languages", []), list):
         raise ValueError("Invalid kanban.json language settings.")
     source = cfg.get("source")
+    if source is None and not paths["todo"].is_file():
+        source = "ko" if document_language().startswith("ko") else "en"
     if source is None:
         with paths["todo"].open("rb") as f:
-            source = "ko" if re.search("[가-힣]", f.read(8192).decode("utf-8", "ignore")) else "en"
+            sample = visible(f.read(8192).decode("utf-8", "ignore"))
+            prose = writing_checks()["LITERALS"].sub(" ", board_plain(sample))
+            source = "ko" if re.search("[가-힣]", prose) else "en"
     source = language(source)
     allowed = list(dict.fromkeys(language(v) for v in cfg.get("languages", [])))
-    if allowed and source not in allowed:
+    # An inferred source describes the file. It cannot expand the menu list
+    # or prevent a system-language template from being read after initialization.
+    if cfg.get("source") is not None and allowed and source not in allowed:
         raise ValueError("The source language must be allowed.")
     prefs = local_languages(root, paths)
     added = list(dict.fromkeys(language(v) for v in prefs.get("added", [])))
@@ -1217,7 +1237,19 @@ def language_settings(root, paths, browser="", override=""):
             if value and language(value) not in presets + added:
                 added.append(language(value))
     added = [v for v in added if v not in presets]
+    default_mode = cfg.get("writing", "system")
+    if default_mode not in ("system", "locale"):
+        default_mode = language(default_mode)
+        if default_mode not in presets:
+            if allowed:
+                raise ValueError("Project writing language must be in the language list.")
+            presets.append(default_mode)
+            if default_mode in added:
+                added.remove(default_mode)
     available = presets + added
+    mode = prefs.get("writing", default_mode)
+    if mode not in ("system", "locale") and mode not in available:
+        mode = default_mode
     managed = sorted({language(v) for v in prefs.get("managed", [])
                       if language(v) in available and language(v) != source})
     choice = language(override) if override else prefs.get("selected", "")
@@ -1227,11 +1259,8 @@ def language_settings(root, paths, browser="", override=""):
         available.append(language(choice))
     system, regional = locale_tag(system_language()), regional_language()
     detected = list(dict.fromkeys(tag for tag in (system, regional) if tag))
-    mode = prefs.get("writing", "system")
-    if mode not in ("system", "locale") and mode not in available:
-        mode = "system"
     preferred = [choice, cfg.get("default", ""), system]
-    preferred += [v.split(";")[0].strip() for v in browser.split(",")] + ["en", source]
+    preferred += [v.split(";")[0].strip() for v in browser.split(",")] + ["en", source, presets[0]]
     for name in preferred:
         if not name or not isinstance(name, str):
             continue
@@ -1264,7 +1293,8 @@ def save_language(root, paths, change):
         mode = settings["writingMode"]
         if mode == tag:
             mode = "system"
-        tag = settings["selected"] if settings["selected"] != tag else settings["source"]
+        fallback = settings["source"] if settings["source"] in settings["presets"] else settings["presets"][0]
+        tag = settings["selected"] if settings["selected"] != tag else fallback
     else:
         if tag not in settings["presets"] + added:
             if change.get("add") is not True:
@@ -1376,7 +1406,8 @@ def translation_report(root, paths, options, explicit, strict):
                 print(item["header"])
                 failed = True
     if not tags:
-        print("No additional document languages requested.")
+        print("추가 문서 언어 요청 없음" if options["writing"].split("-")[0] == "ko" else
+              "No additional document languages requested.")
     return int(strict and failed)
 
 
@@ -1746,7 +1777,9 @@ def board_document(root, paths):
             raise ValueError(f"{rel(path, root)}: 직접 수정한 내용이 있어 덮어쓰지 않습니다. "
                              "바뀐 상태를 작업 목록 원본에 옮기고 이 파일을 지운 뒤 다시 실행하세요.")
     options = language_settings(root, paths)
-    options = language_settings(root, paths, override=options["source"])
+    # A shared snapshot follows the source, independently of the menu allowlist.
+    source = options["source"]
+    options.update(selected=source, ui="ko" if source.split("-")[0] == "ko" else "en")
     body = board_markdown(board_snapshot(root, paths, ("", "", False), options), paths, recent=10).rstrip() + "\n"
     return path, current, BOARD_VIEW.format(hashlib.sha256(body.encode()).hexdigest()) + "\n" + body
 
@@ -1923,11 +1956,11 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
         if state.get("version") != BOARD_VERSION and state.get("build")!=build:
             print(f"기존 보드 버전이 다릅니다. 작성한 답변을 보관한 뒤 --board stop, --board ensure 순으로 실행하세요. {url}")
             return 0
-        if show and (force or state.get("suspended") or not state.get("tab")):
+        if show and (state.get("suspended") or not state.get("tab")):
             try:
                 with opener.open(url + "board-open", data=b"", timeout=1) as reply:
                     allowed = reply.read(16) == b"open"
-                if allowed or (force and not state.get("suspended")):
+                if allowed and not state.get("tab"):
                     address = url
                     if state.get("chatNonce"):
                         try:
@@ -1953,14 +1986,19 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
     def address(candidate):
         return f"http://127.0.0.1:{candidate}/"
 
+    def occupied(state):
+        return bool(state.get("tab") or state.get("reconnecting"))
+
     found = []
     for p in ports:
         state = health(address(p))
         if state:
             found.append((p,state))
-            if state.get("build")==build or not state.get("version"):
+            if not state.get("version") or (state.get("build")==build and state.get("tab")):
                 break
-    found.sort(key=lambda pair: (pair[1].get("build")!=build, not bool(pair[1].get("build"))))
+    # A headless server may share a project with an already open fallback port.
+    found.sort(key=lambda pair: (not occupied(pair[1]), not bool(pair[1].get("tab")),
+                                 pair[1].get("build")!=build, not bool(pair[1].get("build"))))
     if action == "probe":
         return bool(found)
     if app_event and app_event.get("kind") in ("Stop","AfterAgent"):
@@ -1983,13 +2021,21 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
             return 0
         stale = action=="ensure" and state.get("build")!=build
         if stale and not state.get("build") and state.get("version"):
-            # A legacy server cannot attest to active edits. Use a spare port.
+            # A legacy server cannot attest to active edits. Never add a tab beside it.
+            if state.get("tab") and show and not any(s.get("build")==build and s.get("tab") for _,s in found):
+                return 0
             if not state.get("tab"):
                 legacy_closed.append((candidate, state["version"]))
             ports.remove(candidate)
             continue
         if stale and not state.get("build"):
             return announce(url,state,"기존 보드")
+        if action == "ensure" and state.get("reconnecting") and not state.get("tab"):
+            # Keep the old heartbeat proof until that browser checks in or expires.
+            if not stale:
+                link_app(url, state)
+            print(f"Docs Canon 칸반 · 기존 탭 재연결 대기 {url}")
+            return 0
         if stale and state.get("busy"):
             print(f"진행 중인 작업 보호 · 다음 작업에서 자동 갱신 {url}")
             return 0
@@ -2065,8 +2111,13 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
         cmd = serve_command(candidate)
         options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS}
                    if os.name == "nt" else {"start_new_session": True})
-        if handover and handover.get("chatNonce"):
-            options["env"] = dict(os.environ,DOCS_CANON_RELOAD=identity+":"+handover["chatNonce"])
+        if handover:
+            env = options["env"] = os.environ.copy()
+            if handover.get("chatNonce"):
+                env["DOCS_CANON_RELOAD"] = identity+":"+handover["chatNonce"]
+            if handover.get("tab"):
+                import hashlib
+                env["DOCS_CANON_TAB_HANDOVER"] = identity + ":" + hashlib.sha256(token[1].encode()).hexdigest()
         child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, **options)
         deadline = time.monotonic() + 6
@@ -2078,7 +2129,7 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
                         break
                     time.sleep(.1)
                     continue
-                if handover and handover.get("tab") and not handover.get("suspended") and not force:
+                if handover and handover.get("tab"):
                     link_app(url,state)
                     print(f"Docs Canon 칸반 갱신 · 열린 탭 유지 {url}")
                     return 0
@@ -2289,7 +2340,13 @@ def serve_board(root, paths, port):
     from threading import Thread, Lock, Timer
 
     lock = Lock()
-    last = {"launch": float("-inf")}
+    naming()["bind_empty_history"](root,paths)
+    identity = board_identity(root, paths)
+    # A background tab needs time to reconnect after an in-place upgrade.
+    import hashlib
+    owner, _, old_digest = os.environ.pop("DOCS_CANON_TAB_HANDOVER", "").partition(":")
+    inherited = owner == identity
+    last = {"launch": float("-inf"), "reconnect": time.monotonic() + 150 if inherited else 0}
     tabs = {}
     departed = {}
     suspended=set()
@@ -2312,12 +2369,14 @@ def serve_board(root, paths, port):
                 departed[view] = None
                 if len(departed) > 128:
                     del departed[next(iter(departed))]
+                browser_closed = view in tabs and view not in terminals
                 tabs.pop(view, None)
                 terminals.discard(view)
                 suspended.discard(view)
                 waking.discard(view)
-                if not tabs:
+                if browser_closed and not (tabs.keys() - terminals):
                     last["launch"] = float("-inf")
+                    last["reconnect"] = 0
             elif view in departed:
                 return None
             elif re.fullmatch(r"[a-f0-9]{32}", view) and (len(tabs) < 128 or view in tabs):
@@ -2329,8 +2388,6 @@ def serve_board(root, paths, port):
         if not active_tab():
             server.shutdown()
 
-    naming()["bind_empty_history"](root,paths)
-    identity = board_identity(root, paths)
     build = board_build()
     control = secrets.token_urlsafe(32)
     upgrading = False
@@ -2409,7 +2466,8 @@ def serve_board(root, paths, port):
                     open_tabs=tabs.keys()-terminals
                     opened=bool(open_tabs)
                     asleep=opened and suspended.issuperset(open_tabs)
-                self.send_data("application/json", json.dumps({"protocol":2, "version":BOARD_VERSION, "build":build,"busy":busy(), "project":identity, "tab":opened, "suspended":asleep, "chatNonce":chat.nonce if chat else ""}))
+                    reconnecting=not opened and time.monotonic() < last["reconnect"]
+                self.send_data("application/json", json.dumps({"protocol":2, "version":BOARD_VERSION, "build":build,"busy":busy(), "project":identity, "tab":opened, "reconnecting":reconnecting, "suspended":asleep, "chatNonce":chat.nonce if chat else ""}))
             elif route == "/":
                 # Local controls must remain reachable while task files are being replaced.
                 if self.headers.get("X-Board-Client")=="terminal" and self.headers.get("X-Board-Project")==identity:
@@ -2494,7 +2552,8 @@ def serve_board(root, paths, port):
                     open_tabs=tabs.keys()-terminals
                     if open_tabs and not waking and suspended.issuperset(open_tabs):
                         waking.add(next(iter(open_tabs)))
-                    allowed = not waking and now - last["launch"] > 6
+                    # A tab can register after the launcher reads /board-health.
+                    allowed = not open_tabs and now >= last["reconnect"] and now - last["launch"] > 6
                     if allowed:
                         last["launch"] = now
                 self.send_data("text/plain", "open" if allowed else "wait")
@@ -2503,8 +2562,20 @@ def serve_board(root, paths, port):
                 self.send_error(404)
                 return
             host = f"127.0.0.1:{self.server.server_port}"
-            if (self.headers.get("Host") != host or self.headers.get("Origin") != "http://" + host
-                    or not secrets.compare_digest(self.headers.get("X-Board-Control", "").encode("utf-8"), control.encode("ascii"))):
+            if self.headers.get("Host") != host or self.headers.get("Origin") != "http://" + host:
+                self.send_error(403)
+                return
+            supplied = self.headers.get("X-Board-Control", "").encode("utf-8")
+            if not secrets.compare_digest(supplied, control.encode("ascii")):
+                # Old background pages ignore the 403. Reserve their slot without
+                # giving the retired token access to data, commands or chat.
+                if (inherited and self.path == "/board-alive" and not self.headers.get("X-Board-Client")
+                        and re.fullmatch(r"[a-f0-9]{32}", self.headers.get("X-Board-View", ""))
+                        and secrets.compare_digest(hashlib.sha256(supplied).hexdigest(), old_digest)):
+                    with lock:
+                        last["reconnect"] = time.monotonic() + 150
+                    self.send_data("text/plain", "wake", 403)
+                    return
                 self.send_error(403)
                 return
             if self.path == "/board-auto":
@@ -2645,9 +2716,9 @@ def serve_board(root, paths, port):
                 result = {"refused": "storage"}
             self.send_data("application/json", json.dumps(result))
 
-        def send_data(self, mime, data):
+        def send_data(self, mime, data, status=200):
             payload = data.encode("utf-8")
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", mime + "; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-store")
@@ -3272,8 +3343,18 @@ window.addEventListener("pagehide",e=>{
  post(stopped?"/board-release":"/board-away").catch(()=>{});
 });
 // A stopped tab can resume. Keep its lease without reading task data or starting Git.
-setInterval(()=>{if(!leaving&&document.hidden&&!stopped)post("/board-alive").catch(()=>{})},30000);
-setInterval(()=>{if(!leaving&&stopped&&!stopping&&!starting)post("/board-alive").then(r=>r.text()).then(v=>{if(v==="wake"&&!leaving&&stopped)startBoard()}).catch(()=>{})},3500);
+async function keepTab(){
+ try{
+  const reply=await post("/board-alive");
+  if(leaving)return;
+  // After an upgrade the previous control token expires. The read checks the project
+  // and protects open drafts before reloading this tab.
+  if(reply.status===403&&!stopped){await load();return}
+  if(stopped&&(reply.status===403||await reply.text()==="wake")&&!leaving)startBoard();
+ }catch{}
+}
+setInterval(()=>{if(!leaving&&document.hidden&&!stopped)keepTab()},30000);
+setInterval(()=>{if(!leaving&&stopped&&!stopping&&!starting)keepTab()},3500);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)load()});
 startBoard(true);
 </script></body></html>"""
@@ -3528,15 +3609,19 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=8765, help="로컬 보드 포트")
     opening = ap.add_mutually_exclusive_group()
     opening.add_argument("--no-open", action="store_true", help="ensure로 서버만 준비")
-    opening.add_argument("--open", action="store_true", help="ensure로 탭 다시 열기")
+    opening.add_argument("--open", action="store_true", help="자동 시작을 꺼도 기존 탭을 재사용하고 탭이 없을 때 열기")
     ap.add_argument("--kanban",action="store_true",help="TODO 표·체크 항목의 명시적 선행 ID 검사")
     ap.add_argument("--strict-warnings",action="store_true")
+    ap.add_argument("--check-language", action="store_true", help="기존 문서 전체의 작성 언어도 확인")
     import runpy
     queue_cli=runpy.run_path(str(Path(__file__).resolve().with_name("queue_cli.py")))
     queue_cli["arguments"](ap)
     a=ap.parse_args(argv)
     root=Path(a.root).resolve()
     _listing.clear()
+    if a.check_language and (a.init or a.board or a.translations or a.queue or a.names or a.rename_doc is not None
+                             or a.working_id or a.work_end):
+        ap.error("--check-language는 문서 검사와 함께 사용하세요.")
     if not root.is_dir() or a.max_line<1:
         ap.error("존재하는 루트와 양수 max-line이 필요합니다.")
     if a.board_status_file and a.board!="serve":
@@ -3663,7 +3748,13 @@ def main(argv=None):
                         and c["incomplete"]]
                 if gaps:
                     print(translator(data["language"])("담당·다음 행동·완료 조건·근거 중 미기록 포함"), ", ".join(dict.fromkeys(gaps)))
-                return int(a.strict_warnings and bool(data["warnings"] or gaps))
+                changed = changed_paths(root)
+                files = [p for p in paths.values() if changed and p in changed and p.is_file()]
+                notes = writing_checks()["warnings"](root, files, {p:touched_lines(root,p) for p in files},
+                                                     data["language"]["writing"], globals())
+                for note in notes[:10]:
+                    print(note)
+                return int(a.strict_warnings and bool(data["warnings"] or gaps or notes))
             print(board_markdown(data, paths))
             return 0
         except (ValueError, OSError) as e:
@@ -3731,7 +3822,7 @@ def main(argv=None):
         kept=[o for o in orphans if config or related((root/o).resolve(),registry.resolve())]
         legacy+=len(orphans)-len(kept)
         sections[f"등록부 도달성 ({rel(registry,root)})"]=kept
-    print(f"형식 검사만 수행: .md {len(every)}개 · 표/긴 줄 {len(scoped)}개")
+    print(f"문서 형식과 작성 언어 검사: .md {len(every)}개 · 표/긴 줄 {len(scoped)}개")
     errors=0
     for title,items in sections.items():
         errors+=len(items)
@@ -3756,8 +3847,22 @@ def main(argv=None):
                 view_notes.append(f"{rel(view,root)}: 작업 문서와 다름. --board file로 갱신")
         except (ValueError,OSError) as exc:
             view_notes.append(str(exc))
-    warns={"문서 이름 확인":name_notes,"칸반 문서 갱신":view_notes,
-           f"긴 줄 경고 (>{a.max_line}자)":long_lines(root,scoped,a.max_line,a.changed),
+    changed = paths if a.changed else changed_paths(root)
+    candidates = every if a.check_language or (a.changed and changed is None) else [
+        f for f in every if changed and f in changed]
+    touched = {f:touched_lines(root,f) for f in candidates if changed and f in changed}
+    language_notes = []
+    if candidates:
+        try:
+            tag = initial_language(root, dict(roles, todo=todo))
+            if tag.split("-")[0] not in ("ko", "en"):
+                print(f"- {tag} 작성 언어는 직접 확인하세요.")
+            language_notes = writing_checks()["warnings"](
+                root, candidates, {} if a.check_language else touched, tag, globals())
+        except (ValueError, OSError) as exc:
+            ap.error(str(exc))
+    warns={"작성 언어 확인":language_notes, "문서 이름 확인":name_notes,"칸반 문서 갱신":view_notes,
+           f"긴 줄 경고 (>{a.max_line}자)":long_lines(root,scoped,a.max_line,touched if a.changed else {}),
            "앵커 미일치 경고 (GitHub 제목 규칙)":anchor_warnings(root,every,related),
            "TODO 완료 항목 경고 (이력으로 옮길 것)":done_items(root, scoped, todo),
            "재개·이관 확인":transfers,
