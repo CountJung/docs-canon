@@ -139,20 +139,80 @@ class BoardExtensions(unittest.TestCase):
             self.assertEqual("",self.running())
         self.assertEqual("",self.running())
 
-    def test_signal_expires_and_cannot_outlive_its_card(self):
+    def test_direct_work_lasts_until_explicit_end_or_status_change(self):
         with self.assertRaises(ValueError):
             docs.work_signal(self.project, self.cards, "QA-7")
         docs.work_signal(self.project, self.cards, "QA-1")
         self.assertEqual("1"*64, self.running())
         self.cards[0]["group"] = "review"
+        self.assertEqual("", docs.work_signal(self.project, self.cards, observed=1))
+        self.cards[0]["group"] = "active"
+        self.assertEqual("1"*64, self.running())
+        self.cards[0]["group"] = "review"
+        self.assertEqual("", self.running())
+        self.cards[0]["group"] = "active"
         self.assertEqual("", self.running())
         docs.work_signal(self.project, self.cards, "QA-2")
         docs.work_signal(self.project, [], end="QA-1")
         self.assertEqual("2"*64, self.running())
+        for elapsed in (601, 86400):
+            with patch.object(time, "time", return_value=time.time()+elapsed):
+                self.assertEqual("2"*64, self.running())
+        with patch.object(Path,"unlink",side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                docs.work_signal(self.project, [], end="QA-2")
+        self.assertEqual("2"*64, self.running())
+        for _ in range(2):
+            docs.work_signal(self.project, [], end="QA-2")
+            self.assertEqual("", self.running())
+
+    def test_queue_does_not_hide_direct_work_status_changes(self):
+        docs.work_signal(self.project, self.cards, "QA-1")
+        q = dict(state="running", items=[dict(id="QA-2", state="running")], index=0)
+        board = {}
+        with patch.object(self.chat, "flow", SimpleNamespace(queue=SimpleNamespace(q=q))):
+            self.assertEqual("2"*64, docs.running_card(self.chat, self.cards, self.project, board=board))
+            self.assertNotIn("directStart", board)
+            self.cards[0]["group"] = "review"
+            self.assertEqual("2"*64, self.running())
+        self.cards[0]["group"] = "active"
+        self.assertEqual("", self.running())
+
+    def test_cancelled_history_retires_direct_work_but_missing_row_does_not(self):
+        docs.work_signal(self.project, self.cards, "QA-1")
+        self.assertEqual("", docs.running_card(None, [], self.project))
+        self.assertEqual("1"*64, self.running())
+        paths = {name:self.home/name for name in ("todo","pending","history")}
+        paths["todo"].write_text("# Work", encoding="utf8")
+        paths["history"].write_text("### QA-1 — withdrawn (Cancelled)", encoding="utf8")
+        cancelled = set()
+        data = docs.board_snapshot(self.home, paths, ("","",False), cancelled=cancelled)
+        self.assertEqual({"QA-1"}, cancelled)
+        self.assertEqual([], data["cards"])
+        self.assertEqual("", docs.running_card(None, data["cards"], self.project, cancelled=cancelled))
+        self.assertEqual("", self.running())
+
+    def test_failed_signal_cleanup_warns_and_retries_without_blocking_board(self):
+        docs.work_signal(self.project, self.cards, "QA-1")
+        self.cards[0]["group"] = "done"
+        board = {"warnings":[]}
+        with patch.object(Path, "unlink", side_effect=PermissionError):
+            self.assertEqual("", docs.running_card(None, self.cards, self.project, board=board))
+        self.assertEqual(1, len(board["warnings"]))
+        self.assertEqual("", self.running())
+        self.cards[0]["group"] = "active"
+        self.assertEqual("", self.running())
+
+    def test_legacy_signal_cannot_resurrect_an_abandoned_task(self):
+        import json
+        signal=self.home/".docs-canon"/"boards"/(self.project+".working")
+        signal.parent.mkdir(parents=True,exist_ok=True)
+        signal.write_text(json.dumps(["QA-1","1"*64,time.time()]),encoding="utf8")
+        self.assertEqual("1"*64, self.running())
         with patch.object(time, "time", return_value=time.time()+601):
             self.assertEqual("", self.running())
-        docs.work_signal(self.project, [], end="QA-2")
-        self.assertEqual("", self.running())
+            docs.work_signal(self.project, self.cards, "QA-1")
+            self.assertEqual("1"*64, self.running())
 
     def test_auto_disabled_even_after_board_stops(self):
         root = self.home

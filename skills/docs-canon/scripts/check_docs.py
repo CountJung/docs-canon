@@ -1857,7 +1857,7 @@ def history_table_entries(lines):
             yield key, stamp, state, idx, label or proof or key, proof
 
 
-def snapshot_cards(docs, issues):
+def snapshot_cards(docs, issues, *, cancelled=None):
     cards, warnings = {}, []
     for source in ("todo", "pending"):
         collect_cards(source, docs[source], cards, warnings)
@@ -1916,6 +1916,9 @@ def snapshot_cards(docs, issues):
             details = {}
             board_fields(body, details)
             board_enrich(finished, body, details)
+    if cancelled is not None:
+        cancelled.update(key for key, (_, _, _, state, _) in latest.items() if state == "cancelled")
+        cancelled.update(c["id"] for c in cards.values() if c["group"] == "cancelled")
     results = [c for c in cards.values() if c["group"] not in {"done", "cancelled"}]
     done = [c for c in cards.values() if c["group"] == "done"]
     results += sorted(done, key=lambda c: c["update"] if re.fullmatch(
@@ -1930,7 +1933,7 @@ def actionable(text):
         "없음", "미정", "미기록", "추후 결정", "none", "n/a", "tbd", "todo", "pending"}
 
 
-def board_snapshot(root, paths, git_state=None, options=None):
+def board_snapshot(root, paths, git_state=None, options=None, *, cancelled=None):
     # A legacy writer can create the first completion journal after the board starts.
     history = paths["history"]
     if history.name == naming()["NAMES"]["history"][0] and not history.exists() and history.parent.is_dir():
@@ -1964,7 +1967,7 @@ def board_snapshot(root, paths, git_state=None, options=None):
                 overview.append(board_text(row))
     verified=set()
     issues = kanban_issues(root, selected["todo"], selected["pending"], [selected["history"]],verified)
-    results, warnings, done = snapshot_cards(docs, issues)
+    results, warnings, done = snapshot_cards(docs, issues, cancelled=cancelled)
     translated = {}
     if views:
         localized, _, _ = snapshot_cards({**docs, **views}, issues)
@@ -2194,39 +2197,80 @@ def board_option(identity, option, enabled=None):
     return file.is_file() and not file.is_symlink()
 
 
-def work_signal(identity, cards, start=None, end=None):
-    """A short-lived, explicit signal from an agent working outside the board."""
+def work_signal(identity, cards, start=None, end=None, *, board=None, observed=None, cancelled=()):
+    """Direct work stays active until the matching end, replacement or status change."""
     import json
+    import math
     import tempfile
     import time
     path = Path.home()/".docs-canon"/"boards"/(identity+".working")
-    if start:
-        matches = [c for c in cards if c["id"] == start and c["group"] == "active"]
-        if len(matches) != 1:
-            raise ValueError("--working-id requires one In Progress card.")
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf8") as stream:
-            json.dump([start, matches[0]["chatKey"], time.time()], stream)
-        os.replace(stream.name, path)
-    try:
-        if path.is_symlink() or path.stat().st_size > 2048:
+    if not start and not path.exists():
+        return ""
+    # Serialize replacement and compare-and-clear, including late end events.
+    with board_locks()["hold"](identity, "activity", 2):
+        if start:
+            matches = [c for c in cards if c["id"] == start and c["group"] == "active"]
+            if len(matches) != 1:
+                raise ValueError("--working-id requires one In Progress card.")
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf8") as stream:
+                json.dump(dict(id=start, started=time.time()), stream)
+            try:
+                os.replace(stream.name, path)
+            finally:
+                Path(stream.name).unlink(missing_ok=True)
+            return matches[0]["chatKey"]
+        try:
+            if path.is_symlink() or path.stat().st_size > 2048:
+                raise ValueError("Unsafe work signal.")
+            record = json.loads(path.read_text(encoding="utf8"))
+            if isinstance(record, list):
+                task, _, at = record
+                # Legacy heartbeat files must not resurrect abandoned tasks.
+                expired = not 0 <= time.time()-at < 600
+            else:
+                task, at = record["id"], record["started"]
+                expired = False
+            if not isinstance(task,str) or type(at) not in (float,int) or not math.isfinite(at):
+                raise ValueError("Invalid work signal.")
+        except FileNotFoundError:
             return ""
-        task, _, at = json.loads(path.read_text(encoding="utf8"))
-        if end == task:
-            path.unlink(missing_ok=True)
-        elif 0 <= time.time()-at < 600:
-            # The explicit ID survives edits to the title, scope and table details.
-            # Only the indicator follows it. Never migrate chat or edit permissions.
-            matches = [c for c in cards if c["id"] == task and c["group"] == "active"]
-            if len(matches) == 1:
-                return matches[0]["chatKey"]
-    except (OSError, ValueError, TypeError):
-        pass
-    return ""
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            if end:
+                raise ValueError("Cannot read the current work signal.") from None
+            return ""
+        if end:
+            if end == task:
+                path.unlink(missing_ok=True)
+            return ""
+        if expired:
+            return ""
+        matches = [c for c in cards if c["id"] == task and c["group"] == "active"]
+        if len(matches) != 1:
+            # A stale snapshot or a transient missing/ambiguous row cannot end new work.
+            inactive = task in cancelled or any(c["id"] == task for c in cards)
+            if not matches and inactive and (observed is None or at <= observed):
+                path.unlink(missing_ok=True)
+            return ""
+        if board is not None and isinstance(record, dict):
+            board["directStart"] = at
+        return matches[0]["chatKey"]
 
 
-def running_card(chat, cards, identity):
-    """The queue owns just its executing row. A lane alone never implies activity."""
+def running_card(chat, cards, identity, *, board=None, observed=None, cancelled=()):
+    # Retire inactive signals even while the queue or a chat owns the visible badge.
+    current = execution_card(chat, cards)
+    try:
+        direct = work_signal(identity, cards, board=board if current is None else None,
+                             observed=observed, cancelled=cancelled)
+    except (OSError, ValueError):
+        if board is not None:
+            board.setdefault("warnings", []).append("직접 작업 신호를 확인하거나 정리하지 못했습니다. 다음 갱신 때 다시 시도합니다.")
+        direct = ""
+    return direct if current is None else current
+
+
+def execution_card(chat, cards):
+    """None allows direct work. An empty key reserves the board for a busy queue."""
     if chat:
         with chat.lock:
             flow = chat.flow
@@ -2248,7 +2292,7 @@ def running_card(chat, cards, identity):
                 return matches[0]["chatKey"] if len(matches) == 1 else ""
             if chat.job and chat.job.phase in ("checking", "waiting") and chat.room[2] != "board":
                 return chat.room[2]
-    return work_signal(identity, cards)
+    return None
 
 
 def board_command_text(parts, windows):
@@ -2918,7 +2962,9 @@ def run_board_server(root, paths, port, identity, lease):
                     if fresh and (root / ".git").exists() and not (state[0] or state[1]):
                         self.send_error(503, "Cannot refresh Git status.")
                         return
-                    data = board_snapshot(root, paths, state, self.options())
+                    observed = time.time()
+                    cancelled = set()
+                    data = board_snapshot(root, paths, state, self.options(), cancelled=cancelled)
                     if self.headers.get("X-Board-Restart")=="1":
                         view=self.headers.get("X-Board-View","")
                         with lock:
@@ -2926,10 +2972,11 @@ def run_board_server(root, paths, port, identity, lease):
                             waking.discard(view)
                         if chat and chat.flow:
                             chat.flow.resume_view(view)
+                    data["running"] = running_card(chat, data["cards"], identity, board=data,
+                                                   observed=observed, cancelled=cancelled)
                 except (ValueError, OSError):
-                    self.send_error(503, "Task documents are not readable.")
+                    self.send_error(503, "Task documents or execution state are not readable.")
                     return
-                data["running"]=running_card(chat,data["cards"],identity)
                 data["build"]=build
                 data["automatic"]=not board_option(identity,"no-auto")
                 self.send_data("application/json", json.dumps(data, ensure_ascii=False))
@@ -3620,7 +3667,13 @@ function placeRunningBadge(){
  }
  if(target){
   target.classList.add("is-running");target.setAttribute("aria-busy","true");
-  target.querySelector(".row").append(node("span",activityTimeout?"실행 재확인 중":"실행 중","live-badge"));
+  const badge=node("span",activityTimeout?"실행 재확인 중":"실행 중","live-badge");
+  if(data.directStart){
+   const since=new Date(data.directStart*1000).toLocaleString();
+   badge.title=(document.documentElement.lang==="ko"?"직접 작업 시작 · ":"Direct work started · ")+since+
+    (document.documentElement.lang==="ko"?" · 종료 신호 전까지 표시":" · Shown until the end signal");
+  }
+  target.querySelector(".row").append(badge);
  }
 }
 function sameLane(c,parent,earlier){
@@ -4240,7 +4293,7 @@ def main(argv=None):
     ap.add_argument("--auto-ids",action="store_true",
                     help="--updated-id 대신 HEAD 대비 바뀐 상단 표 행의 ID를 자동으로 검사 (--changed 필요)")
     signal = ap.add_mutually_exclusive_group()
-    signal.add_argument("--working-id", metavar="ID", help="Mark one In Progress card as executing for ten minutes")
+    signal.add_argument("--working-id", metavar="ID", help="Mark one In Progress card as executing until --work-end or a change of task or status")
     ap.add_argument("--board-status-file",help=argparse.SUPPRESS)
     ap.add_argument("--app-input",action="store_true",help=argparse.SUPPRESS)
     ap.add_argument("--app-source", metavar="PROJECT",
