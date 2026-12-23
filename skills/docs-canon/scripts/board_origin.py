@@ -51,7 +51,8 @@ def transcript(rows, check):
             continue
         message = "\n".join(questions)
         # Unwrap only our text-only request, never re-execute it.
-        if message.startswith("You are in an isolated Kanban text conversation.") or message.startswith("Default to "):
+        if message.startswith(("You are in an isolated Kanban text conversation.",
+                               "Continue this app session from Kanban.", "Default to ")):
             try:
                 envelope = json.loads(message.splitlines()[-1])
                 if envelope.get("previous") == [] and isinstance(envelope.get("user"), str):
@@ -111,7 +112,14 @@ def read_codex(rpc, reference, root, check):
     hint = revision_hint(info.get("path"))
     result = rpc(3, "thread/turns/list", dict(threadId=reference, limit=12,
                                               sortDirection="desc", itemsView="summary"))
-    return (*transcript(result["data"], check), hint)
+    turns, idle = transcript(result["data"], check)
+    status = info.get("status")
+    # A separate reader often sees notLoaded. A known active thread always wins
+    # over a lagging list whose most recent visible turn has already completed.
+    if status is not None:
+        state = status.get("type") if isinstance(status, dict) else status
+        idle = idle and state in ("notLoaded", "idle")
+    return turns, idle, hint
 
 
 class Origin:

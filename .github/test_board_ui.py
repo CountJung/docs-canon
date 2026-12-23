@@ -476,7 +476,6 @@ def linked_conversation(browser, url, locale, link, info, proof):
     def hook(kind,text,reference=ref):
         event = dict(vendor="claude",id=reference,kind=kind,text=text)
         assert origin["notify"](opener,url,info["project"],info["chatNonce"],link,event)
-    hook("UserPromptSubmit","Message from the app")
     page = browser.new_page(locale=locale, viewport={"width":1280,"height":900})
     errors=[]
     page.on("pageerror",lambda error:errors.append(str(error)))
@@ -484,8 +483,42 @@ def linked_conversation(browser, url, locale, link, info, proof):
     page.goto(url+"#chat="+proof)
     find=page.locator
     expect(find(".card").first).to_be_visible()
-    find("#chatProject").click()
-    expect(find("#talkMode")).to_have_value("origin")
+    paused=[]
+    def hold_initial_state(route):
+        if route.request.post_data_json.get("action")=="state" and not paused:
+            paused.append(route)
+        else:
+            route.fallback()
+    page.route("**/board-chat",hold_initial_state)
+    with page.expect_request(lambda req:req.url.endswith("/board-chat") and req.post_data_json.get("action")=="state"):
+        find("#chatProject").click()
+    expect(find("#appHint")).to_be_visible()
+    second = browser.new_page(locale=locale, viewport={"width":1280,"height":900})
+    prevent_delivery(second,errors)
+    second.goto(url+"#chat="+proof)
+    second.locator("#chatProject").click()
+    expect(second.locator("#chatModel")).to_be_enabled()
+    second.locator("#message").fill("independent draft")
+    hook("UserPromptSubmit","Message from the app")
+    page.evaluate("window.syncRoom()")
+    initial = paused[0].fetch().json()
+    paused[0].fulfill(json=dict(initial,busy=True))
+    expect(find("#talkMode")).to_be_disabled()
+    page.evaluate("window.syncRoom()")
+    expect(find("#chatModel")).to_be_enabled()
+    page.unroute("**/board-chat",hold_initial_state)
+    for view in (page,second):
+        view.evaluate("window.syncRoom()")
+    expect(find("#talkMode")).to_have_value("origin",timeout=10000)
+    expect(find("#appHint")).to_be_hidden()
+    expect(second.locator('#talkMode option[value=origin]')).to_be_enabled(timeout=10000)
+    expect(second.locator("#talkMode")).to_have_value("isolated")
+    expect(second.locator("#message")).to_have_value("independent draft")
+    second.locator("#talkMode").select_option("origin")
+    expect(second.locator("#message")).to_have_value("")
+    second.locator("#talkMode").select_option("isolated")
+    expect(second.locator("#message")).to_have_value("independent draft")
+    second.close()
     expect(find("#vendor")).to_have_value("claude")
     expect(find("#sessionRef")).to_be_hidden()
     expect(find("#refLabel")).to_be_hidden()
@@ -495,13 +528,29 @@ def linked_conversation(browser, url, locale, link, info, proof):
     expect(find("#send")).to_be_disabled()
     find("#exitChat").click()
     hook("Stop","Answer from the app")
-    find("#chatProject").click()
+    with page.expect_response(lambda r:r.url.endswith("/board-chat") and r.request.post_data_json.get("action")=="state") as ready:
+        find("#chatProject").click()
     expect(find("#chatLog .answer")).to_contain_text("Answer from the app")
     expect(find("#message")).to_have_value("draft only")
     find("#idleConfirmed").check()
     find("#creditsOff").check()
     find("#consent").check()
     expect(find("#send")).to_be_enabled()
+    # Simulate a rejected preflight locally. No send request leaves the browser.
+    reply=ready.value.json()
+    rejected=[]
+    def reject_send(route):
+        if route.request.post_data_json.get("action")=="send":
+            rejected.append(True)
+            route.fulfill(json=dict(reply,rev="changed",phase="error",error="stale",originIdle=False))
+        else:
+            route.fallback()
+    page.route("**/board-chat", reject_send)
+    find("#send").click()
+    expect(find("#idleConfirmed")).to_be_disabled()
+    assert rejected==[True]
+    expect(find("#message")).to_have_value("draft only")
+    expect(find("#consent")).not_to_be_checked()
     find("#exitChat").click()
     hook("UserPromptSubmit","New session","f"+ref[1:])
     find("#chatProject").click()

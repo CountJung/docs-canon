@@ -536,8 +536,9 @@ def closure_evidence(line, key, known=()):
         return "\0" if linked - {key} else match[0]
     # Ignore a different task's entire clause, including any PASS after its link.
     parts = re.split(r"[·,;]|(?<=\.)\s+", LINK.sub(mark_reference, line))
+    # Ignore only the embedded "이전" in "에이전트" when detecting past results.
     line = " ".join(part for part in parts if "\0" not in part and not re.search(
-        r"(?:이전|과거|종전|기존|지난).*(?:통과|성공|검증|기록|참조|인용)|(?:기록|결과|근거)\s*(?:참조|인용)", part))
+        r"(?:이전|과거|종전|기존|지난).*(?:통과|성공|검증|기록|참조|인용)|(?:기록|결과|근거)\s*(?:참조|인용)", part.replace("에이전트", " ")))
     ids = set(task_ids(line.upper()))
     if not TASK_ID.fullmatch(key):
         ids.update(token for token in re.findall(r"(?<![\w.-])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+(?![\w-])", line)
@@ -1897,7 +1898,27 @@ def open_browser(address):
         raise OSError()
 
 
-def ensure_board(root, paths, port, show=True, force=False, action="ensure", app_event=None):
+def current_app_binding(root, source, env):
+    bindings = [(name, env[key]) for name, key in
+                (("codex","CODEX_THREAD_ID"), ("claude","CLAUDE_CODE_SESSION_ID")) if env.get(key)]
+    if len(bindings) != 1:
+        return None
+    vendor, reference = bindings[0]
+    if (source or vendor != "codex") and board_project({"cwd":str(Path.cwd())}, env) != root:
+        return None
+    event = dict(vendor=vendor, id=reference)
+    if source:
+        # Only the current native thread, from a launcher inside the requested project.
+        if vendor != "codex":
+            return None
+        folder = hook_folder({"cwd":source}, env)
+        if not folder:
+            return None
+        event["sourceProject"] = str(folder)
+    return event
+
+
+def ensure_board(root, paths, port, show=True, force=False, action="ensure", app_event=None, app_source=None):
     import json
     import time
     from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -1934,22 +1955,24 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
                 or any(os.environ.get(k) for k in ("CI", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY",
                                                     "DOCS_CANON_NO_BOARD", "DOCS_CANON_NO_CHAT"))):
             return
-        event = app_event
-        if not event:
-            bindings = [(name, os.environ.get(key)) for name, key in
-                        (("codex","CODEX_THREAD_ID"), ("claude","CLAUDE_CODE_SESSION_ID")) if os.environ.get(key)]
-            if len(bindings) != 1:
-                return
-            vendor, reference = bindings[0]
-            if vendor != "codex" and board_project({"cwd":str(Path.cwd())}, os.environ) != root:
-                return
-            event = dict(vendor=vendor, id=reference)
         try:
-            module = chat_module()
-            if module["ORIGIN"]["notify"](opener, url, identity, state["chatNonce"], module["link_key"], event):
-                print("프로젝트 대화 연결 · "+event["vendor"])
-        except (ValueError, OSError, KeyError, ImportError):
-            pass  # An unavailable or different project's session must not prevent opening a board.
+            event = app_event or current_app_binding(root, app_source, os.environ)
+        except (ValueError, OSError, RuntimeError):
+            event = None
+        if not event and app_source:
+            # A failed explicit switch must not re-open the previous conversation.
+            event = {"kind":"unlink"}
+        try:
+            if event:
+                module = chat_module()
+                if (module["ORIGIN"]["notify"](opener, url, identity, state["chatNonce"], module["link_key"], event)
+                        and event.get("vendor")):
+                    print("프로젝트 대화 연결 · "+event["vendor"])
+                    return
+        except (ValueError, OSError, KeyError, ImportError, RuntimeError):
+            pass  # An unavailable session must not prevent opening the board.
+        if app_source or (not app_event and os.environ.get("CODEX_THREAD_ID")):
+            print("현재 앱 대화 미연결 · 앱의 시작 폴더와 칸반 프로젝트를 확인하세요.")
 
     def announce(url, state, label):
         link_app(url,state)
@@ -3600,6 +3623,8 @@ def main(argv=None):
     signal.add_argument("--working-id", metavar="ID", help="Mark one In Progress card as executing for ten minutes")
     ap.add_argument("--board-status-file",help=argparse.SUPPRESS)
     ap.add_argument("--app-input",action="store_true",help=argparse.SUPPRESS)
+    ap.add_argument("--app-source", metavar="PROJECT",
+                    help="Link this Codex thread from its verified original project to the current board")
     ap.add_argument("--app-link",choices=("on","off"),help="Link the current app session on --board ensure")
     signal.add_argument("--work-end", metavar="ID", help="Clear this card's execution signal")
     ap.add_argument("--development-board",action="store_true",help="이 docs-canon 개발 저장소의 로컬 보드 사용")
@@ -3624,6 +3649,8 @@ def main(argv=None):
         ap.error("--check-language는 문서 검사와 함께 사용하세요.")
     if not root.is_dir() or a.max_line<1:
         ap.error("존재하는 루트와 양수 max-line이 필요합니다.")
+    if a.app_source is not None and (not a.app_source or a.board!="ensure" or a.app_input or a.app_link=="off"):
+        ap.error("Use --app-source with --board ensure from the current Codex session.")
     if a.board_status_file and a.board!="serve":
         ap.error("Use --board-status-file only with --board serve.")
     if a.apply_names is not None and (not a.rename_doc or not a.apply_names):
@@ -3722,10 +3749,10 @@ def main(argv=None):
                 if a.app_input:
                     import json
                     event = json.loads(sys.stdin.buffer.read(65537).decode("utf-8-sig"))
-                    if not isinstance(event,dict):
+                    if not isinstance(event,dict) or "sourceProject" in event or event.get("kind")=="unlink":
                         raise ValueError("Invalid app event")
                 try:
-                    return ensure_board(root, paths, a.port, not a.no_open, a.open, a.board, event)
+                    return ensure_board(root, paths, a.port, not a.no_open, a.open, a.board, event, a.app_source)
                 except (ValueError, OSError) as exc:
                     if a.board != "ensure" or event:
                         raise

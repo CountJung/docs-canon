@@ -212,6 +212,91 @@ class BoardExtensions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 chat.ORIGIN["read_codex"](rpc,"A",self.home,chat.guarded_text)
 
+    def test_active_thread_overrides_previous_completed_turn(self):
+        for status, expected in (("active",False),("systemError",False),("idle",True),("notLoaded",True)):
+            def rpc(i,method,params):
+                if method=="thread/read":
+                    return dict(thread=dict(id="A",cwd=str(self.home),status=dict(type=status)))
+                return dict(data=[dict(completedAt=10,status="completed",items=[])])
+            self.assertEqual(chat.ORIGIN["read_codex"](rpc,"A",self.home,chat.guarded_text)[1],expected)
+
+    def test_explicit_project_link_requires_current_launcher_and_current_thread(self):
+        root = self.home/"target"
+        source = self.home/"source"
+        for project in (root, source):
+            (project/".git").mkdir(parents=True)
+            (project/"docs").mkdir()
+            (project/"docs/TODO.md").write_text("# Work",encoding="utf8")
+        ref = "01234567-1234-1234-1234-0123456789ab"
+        env = dict(CODEX_THREAD_ID=ref, DISPLAY=":0")
+        event = dict(vendor="codex", id=ref)
+        with patch.object(Path, "cwd", return_value=root):
+            bind = docs.current_app_binding(root, str(source), env)
+            self.assertEqual(bind,dict(event,sourceProject=str(source)))
+            self.assertEqual(docs.current_app_binding(root,None,env), event)
+            for other in ({}, dict(env,CLAUDE_CODE_SESSION_ID=ref), dict(env,SSH_TTY="1")):
+                self.assertIsNone(docs.current_app_binding(root,str(source),other))
+            self.assertIsNone(docs.current_app_binding(source,str(source),env))
+        with patch.object(chat,"codex_snapshot",return_value=([],False,None)) as read:
+            for invalid in (dict(bind, vendor="claude"), dict(bind,kind="Stop"),
+                            dict(bind,sourceProject=str(self.home)),dict(bind,sourceProject="relative")):
+                with self.assertRaises(chat.Refused):
+                    self.chat.connect(invalid,root)
+            read.assert_not_called()
+            self.chat.connect(bind,root)
+            link = self.chat.origin
+            read.assert_called_once_with(ref,source)
+            self.chat.connect(event,root)
+            self.assertIs(self.chat.origin,link)
+            read.assert_called_with(ref,source)
+            self.chat.refresh_origin(dict(action="send",vendor="codex",origin=link.key))
+            read.assert_called_with(ref,source)
+            link.created -= 9*3600
+            self.chat.connect(event,root)
+            read.assert_called_with(ref,root)
+            self.assertIsNot(self.chat.origin,link)
+            self.chat.connect(bind,root)
+            other = "f"+ref[1:]
+            self.chat.connect(dict(event,id=other),root)
+            read.assert_called_with(other,root)
+
+    def test_failed_source_change_clears_previous_link(self):
+        ref = "01234567-1234-1234-1234-0123456789ab"
+        event = dict(vendor="codex",id=ref)
+        project = self.home/"demo"
+        (project/".git").mkdir(parents=True)
+        with patch.object(chat,"codex_snapshot",return_value=([],True,None)) as read:
+            self.chat.connect(event,project)
+            with self.assertRaises(chat.Refused):
+                self.chat.connect(dict(event,sourceProject="relative"),project)
+            self.assertIsNone(self.chat.origin)
+            self.chat.connect(event,project)
+            with self.assertRaises(chat.Refused):
+                self.chat.connect(dict(event,id="invalid",sourceProject=str(project)), project)
+            self.assertIsNone(self.chat.origin)
+            self.chat.connect(event,project)
+            self.chat.connect({"kind":"unlink"},project)
+            self.assertIsNone(self.chat.origin)
+            self.chat.connect(event,project)
+            read.side_effect = chat.Refused("session")
+            with self.assertRaises(chat.Refused):
+                self.chat.connect(dict(event,sourceProject=str(project)),project)
+            self.assertIsNone(self.chat.origin)
+
+    def test_hook_cannot_override_the_source_project(self):
+        import io, json, contextlib
+        root = self.home/"test"
+        (root/"docs").mkdir(parents=True)
+        (root/"docs/TODO.md").write_text("# Work",encoding="utf8")
+        with patch("sys.stdin") as stream, patch.object(docs,"ensure_board") as launch, \
+                contextlib.redirect_stderr(io.StringIO()):
+            stream.buffer=io.BytesIO(json.dumps({"sourceProject":str(root)}).encode())
+            with self.assertRaises(SystemExit):
+                docs.main([str(root),"--board","ensure","--app-input","--no-open"])
+            with self.assertRaises(SystemExit):
+                docs.main([str(root),"--board","ensure","--app-input","--app-source",str(root)])
+            launch.assert_not_called()
+
     def test_typed_app_hook_forwards_only_the_current_public_message(self):
         import contextlib, io, json, os
         root = self.home/"demo"
@@ -326,6 +411,8 @@ class BoardExtensions(unittest.TestCase):
             with self.assertRaisesRegex(chat.Refused,"stale"):
                 call("send",**args)
             args["rev"]=call("state")["rev"]
+            with self.assertRaisesRegex(chat.Refused,"session"):
+                call("send",mode="desktop",reference=ref,**args)
             with patch.object(chat.Turn,"run",respond):
                 call("send",**args)
                 self.chat.worker.join(3)
@@ -335,6 +422,11 @@ class BoardExtensions(unittest.TestCase):
             self.assertEqual(len(seen),1)
             self.assertEqual(seen[0][0],ref)
             self.assertNotIn("app question",seen[0][1])
+            self.assertIn("Continue this app session from Kanban.",seen[0][1])
+            self.assertNotIn("isolated Kanban",seen[0][1])
+            turns,_ = chat.ORIGIN["transcript"]([dict(items=[dict(type="userMessage",content=[
+                dict(type="text",text=seen[0][1])])])],chat.guarded_text)
+            self.assertEqual(turns[0]["user"],"board question")
             self.chat.connect(dict(link,id="f"+ref[1:]),self.home)
             with self.assertRaisesRegex(chat.Refused,"stale"):
                 call("state")

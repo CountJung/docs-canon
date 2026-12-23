@@ -180,6 +180,7 @@ body>main[hidden]~#quotaBar{display:none}
 <select id="chatRole" disabled></select><input id="customRole" type="text" maxlength="60" autocomplete="off" hidden>
 </div></div>
 <div class="modelRow"><label for="talkMode" id="talkLabel"></label><select id="talkMode"></select></div>
+<div id="appHint" class="small" role="status" hidden></div>
 <div id="savedPane" hidden>
  <details><summary id="savedSummary"></summary>
  <label for="projectNote" id="noteLabel"></label><textarea id="projectNote" maxlength="1600" rows="3"></textarea>
@@ -266,7 +267,7 @@ say("chatHint","최근 12문답은 표시용 · Ctrl+Enter","Last 12 for display
 input.placeholder=tr("메시지 입력 · 암호나 인증정보는 제외하세요","Enter a message without passwords or credentials");
 input.setAttribute("aria-label",tr("메시지","Message"));
 const alerts={
- session:tr("세션 ID가 잘못되었거나 공식 응답과 일치하지 않습니다.","Session ID invalid or different from the provider response."),
+ session:tr("현재 앱은 ‘원본 앱 대화’로 연결하세요. 다른 세션은 ID와 연결 상태를 확인하세요.","Use Current app session for this app. For another session, check its ID and connection."),
  overflow:tr("누적 답변이 16,000자를 넘어 다음 전송을 중지했습니다.","Stopped because the combined reply exceeded 16,000 characters."),
  link:tr("로컬 실행기로 다시 여세요. 이 프로젝트에서는 kanban.cmd start --open 또는 ./kanban.sh start --open을 실행하세요.","Reopen locally with kanban.cmd start --open or ./kanban.sh start --open."),
  missing:tr("공식 프로그램을 찾지 못했습니다. 설치 경로를 확인하세요.","Official CLI not found. Check its installation."),
@@ -375,10 +376,12 @@ historyButton.onclick=async()=>{
  }catch{if(ticket===recordSeq)entries.textContent=tr("기록을 열지 못했습니다. 카드와 연결을 확인하세요.","Check the card and connection, then retry.")}
 };
 const talk=$("talkMode"),sharing=$("shareContext"),idle=$("idleConfirmed"),reference=$("sessionRef");
-let app=null,opening=0,projectMode="";
+let app=null,opening=0,projectMode="",independentVendor="",checkingApp=false,edited=false;
 const fromApp=()=>talk.value==="origin";
 say("talkLabel","대화 방식","Conversation");
-for(const [key,name] of [["isolated",tr("독립 대화","Isolated")],["saved",tr("이 대화 이어가기 · 이 PC에 저장","Continue · save on this device")],["desktop",tr("앱의 세션 ID로 이어가기","Resume via app session ID")]])talk.add(new Option(name,key));
+box.addEventListener("input",()=>{edited=true});
+box.addEventListener("change",()=>{edited=true});
+for(const [key,name] of [["isolated",tr("독립 대화","Isolated")],["saved",tr("이 대화 이어가기 · 이 PC에 저장","Continue · save on this device")],["desktop",tr("다른 세션 직접 연결 · ID 입력","Other session · enter ID")]])talk.add(new Option(name,key));
 const originOption=new Option(tr("원본 앱 대화","Current app session"),"origin");
 originOption.hidden=originOption.disabled=true;talk.add(originOption);
 say("savedSummary","전달할 대화와 프로젝트 메모 확인","Review saved context");
@@ -387,7 +390,16 @@ say("saveNote","메모 저장","Save note");
 say("shareLabel","최근 12문답을 로컬에 저장하고 메모와 최근 문답(최대 6,000자)을 전달합니다.","Save up to 12 turns locally and share the note and recent exchanges (up to 6,000 characters).");
 say("refLabel","공식 CLI로 이어갈 수 있는 세션 ID","Session ID supported by the official CLI");
 say("idleLabel","내 세션이 유휴 상태이며 기존 맥락과 새 메시지를 함께 사용하는 데 동의합니다.","My session is idle. Continue with its existing context and my new message.");
+function appHint(){
+ const hint=$("appHint");
+ hint.hidden=room!=="board"||fromApp()||!proof;
+ if(!hint.hidden)hint.textContent=app?
+  tr("대화 방식에서 ‘원본 앱 대화’를 선택하면 세션 ID 없이 이어갈 수 있습니다.","Choose Current app session to continue without an ID."):
+  tr("앱 연결 대기 중 · 앱에서 ‘현재 대화를 이 프로젝트 칸반에 연결해 줘’라고 요청하세요.","Waiting for the app. Ask your agent to link this conversation to this project board.");
+}
 function resetMemory(){
+ appHint();
+ say("chatHeading",fromApp()?"앱 대화 이어가기":"칸반 전용 대화",fromApp()?"Continue app session":"Board chat");
  $("chatHint").textContent=fromApp()?tr("원본 앱과 같은 세션 · Ctrl+Enter","Same app session · Ctrl+Enter"):
    talk.value==="saved"?tr("이 PC에 최근 12문답 저장 · Ctrl+Enter","Last 12 saved locally · Ctrl+Enter"):
    talk.value==="desktop"?tr("유휴 세션에 이어서 전송 · Ctrl+Enter","Continue an idle session · Ctrl+Enter"):
@@ -400,6 +412,7 @@ function resetMemory(){
 }
 talk.onchange=()=>{
  if(fromApp()&&app)vendor.value=app.vendor;
+ else if(room==="board"&&independentVendor&&box.classList.contains("appChat"))vendor.value=independentVendor;
  if(room==="board")projectMode=talk.value;
  changeRoom();
 };
@@ -698,6 +711,7 @@ otherModel.onchange=reviewRole.oninput=()=>{credits.checked=consent.checked=fals
 const roomChanged=()=>room!=="board"&&!data?.cards.some(c=>c.chatKey===room&&c.chatStamp===stamp);
 window.hasChatDrafts=()=>!!input.value||[...drafts.values()].some(d=>d.text);
 window.syncRoom=()=>{
+ if(box.open&&room==="board"&&state&&!state.busy&&!app&&proof&&!checkingApp&&!sending&&!document.hidden)checkApp();
  if(box.open&&roomChanged()){closeRecord();historyButton.hidden=true;consent.checked=credits.checked=false;buttons();notice(alerts.stale,true)}
 };
 function buttons(){
@@ -912,8 +926,8 @@ async function request(action,extra={}){
   if(action==="new"){clearRelay();pair.checked=false;$("pairFields").hidden=true;credits.checked=consent.checked=false;input.value="";delete input.dataset.from;drafts.delete(tracked);pending.delete(tracked);roles.delete(tracked);role.value=custom.value="";custom.hidden=true}
   const sent=pending.get(tracked);
   if(!state.busy&&sent){
-   // Only a completed answer or a cleared room advances the revision.
-   if(state.rev===sent.rev){
+   // An app turn can change the revision while the board is still checking consent.
+   if(state.rev===sent.rev||(fromApp()&&state.error==="stale")){
     input.value=sent.text+(input.value?"\n\n"+input.value:"");
     input.dataset.from=sources(sent.from,input.dataset.from);
     models.set(vendor.value,sent.model);modelOptions();
@@ -940,6 +954,7 @@ function changeRoom(){
  clearRelay();
  pair.checked=false;$("pairFields").hidden=true;reviewRole.value=tr("검토자","Reviewer");
  saveDraft();
+ if(room==="board"&&!fromApp())independentVendor=vendor.value;
  chooser.value=vendor.value;model.replaceChildren();showQuota();
  resetMemory();
  tracked=room+":"+vendor.value+(talk.value==="isolated"?"":":"+talk.value)+(fromApp()?":"+app.origin:"");
@@ -954,21 +969,39 @@ function changeRoom(){
  $("consentText").textContent=singleConsent();
  log.replaceChildren();notice(tr("로컬 대화 확인 중…","Loading local history…"));request("state");
 }
+async function currentApp(){
+ try{
+  const res=await chatPost({action:"origin",card:"board",vendor:chooser.value});
+  if(res.ok){const info=await res.json();if(info.linked&&names.has(info.vendor))return info}
+ }catch{}
+ return null;
+}
+function setApp(link){
+ app=link;
+ originOption.hidden=originOption.disabled=!app;
+ if(app)originOption.textContent=tr("원본 앱 대화","Current app session")+" · "+names.get(app.vendor)+" · …"+app.label;
+}
+async function checkApp(){
+ const attempt=opening;
+ checkingApp=true;
+ const link=await currentApp();
+ checkingApp=false;
+ if(!link||attempt!==opening||!box.open||room!=="board"||!state||state.busy||app||sending||stopped||!healthy)return;
+ setApp(link);
+ appHint();
+ // A late bind may take over only the untouched default room.
+ if(edited||input.value||state.turns.length||talk.disabled||pending.has(tracked)||
+    talk.value!=="isolated"||(projectMode&&projectMode!=="origin"))return;
+ talk.value="origin";vendor.value=link.vendor;changeRoom();
+}
 async function openChat(card,target,text){
  if(sending){raiseWindow(box,true);return}
  if(stopped||!healthy||card&&stale)return;
  const attempt=++opening;
- let link=null;
- if(!card&&proof){
-  try{
-   const res=await chatPost({action:"origin",card:"board",vendor:chooser.value});
-   if(res.ok){const info=await res.json();if(info.linked&&names.has(info.vendor))link=info}
-  }catch{}
- }
+ const link=!card&&proof?await currentApp():null;
  if(attempt!==opening||sending||stopped||!healthy)return;
- app=link;
- originOption.hidden=originOption.disabled=!app;
- if(app)originOption.textContent=tr("원본 앱 대화","Current app session")+" · "+names.get(app.vendor)+" · …"+app.label;
+ edited=false;
+ setApp(link);
  if(!card)talk.value=app&&(!projectMode||projectMode==="origin")?"origin":(projectMode&&projectMode!=="origin"?projectMode:"isolated");
  else if(fromApp())talk.value="isolated";
  closeRecord();historyButton.hidden=!card;

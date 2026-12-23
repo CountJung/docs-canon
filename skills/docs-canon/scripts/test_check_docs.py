@@ -1571,6 +1571,9 @@ class CheckerTests(unittest.TestCase):
         self.lifecycle(history=self.past)
         self.commit_all()
         for body, expected in [("이전 버전 검증 통과 기록 참조", 1),
+                               ("세 에이전트 진입점 모두 정본과 칸반 주소 일치 검사를 통과했다.", 0),
+                               ("이전 에이전트 시험 통과", 1),
+                               ("에이전트 이전 버전 검증 통과", 1),
                                ("이번 버전 검증 통과 · 선행 [DOC-11](README.md)", 0),
                                ("이전 결과 참조, 이번 장비 재검증 통과", 0)]:
             self.lifecycle(history=self.past + "- 2026-11-11 " + body)
