@@ -1081,7 +1081,10 @@ def collect_cards(source, text, cards, warnings):
         if proposals and group not in ("done", "cancelled") and (not key.startswith("ASK-") or group == "decision"):
             card["proposals"] = proposals
         card["_id_suffix"] = extra
+        return card
 
+    ancestors = []
+    previous = -2
     for (idx, names, values, cell), row_key in zip(tables, row_keys):
         key = row_key
         if not key:
@@ -1090,7 +1093,7 @@ def collect_cards(source, text, cards, warnings):
                 warnings.append(f"{source.upper()} {idx+1}행: 업무 ID 확인 필요")
                 continue
             key = ids[0]
-        data = {k: board_text(v) for k,v in zip(names, values) if v.strip() and not (k=="순서" and v.strip()=="↳")}
+        data = {k: board_text(v) for k,v in zip(names, values) if v.strip() and not (k in BOARD_FIELDS["priority"] and v.strip()=="↳")}
         fields = {k: next((data[n] for n in aliases if n in data), "") for k, aliases in BOARD_FIELDS.items()}
         fields = {k:v for k,v in fields.items() if v}
         label_text = board_text(cell)
@@ -1116,7 +1119,28 @@ def collect_cards(source, text, cards, warnings):
             warnings.append(f"{key}: {idx+1}행에 대응하는 상세 링크 확인 필요")
         title = fields.get("title") or label or board_text(cell)
         additional = [f"{n}: {v}" for n,v in data.items() if v not in fields.values() and not n.startswith("id")]
-        add(idx, key, title, fields, ref, body + additional, "", extra, data)
+        card = add(idx, key, title, fields, ref, body + additional, "", extra, data)
+        if source != "todo":
+            continue
+        order = next((v for n,v in zip(names, values) if n in ("순서", "order", "no.", "#")), "")
+        marker = board_text(order or (values[0] if names[0] in ("우선순위", "priority") else ""))
+        child = marker.startswith("↳") or label_text.startswith("↳")
+        number = re.fullmatch(r"[↳\s]*(\d+(?:\.\d+)*)[.]?", marker)
+        outline = number[1] if number else ""
+        if not child or idx != previous + 1:
+            ancestors.clear()
+        if child:
+            parent = child_parent(key)
+            while ancestors and ancestors[-1][0] != parent:
+                ancestors.pop()
+            if ancestors and (not outline or not ancestors[-1][1]
+                              or outline.rpartition(".")[0] == ancestors[-1][1]):
+                card["parentId"] = parent
+            else:
+                warnings.append(f"{key}: TODO {idx+1}행 · ↳ 부모 행과 ID가 일치하지 않아 독립 카드로 표시합니다.")
+                ancestors.clear()
+        ancestors.append((key, outline))
+        previous = idx
 
     for key, entries in details.items():
         if key in listed:
@@ -1603,6 +1627,31 @@ def earlier_cards(cards, today):
             yield card["chatStamp"]
 
 
+def board_tree(cards, warnings):
+    """Keep one card per scope. Only the display follows parent links."""
+    counts = Counter(c["id"] for c in cards)
+    unique = {c["id"]: c for c in cards if counts[c["id"]] == 1}
+    for c in cards:
+        parent = c.get("parentId")
+        if parent and (parent not in unique or c["id"] not in unique):
+            warnings.append(c["id"] + ": ↳ 중복 ID의 부모 관계를 확인하세요.")
+            del c["parentId"]
+        if c["source"] == "history":
+            # Only terminal headings, never incidental mentions in the journal.
+            parent = child_parent(c["id"])
+            while parent and parent not in counts:
+                parent = child_parent(parent)
+            if parent in unique and unique[parent]["source"] in ("todo", "history"):
+                c["parentId"] = parent
+
+    for c in cards:
+        parent = unique.get(c.get("parentId"))
+        while parent:
+            parent["childCount"] = parent.get("childCount", 0) + 1
+            parent["childDone"] = parent.get("childDone", 0) + int(c["group"] == "done")
+            parent = unique.get(parent.get("parentId"))
+
+
 def snapshot_cards(docs, issues):
     cards, warnings = {}, []
     for source in ("todo", "pending"):
@@ -1655,6 +1704,7 @@ def snapshot_cards(docs, issues):
     done = [c for c in cards.values() if c["group"] == "done"]
     results += sorted(done, key=lambda c: c["update"] if re.fullmatch(
         r"\d{4}-\d{2}-\d{2}", c["update"]) else "", reverse=True)
+    board_tree(results, warnings)
     return results, warnings, done
 
 
@@ -1791,16 +1841,44 @@ def board_markdown(snapshot, paths, recent=None):
     if snapshot["warnings"]:
         out.extend("- " + tr("확인 필요") + ": " + esc(w) for w in snapshot["warnings"])
         out.append("")
+    by_id = {c["id"]: c for c in snapshot["cards"]}
+    branches = {}
+    for c in snapshot["cards"]:
+        if c.get("parentId"):
+            branches.setdefault(c["parentId"], []).append(c)
+
+    def emit(c, depth=0):
+        uri = quote(os.path.relpath(paths[c["source"]], paths["todo"].parent).replace(os.sep, "/"))
+        if not c["anchor"].startswith("line-"):
+            uri += "#" + quote(c["anchor"])
+        parts = [c["owner"], c["next"]]
+        if c.get("parentId"):
+            parts.insert(0, c["status"])
+            if not depth:
+                path = []
+                ancestor = c
+                while ancestor.get("parentId"):
+                    path.append(ancestor["id"][len(ancestor["parentId"])+1:])
+                    ancestor = by_id[ancestor["parentId"]]
+                parts.insert(0, " › ".join([ancestor["id"], *reversed(path)]))
+        if c.get("childCount"):
+            parts.append(tr("하위 완료") + f" {c['childDone']} / {c['childCount']}")
+        details = "".join(" · " + esc(part) for part in parts if part)
+        out.append("    "*depth + f"- [{c['id']}]({uri}) **{esc(c['title'])}**" + details)
+        for child in branches.get(c["id"], []):
+            if recent is None or child["group"] != "done" or child["id"] in latest:
+                emit(child, depth+1)
+
+    latest = {c["id"] for c in [x for x in snapshot["cards"] if x["group"]=="done"][:recent]}
     for group, label in BOARD_COLUMNS:
         out += [f"## {tr(label)}", ""]
-        cards = [c for c in snapshot["cards"] if c["group"] == group]
-        for c in cards[:recent] if group == "done" else cards:
-            # Output is intended beside TODO. File link alone when no real heading exists.
-            uri = quote(os.path.relpath(paths[c["source"]], paths["todo"].parent).replace(os.sep, "/"))
-            if not c["anchor"].startswith("line-"):
-                uri += "#" + quote(c["anchor"])
-            details = " · ".join(esc(c[k]) for k in ("owner", "next") if c[k])
-            out.append(f"- [{c['id']}]({uri}) **{esc(c['title'])}**" + (f" · {details}" if details else ""))
+        for c in snapshot["cards"]:
+            if c["group"] != group or (group == "done" and c["id"] not in latest):
+                continue
+            parent = by_id.get(c.get("parentId"))
+            if parent and parent["group"] == group and (group != "done" or parent["id"] in latest):
+                continue
+            emit(c)
         out.append("")
     return "\n".join(out)
 
@@ -2293,6 +2371,11 @@ ENGLISH = {
     "담당": "Owner",
     "조건": "Conditions",
     "세부 완료": "Steps done",
+    "하위 완료": "Subtasks done",
+    "상위 업무": "Parent tasks",
+    "부모 업무로 이동": "Go to parent task",
+    "↳ 부모 행과 ID가 일치하지 않아 독립 카드로 표시합니다.": "↳ Parent row and ID do not agree. Shown separately.",
+    "↳ 중복 ID의 부모 관계를 확인하세요.": "↳ Check the parent of the duplicate ID.",
     "장기 대기·보류": "Long-term holds",
     "이전 완료": "Earlier completions",
     "마지막 갱신 후 30일 이상": "Last updated at least 30 days ago",
@@ -2881,17 +2964,37 @@ button,select,summary{cursor:pointer}button{font-size:14px;font-weight:600}butto
 #steps{margin-bottom:10px}#steps .fold-toggle{margin:5px 0;width:100%}
 .decision{--tone:#9a4507;background:#faebd8}.active{--tone:#075995;background:#e0edf9}.ready,.done{--tone:#11675c;background:#dfeeea}.review{--tone:#6d4796;background:#ebe7f7}.waiting{--tone:#973b42;background:#f4e6e9}
 .card{display:block;width:100%;padding:15px 16px;background:white;border:1px solid #d7dee7;text-align:left;font-weight:400;border-radius:8px;box-shadow:none}
+@media(max-width:1023px){.task-family+*,.card+.task-family{margin-top:10px}}
+.task-family .card .row{flex-wrap:wrap;overflow-wrap:anywhere}
 @property --dc-angle{syntax:"<angle>";initial-value:0deg;inherits:false}
 @keyframes dc-spin{to{--dc-angle:360deg}}
-.card.is-running{position:relative;border-color:#007e70;box-shadow:inset 0 0 0 1px #007e70}
+.task-family{min-width:0;border:1px solid #d7dee7;background:white;border-radius:8px;align-self:start}
+.task-family .card:not(.is-running){border-color:transparent}
+.task-family.has-running{border-color:#61a99d;box-shadow:0 0 0 1px #61a99d33}
+.parent-path{display:block;max-width:100%;text-align:left;overflow-wrap:anywhere;border:0;background:#eef5fb;color:#18547c;width:100%;border-radius:7px 7px 0 0;font:600 13px/1.5 Consolas,monospace}
+.parent-path:hover{text-decoration:underline}
+.task-branch{border-top:1px solid #e1e7ee;padding:7px 10px 10px}
+.task-branch .fold-toggle{width:100%;flex-wrap:wrap;text-align:left;border-color:transparent;font-weight:600;background:#f0f6f6}
+.task-branch .fold-toggle:hover{color:#07534b;background:#e3efee}
+.task-branch .count{font-variant-numeric:tabular-nums}
+.task-branch ul{list-style:none;margin:5px 0 0 4px;padding:0 0 0 8px;border-left:2px solid #dbe5ef}
+.task-branch li+li{border-top:1px solid #e5ebf1}
+.task-branch .task-branch{padding:0 0 5px;border:0}
+.task-row{display:block;width:100%;min-width:0;overflow-wrap:anywhere;text-align:left;padding:8px;border:1px solid transparent;border-radius:6px;font-size:14px;font-weight:400}
+.task-row .key{font-size:13px}
+.task-row .row{flex-wrap:wrap;gap:4px 8px;margin-bottom:3px}
+.task-row .muted{font-size:12px}
+.task-row.has-running{background:#eef8f5}
+.task-row:hover,.task-row:focus-visible{background:#edf4f9;color:#152942}
+.task-row.is-running,.card.is-running{position:relative;border-color:#007e70;box-shadow:inset 0 0 0 1px #007e70}
 .live-badge{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:12px;background:#d6f5ec;color:#064e43;font-size:12px;font-weight:700}
 .live-badge::before{content:"";width:7px;height:7px;border-radius:50%;background:#007e70}
 @supports (mask-composite:exclude){
- .card.is-running::after{content:"";position:absolute;inset:-1px;pointer-events:none;padding:3px;border-radius:inherit;
+ .task-row.is-running::after,.card.is-running::after{content:"";position:absolute;inset:-1px;pointer-events:none;padding:3px;border-radius:inherit;
   background:conic-gradient(from var(--dc-angle),#007e70 0 62%,#00c3a6 79%,#a7ffe6 87%,#0754bf 92%,#007e70);
   mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);mask-composite:exclude;animation:dc-spin 2.2s linear infinite}
 }
-@media(prefers-reduced-motion:reduce){.card.is-running::after{animation:none}}
+@media(prefers-reduced-motion:reduce){.task-row.is-running::after,.card.is-running::after{animation:none}}
 .card:hover{background:white;color:#152942}.card+.card{margin-top:10px}.key{font:700 14px/1.5 Consolas,monospace;color:var(--tone)}.pill{font-size:12px;padding:2px 7px;background:#edf1f5;border-radius:4px;font-weight:600;color:#3c526a}
 .title{display:block;font-size:16px;font-weight:600;letter-spacing:-.2px;margin:8px 0}.clip{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}.card .muted{display:block;margin:6px 0}.card .link{font-size:13px}.card .row:last-child{border-top:1px solid #e1e7ee;padding-top:10px;margin-top:11px}
 .gate{color:#8a4113}.primary{background:#00695d;color:white;border-color:#00695d}.primary:hover{background:#004e48;color:white}
@@ -3196,6 +3299,43 @@ function paint(){
  $("warnings").replaceChildren(...data.warnings.map(w=>node("p",w)));
  render();
 }
+function placeRunningBadge(){
+ const previous=document.querySelector(".lane .is-running");
+ const copies=data?.running?[...document.querySelectorAll(".lane [data-executing]")]:[];
+ const visible=copies.filter(b=>!b.closest("[hidden]"));
+ const target=visible.find(b=>b.classList.contains("task-row"))||visible[0]||copies[0];
+ if(previous===target)return;
+ if(previous){
+  previous.classList.remove("is-running");previous.removeAttribute("aria-busy");
+  previous.querySelector(".live-badge")?.remove();
+ }
+ if(target){
+  target.classList.add("is-running");target.setAttribute("aria-busy","true");
+  target.querySelector(".row").append(node("span","실행 중","live-badge"));
+ }
+}
+function sameLane(c,parent,earlier){
+ return parent?.group===c.group&&earlier.has(parent.chatStamp)===earlier.has(c.chatStamp);
+}
+function revealTask(id){
+ $("search").value=$("filter").value="";
+ filterCards();
+ const path=[];
+ const byId=new Map(data.cards.map(c=>[c.id,c])), earlier=new Set(data.earlier);
+ for(let c=byId.get(id);c;c=byId.get(c.parentId)){
+  path.unshift(c);
+  if(!sameLane(c,byId.get(c.parentId),earlier))break;
+ }
+ function open(button){
+  if(button?.getAttribute("aria-expanded")==="false")button.click();
+ }
+ const root=path[0], archived=earlier.has(root.chatStamp);
+ open($("lane-"+(archived?"earlier-":"")+root.group));
+ const target=$("task-"+root.chatKey+"-"+id);
+ if(!target)return;
+ for(const c of path.slice(0,-1))open($("toggle-"+root.chatKey+"-"+c.id));
+ target.focus({preventScroll:true});target.scrollIntoView({block:"center"});
+}
 function render(){
  if(!data)return;
  const view=$("lanes"), query=queryText(), focus=document.activeElement;
@@ -3210,23 +3350,69 @@ function render(){
  $("summary").replaceChildren(...metrics.map(([g,name,value])=>{
   const box=node("div","","metric");box.dataset.group=g;box.append(node("span",name),node("b",String(value)));return box;
  }));
+ // Count matching tasks once. Extra rows are context, never additional queue entries.
+ const byId=new Map(data.cards.map(c=>[c.id,c])), children=new Map(), included=new Set();
+ const parent=c=>byId.get(c.parentId);
+ const active=new Set(), running=new Set(), filtering=!!query||!!prev;
+ function markPath(c,set){
+  for(let p=c;p&&!set.has(p);p=parent(p))set.add(p);
+ }
+ for(const [,,items] of visible)for(const c of items)markPath(c,included);
+ const candidates=data.running?data.cards.filter(c=>c.chatKey===data.running):[];
+ const executing=candidates.length===1?candidates[0]:candidates.find(c=>c.group==="active");
+ for(const c of included){
+  if(c.group==="active")markPath(c,active);
+  if(c===executing)markPath(c,running);
+ }
+ const roots=new Map(groups.map(([g])=>[g,[]]));
  const lower=$("earlier"), earlier=new Set(data.earlier);
+ for(const c of data.cards){
+  if(!included.has(c))continue;
+  const p=parent(c);
+  if(p){
+   if(!children.has(p))children.set(p,[]);
+   children.get(p).push(c);
+  }
+  if(!sameLane(c,p,earlier))roots.get(c.group)?.push(c);
+ }
+ function branch(c,root){
+  const box=node("div","","task-branch"), list=node("ul","");
+  const suffix=root.chatKey+"-"+c.id, rows=children.get(c);
+  list.id="children-"+suffix;
+  const toggle=foldButton("tree:"+root.chatKey+":"+c.chatKey,list,"하위 완료",c.childDone+" / "+c.childCount,
+    !rows.some(x=>active.has(x)||running.has(x)),filtering);
+  toggle.id="toggle-"+suffix;
+  toggle.addEventListener("click",placeRunningBadge);
+  toggle.setAttribute("aria-description",c.id);
+  box.append(toggle,list);
+  for(const child of rows){
+   const item=node("li",""), b=node("button","","task-row"), head=node("span","","row");
+   b.id="task-"+root.chatKey+"-"+child.id;b.dataset.flow=child.chatKey;b.dataset.key=key(child);
+   head.append(node("span",child.id,"key"),node("span",child.status,"muted"));
+   if(child===executing)b.dataset.executing="";
+   else if(running.has(child))b.classList.add("has-running");
+   b.append(head,node("span",child.title));b.onclick=()=>show(child,b);
+   window.boardFlowBadge?.(b,child.chatKey);
+   item.append(b);
+   if(children.has(child))item.append(branch(child,root));
+   list.append(item);
+  }
+  return box;
+ }
  view.replaceChildren();lower.replaceChildren();
  for(const [g,label,items] of visible){
   const current=[],old=[];
-  for(const c of items){
-   const archived=(g==="waiting"||g==="done")&&earlier.has(c.chatStamp);
-   (archived?old:current).push(c);
-  }
-  laneFor(g,label,current,false);
-  laneFor(g,g==="waiting"?"장기 대기·보류":"이전 완료",old,true);
+  for(const c of roots.get(g))(earlier.has(c.chatStamp)?old:current).push(c);
+  const oldCount=items.filter(c=>earlier.has(c.chatStamp)).length;
+  laneFor(g,label,current,false,items.length-oldCount);
+  laneFor(g,g==="waiting"?"장기 대기·보류":"이전 완료",old,true,oldCount);
  }
- function laneFor(g,label,items,archive){
+ function laneFor(g,label,items,archive,count){
   if(!items.length)return;
   const lane=node("section","","lane "+g), heading=node("h2",""), cards=node("div","","lane-cards");
   const id=(archive?"earlier-":"")+g;
   cards.id="cards-"+id;
-  const toggle=foldButton("lane:"+id,cards,label,items.length,archive,!!query||!!prev);
+  const toggle=foldButton("lane:"+id,cards,label,count||"상위 업무",archive,filtering);
   toggle.classList.add("lane-toggle");toggle.id="lane-"+id;
   if(archive)toggle.insertBefore(node("span",g==="waiting"?"마지막 갱신 후 30일 이상":"30일 이상 경과 또는 최근 10건 이전","criterion"),toggle.lastChild);
   heading.append(toggle);lane.append(heading,cards);
@@ -3236,10 +3422,8 @@ function render(){
    for(const c of items){
    const b=node("button","","card"),head=node("span","","row");b.dataset.key=key(c);b.dataset.flow=c.chatKey;
    head.append(node("span",c.id,"key"),node("span",c.source.toUpperCase(),"pill"),node("span","","space"));
-   if(data.running&&c.chatKey===data.running){
-    b.classList.add("is-running");b.setAttribute("aria-busy","true");
-    head.append(node("span","실행 중","live-badge"));
-   }
+   if(c.childCount)b.id="task-"+c.chatKey+"-"+c.id;
+   if(c===executing)b.dataset.executing="";
    if(c.priority)head.append(node("span",c.priority,"pill"));
    b.append(head,node("span",c.title,"title clip"),node("span",missing(c.status)+" · 담당 "+missing(c.owner)+(c.update?" · "+c.update:""),"muted"));
    if(c.scope)b.append(node("span",c.scope,"clip"));
@@ -3247,18 +3431,37 @@ function render(){
    if(c.steps.length)b.append(node("span",stepProgress(c),"muted"));
    b.append(node("span",(g==="done"?"근거  ":"다음  ")+missing(g==="done"?c.evidence:c.next),"clip"));
    const foot=node("span","","row");foot.append(node("span",g==="decision"?"답변 작성하기":"상세 · 지시문 만들기","link"));b.append(foot);
-   b.onclick=()=>show(c,b);cards.append(window.cardProposals?.(c,b)||b);window.boardFlowBadge?.(b,c.chatKey);
+   b.onclick=()=>show(c,b);
+   const content=window.cardProposals?.(c,b)||b;
+   if(c.parentId||children.has(c)){
+    const family=node("div","","task-family");
+    if(running.has(c)&&c!==executing)family.classList.add("has-running");
+    if(c.parentId){
+     const parts=[];
+     for(let x=c;x;x=parent(x))parts.unshift(x.parentId?x.id.slice(x.parentId.length+1):x.id);
+     const path=node("button",parts.join(" › "),"parent-path");
+     path.id="path-"+c.chatKey;path.title="부모 업무로 이동";
+     path.setAttribute("aria-label",path.title+" · "+path.textContent);
+     path.onclick=()=>revealTask(c.parentId);family.append(path);
+    }
+    family.append(content);
+    if(children.has(c))family.append(branch(c,c));
+    cards.append(family);
+   }else cards.append(content);
+   window.boardFlowBadge?.(b,c.chatKey);
    }
   }
   fillCards();
   if(archive)toggle.addEventListener("click",fillCards);
+  toggle.addEventListener("click",placeRunningBadge);
  }
+ placeRunningBadge();
  if(!total)view.append(node("p","일치하는 카드가 없습니다."));
- if(focus?.matches(".lane-toggle,.card"))restoreBoardFocus(focus);
+ if(focus?.matches(".lane-toggle,.card,.task-row,.task-branch .fold-toggle,.parent-path"))restoreBoardFocus(focus);
 }
 function restoreBoardFocus(previous){
- const cards=Array.from(document.querySelectorAll("#lanes .card,#earlier .card"));
- const match=previous.id?$(previous.id):cards.find(b=>b.dataset.flow===previous.dataset.flow)||cards.find(b=>b.dataset.key===previous.dataset.key);
+ const cards=Array.from(document.querySelectorAll(".lane .card,.lane .task-row"));
+ const match=(previous.id&&$(previous.id))||cards.find(b=>b.dataset.flow===previous.dataset.flow)||cards.find(b=>b.dataset.key===previous.dataset.key);
  const visible=match?.closest("[hidden]")?match.closest(".lane").querySelector(".lane-toggle"):match;
  (visible||$("search")).focus({preventScroll:true});
 }
@@ -3313,9 +3516,8 @@ function markOffline(){
  healthy=false;
  if(!data?.running)return;
  data.running="";prior="";
- for(const b of document.querySelectorAll(".card.is-running")){
-  b.classList.remove("is-running");b.removeAttribute("aria-busy");b.querySelector(".live-badge")?.remove();
- }
+ document.querySelectorAll(".has-running").forEach(b=>b.classList.remove("has-running"));
+ placeRunningBadge();
 }
 async function load(fresh=false,restarting=false){
  if(leaving||stopped||loading)return false;

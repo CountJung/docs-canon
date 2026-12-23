@@ -730,6 +730,101 @@ def suggested_replies(browser, url, locale, project):
     page.close()
 
 
+def task_tree(browser, url, locale, project, env):
+    todo, journal = project/"docs/TODO.md", project/"docs/HISTORY.md"
+    original = todo.read_bytes()
+    todo.write_text("""| Order | Status | ID | Task |
+| --- | --- | --- | --- |
+| 1 | In progress | EMS-W70 | Parent |
+| ↳ 1.1 | In progress | EMS-W70-50 | Branch |
+| ↳ 1.1.1 | In progress | EMS-W70-50-03 | Running grandchild |
+| ↳ 1.1.2 | Ready | EMS-W70-50-04 | Different lane |
+| ↳ 1.2 | Ready | EMS-W70-51 | Ready sibling |
+| ↳ 1.2.1 | Ready | EMS-W70-51-01 | UniqueNeedleVeryLongTaskNameWithoutSpacesForWrapping |
+""",encoding="utf8")
+    journal.write_text("### 2000-01-01 — EMS-W70-48 earlier (Done)\n",encoding="utf8")
+    page=browser.new_page(locale=locale,viewport={"width":1280,"height":820})
+    errors=[]
+    page.on("pageerror",lambda error: errors.append(str(error)))
+    prevent_delivery(page,errors)
+    command=[*PYTHON,SCRIPTS/"check_docs.py",project]
+    try:
+        subprocess.run([*command,"--working-id","EMS-W70-50-03"],env=env,check=True)
+        page.goto(url)
+        find=page.locator
+        total=find('.metric[data-group="all"] b')
+        expect(total).to_have_text("7")
+        expect(find("#cards-active .card")).to_have_count(1)
+        expect(find("#cards-ready .card")).to_have_count(2)
+        expect(find("#lane-active .count")).to_have_text("3")
+        root=find('#cards-active .fold-toggle[id$="-EMS-W70"]')
+        branch=find('#cards-active .fold-toggle[id$="-EMS-W70-50"]')
+        other=find('#cards-active .fold-toggle[id$="-EMS-W70-51"]')
+        expect(root).to_contain_text("1 / 6")
+        expect(root).to_have_attribute("aria-expanded","true")
+        expect(branch).to_have_attribute("aria-expanded","true")
+        expect(other).to_have_attribute("aria-expanded","false")
+        expect(find(".is-running")).to_have_count(1)
+        expect(find(".task-row.is-running")).to_contain_text("Running grandchild")
+        expect(find(".task-family.has-running")).to_have_count(1)
+        branch.press("Space")
+        expect(branch).to_have_attribute("aria-expanded","false")
+        page.reload()
+        expect(branch).to_have_attribute("aria-expanded","false")
+        branch.press("Enter")
+        find(".task-row.is-running").click()
+        expect(find("#task")).to_contain_text("EMS-W70-50-03")
+        find("#close").click()
+        expect(find(".task-row.is-running")).to_be_focused()
+        find("#search").fill("UniqueNeedle")
+        expect(total).to_have_text("1")
+        expect(other).to_have_attribute("aria-expanded","true")
+        expect(find("#cards-active .task-row").filter(has_text="UniqueNeedle")).to_be_visible()
+        find("#clear").click()
+        expect(other).to_have_attribute("aria-expanded","false")
+        find("#filter").select_option("ready")
+        expect(other).to_have_attribute("aria-expanded","true")
+        expect(total).to_have_text("3")
+        path=find(".parent-path").filter(has_text="EMS-W70 › 50 › 04")
+        path.click()
+        expect(find('#cards-active .task-row[id$="-EMS-W70-50"]')).to_be_focused()
+        find("#lane-earlier-done").click()
+        find("#earlier .parent-path").click()
+        expect(find("#cards-active .card")).to_be_focused()
+        other.click()
+        page.set_viewport_size({"width":360,"height":800})
+        assert find(".task-family").evaluate_all("""els=>els.every(e=>e.scrollWidth<=e.clientWidth+1 &&
+            e.getBoundingClientRect().right<=innerWidth)""")
+        # A second representation must not double-count or hide the live marker.
+        page.evaluate("""()=>{
+            const task=id=>data.cards.find(c=>c.id===id);
+            task("EMS-W70-50-03").group="ready";
+            task("EMS-W70-51").group=task("EMS-W70-51-01").group="done";
+            data.earlier.push(task("EMS-W70-51").chatStamp);
+            paint();
+        }""")
+        expect(find("#lane-earlier-done .count")).to_have_text("2")
+        expect(find("#lane-done .count")).to_have_text("1")
+        expect(find("#cards-active .task-row.is-running")).to_have_count(1)
+        branch.click()
+        expect(find("#cards-ready .card.is-running")).to_have_count(1)
+        expect(find(".is-running")).to_have_count(1)
+        page.evaluate("""()=>{
+            const c=data.cards.find(c=>c.chatKey===data.running);
+            delete c.parentId;
+            data.cards.push({...c,group:"active",anchor:"other"});
+            paint();
+        }""")
+        expect(find(".is-running")).to_have_count(1)
+        expect(find("#cards-active .card.is-running")).to_have_count(1)
+        assert not errors, errors
+    finally:
+        page.close()
+        subprocess.run([*command,"--work-end","EMS-W70-50-03"],env=env,check=True)
+        todo.write_bytes(original)
+        journal.unlink()
+
+
 def trial(engine, locale):
     with tempfile.TemporaryDirectory() as base:
         root = Path(base).resolve()
@@ -775,6 +870,7 @@ def trial(engine, locale):
                 browser = engine.launch()
                 try:
                     exercise(browser, url + "#chat=" + proof, locale)
+                    task_tree(browser,url,locale,project,isolated_env(home,root))
                     quota_footer(browser, url + "#chat=" + proof, locale)
                     relay_and_archive(browser, url + "#chat=" + proof, locale, project)
                     linked_conversation(browser,url,locale,link,info,proof)

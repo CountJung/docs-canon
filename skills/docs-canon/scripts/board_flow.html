@@ -225,7 +225,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
  function badges(){
   const active=run&&["running","pausing"].includes(run.state)?run.card:"";
   if(active!==executing){executing=active;load()}
-  document.querySelectorAll(".card[data-flow]").forEach(b=>window.boardFlowBadge(b,b.dataset.flow));
+  document.querySelectorAll(".card[data-flow],.task-row[data-flow]").forEach(b=>window.boardFlowBadge(b,b.dataset.flow));
   statusBtn.textContent=modes.status+(pending(run)?" · "+states[run.state]:"");
  }
  async function poll(){

@@ -975,6 +975,65 @@ class CheckerTests(unittest.TestCase):
                 self.assertIn(warning,md)
                 self.assertIn(prefix + ": CARD-101",data["cards"][0]["instruction"])
 
+    def test_board_tree_history_and_markdown(self):
+        self.write("docs/TODO.md", """| 순서 | 상태 | ID | 할 일 |
+|---|---|---|---|
+| 1 | 진행 중 | EMS-W70 | Parent |
+| ↳ 1.1 | 진행 중 | EMS-W70-50 | Child |
+| ↳ 1.1.1 | 진행 중 | [EMS-W70-50-03](#ems-w70-50-03) | Grandchild |
+| ↳ 1.2 | Ready | EMS-W70-51 | Sibling |
+
+### EMS-W70-50-03
+- [x] One step
+""")
+        self.write("docs/HISTORY.md", """## EMS-W70-50-01 first (Done)
+## EMS-W70-50-01 duplicate (완료)
+## EMS-W70-50-03 reopened (완료)
+## EMS-W70-50-02 removed (Cancelled)
+## EMS-W70-49-01 earlier (완료)
+- EMS-W70-99 mentioned only
+""")
+        data=self.board_data()
+        cards={c["id"]:c for c in data["cards"]}
+        self.assertEqual(len(cards),6)
+        self.assertEqual(cards["EMS-W70-51"]["parentId"],"EMS-W70")
+        self.assertEqual(cards["EMS-W70-49-01"]["parentId"],"EMS-W70")
+        self.assertEqual(cards["EMS-W70-50-03"]["parentId"],"EMS-W70-50")
+        self.assertEqual(len(cards["EMS-W70-50-03"]["steps"]),1)
+        for key,counts in [("EMS-W70",(2,5)),("EMS-W70-50",(1,2))]:
+            self.assertEqual((cards[key]["childDone"],cards[key]["childCount"]),counts)
+        md=check.board_markdown(data,{src:self.root/name for src,name in
+                                    [("todo","TODO.md"),("history","HISTORY.md")]})
+        self.assertIn("\n    - [EMS-W70-50]",md)
+        self.assertIn("\n        - [EMS-W70-50-03](TODO.md#ems-w70-50-03",md)
+        self.assertEqual(md.count("[EMS-W70-50-03]"),1)
+        self.assertEqual(md.count("[EMS-W70-51]"),2)
+        self.assertIn("EMS-W70 › 51",md)
+        self.assertIn("2 / 5",md)
+
+    def test_board_tree_never_guesses_open_parent(self):
+        header="| 순서 | ID | 상태 |\n|---|---|---|\n"
+        self.write("docs/TODO.md",header+
+                   "| 1 | DOC-12 | Ready |\n| ↳ 1.1 | DOC-12.C02 | Ready |\n"
+                   "| 2 | DOC-13 | Ready |\n| ↳ 2.1 | DOC-12-1 | Ready |\n"
+                   "| 3 | DOC-14 | Ready |\n| ↳ 4.1 | DOC-14-1 | Ready |\n"
+                   "| 5 | DOC-15 | Ready |\n| 6 | DOC-15-1 | Ready |\n"
+                   "| 7 | DOC-17 | Ready |\n| ↳ 8 | DOC-17-1 | Ready |\n"
+                   "| 9 | DOC-16 | Ready |\n\n"+header+"| ↳ | DOC-16-1 | Ready |\n")
+        data=self.board_data()
+        self.assertEqual([(c["id"],c["parentId"]) for c in data["cards"] if "parentId" in c],
+                         [("DOC-12.C02","DOC-12")])
+        for key in ("DOC-12-1","DOC-14-1","DOC-16-1","DOC-17-1"):
+            self.assertTrue(any(key in w and "↳" in w for w in data["warnings"]))
+
+    def test_board_tree_id_marker_and_duplicate_scope(self):
+        self.write("docs/TODO.md","| ID | Status |\n|---|---|\n"
+                   "| P-1 | Ready |\n| ↳ P-1-1 | Ready |\n| ↳ P-1-2 | Ready |\n")
+        self.write("docs/PENDING.md","### P-1-2 blocked\n")
+        data=self.board_data()
+        self.assertEqual([c["id"] for c in data["cards"] if "parentId" in c],["P-1-1"])
+        self.assertTrue(any("P-1-2" in w and "↳" in w for w in data["warnings"]))
+
     def test_board_keeps_pending_heading_separate_from_ready_todo(self):
         import argparse
         args = argparse.Namespace(docs_dir=None, todo=None, pending=None, history=[])
