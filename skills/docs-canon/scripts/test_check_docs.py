@@ -504,6 +504,37 @@ class CheckerTests(unittest.TestCase):
         opts = argparse.Namespace(docs_dir=None, todo=None, pending=None, history=[])
         return check.board_snapshot(self.root, check.board_paths(self.root, opts))
 
+    def test_quick_run_cannot_be_enabled_by_translation(self):
+        paths=self.language_fixture()
+        check.save_language(self.root, paths, {"tag":"en","manage":True})
+        original=check.read(paths["todo"]).replace("점검","TBD")+"\n### CARD-123\nCheck the results.\n"
+        self.write("docs/TODO.md",original)
+        self.write("docs/TODO-en.md",check.stamp("en",original)+"\n"+original.replace("TBD","Check logs"))
+        card=self.board_data()["cards"][0]
+        self.assertEqual(card["next"],"Check logs")
+        self.assertFalse(card["quickRun"])
+
+    def test_quick_run_requires_actionable_ready_task(self):
+        self.write("docs/TODO.md", """| Status | ID | Task | Next | Acceptance | Dependencies |
+|---|---|---|---|---|---|
+| Ready | RUN-1 | Fix editor | Inspect | Tests pass | |
+| Ready | RUN-2 | Check list | TBD | Tests pass | |
+| Ready | RUN-3 | Review | Inspect | | |
+| Waiting | RUN-4 | Blocked | Inspect | Tests pass | |
+| Ready | RUN-5 | Follow up | Inspect | Tests pass | RUN-4 |
+| Ready | RUN-6 | Fix editor | Inspect | Tests pass | RUN-7 |
+| Ready | RUN-8 | Check window | Measure width | | |
+| Ready | RUN-9 | Check button | Measure width | | |
+
+### RUN-8
+Compare the saved window dimensions to the restored dimensions.
+
+### RUN-9
+TBD
+""")
+        self.write("docs/HISTORY.md","### RUN-7\n- 2026-12-20 · 판정 회귀 3건 통과\n")
+        self.assertEqual([c["id"] for c in self.board_data()["cards"] if c["quickRun"]],["RUN-1","RUN-6","RUN-8"])
+
     def test_answered_decision_follows_its_stated_status(self):
         self.write("docs/TODO.md","| ID | 상태 | 무엇 |\n|---|---|---|\n"
                    "| ASK-1 | 🚧 진행 중 | 답을 받아 착수 |\n| ASK-2 | 착수 가능 | 답을 받음 |\n"

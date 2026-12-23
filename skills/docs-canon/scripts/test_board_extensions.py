@@ -126,6 +126,19 @@ class BoardExtensions(unittest.TestCase):
                 patch.object(self.chat, "room", ("session", "codex", "2"*64, "saved")):
             self.assertEqual("2"*64, self.running())
 
+    def test_activity_follows_unique_id_through_edits_and_general_chat(self):
+        docs.work_signal(self.project,self.cards,"QA-1")
+        self.cards[0]["chatKey"]="a"*64
+        with patch.object(self.chat,"job",SimpleNamespace(phase="waiting")), \
+                patch.object(self.chat,"room",("session","codex","board","isolated")):
+            self.assertEqual("a"*64,self.running())
+        job=dict(state="running",card="1"*64,label="QA-1")
+        with patch.object(self.chat,"flow",SimpleNamespace(queue=None,job=job)):
+            self.assertEqual("a"*64,self.running())
+            self.cards.append(dict(self.cards[0],chatKey="b"*64))
+            self.assertEqual("",self.running())
+        self.assertEqual("",self.running())
+
     def test_signal_expires_and_cannot_outlive_its_card(self):
         with self.assertRaises(ValueError):
             docs.work_signal(self.project, self.cards, "QA-7")

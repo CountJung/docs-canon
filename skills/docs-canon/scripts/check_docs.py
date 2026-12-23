@@ -908,7 +908,7 @@ BOARD_FIELDS = {
     "scope": ("범위 칸", "검증", "검증·대기 범위", "진행률", "scope"),
     "update": ("갱신", "갱신일", "updated", "날짜"),
     "priority": ("우선순위", "우선", "priority", "순서"),
-    "deps": ("선행 id", "선행", "선행 조건", "depends on", "dependency ids"),
+    "deps": ("선행 id", "선행", "선행 조건", "depends on", "dependency ids", "dependencies", "prerequisite ids"),
     "accept": ("acceptance", "completion criteria", "완료 조건", "완료 기준", "acceptance criteria"),
     "gate": ("gate", "approval", "approval conditions", "resume when", "resume conditions", "blocker", "해제 조건", "재개 조건", "승인 조건", "차단 사유", "보류 사유", "대기 사유", "자료 필요"),
     "evidence": ("evidence", "verification", "verification results", "검증 결과", "근거", "현재 근거", "검증 근거", "확인 결과", "재현"),
@@ -1188,6 +1188,8 @@ def collect_cards(source, text, cards, warnings):
         title = fields.get("title") or label or board_text(cell)
         additional = [f"{n}: {v}" for n,v in data.items() if v not in fields.values() and not n.startswith("id")]
         card = add(idx, key, title, fields, ref, body + additional, "", extra, data)
+        # Generated table metadata alone does not count as task instructions.
+        card["_body"] = "\n".join(body).strip()
         if source != "todo":
             continue
         order = next((v for n,v in zip(names, values) if n in ("순서", "order", "no.", "#")), "")
@@ -1912,6 +1914,12 @@ def snapshot_cards(docs, issues):
     return results, warnings, done
 
 
+def actionable(text):
+    value = board_text(text).strip().casefold()
+    return bool(re.search(r"\w", value)) and value not in {
+        "없음", "미정", "미기록", "추후 결정", "none", "n/a", "tbd", "todo", "pending"}
+
+
 def board_snapshot(root, paths, git_state=None, options=None):
     # A legacy writer can create the first completion journal after the board starts.
     history = paths["history"]
@@ -1953,6 +1961,7 @@ def board_snapshot(root, paths, git_state=None, options=None):
         for card in localized:
             translated.setdefault((card["source"], card["id"]), []).append(card)
     revision, branch, dirty = git_state if git_state is not None else board_git_state(root)
+    counts = Counter(c["id"] for c in results)
     for c in results:
         if "detail" not in c:
             board_enrich(c, [], {})
@@ -1982,6 +1991,11 @@ def board_snapshot(root, paths, git_state=None, options=None):
                                     c["anchor"] if anchored else [c["detail"], c["gate"]]])
         candidate = candidates.pop(0) if candidates else None
         c["incomplete"] = not all(c[k] for k in ("owner", "next", "accept", "evidence"))
+        body = c.pop("_body", c["detail"])
+        c["quickRun"] = (counts[task] == 1 and c["group"] == "ready" and c["source"] == "todo"
+                         and not set(dependency_ids(c["deps"])) - verified
+                         and c["title"] != task and actionable(c["title"]) and actionable(c["next"])
+                         and (actionable(c["accept"]) or actionable(body)))
         if c["source"] in views and candidate:
             for field in ("title", "next", "scope", "accept", "detail", "choice", "impact", "steps", "proposals"):
                 # Office scope is a workflow identifier. A translation cannot change or assign it.
@@ -2187,12 +2201,15 @@ def work_signal(identity, cards, start=None, end=None):
     try:
         if path.is_symlink() or path.stat().st_size > 2048:
             return ""
-        task, key, at = json.loads(path.read_text(encoding="utf8"))
+        task, _, at = json.loads(path.read_text(encoding="utf8"))
         if end == task:
             path.unlink(missing_ok=True)
-        elif 0 <= time.time()-at < 600 and any(
-                c["id"] == task and c["chatKey"] == key and c["group"] == "active" for c in cards):
-            return key
+        elif 0 <= time.time()-at < 600:
+            # The explicit ID survives edits to the title, scope and table details.
+            # Only the indicator follows it. Never migrate chat or edit permissions.
+            matches = [c for c in cards if c["id"] == task and c["group"] == "active"]
+            if len(matches) == 1:
+                return matches[0]["chatKey"]
     except (OSError, ValueError, TypeError):
         pass
     return ""
@@ -2214,9 +2231,13 @@ def running_card(chat, cards, identity):
                     return keys[0] if len(keys) == 1 else ""
                 return ""
             if flow and flow.job and flow.job["state"] in ("running", "pausing"):
-                return flow.job["card"]
-            if chat.job and chat.job.phase in ("checking", "waiting"):
-                return chat.room[2] if chat.room[2] != "board" else ""
+                key = flow.job["card"]
+                if any(c["chatKey"] == key for c in cards):
+                    return key
+                matches = [c for c in cards if c["id"] == flow.job.get("label") and c["group"] in ("ready", "active")]
+                return matches[0]["chatKey"] if len(matches) == 1 else ""
+            if chat.job and chat.job.phase in ("checking", "waiting") and chat.room[2] != "board":
+                return chat.room[2]
     return work_signal(identity, cards)
 
 
@@ -2530,6 +2551,7 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
 
 ENGLISH = {
     "실행 중": "Running",
+    "실행 재확인 중": "Rechecking activity",
     "새 문서 기본 언어 ": "New document language ",
     "화면 언어": "Display language",
     "새 문서 언어": "New documents",
@@ -3534,7 +3556,7 @@ function placeRunningBadge(){
  }
  if(target){
   target.classList.add("is-running");target.setAttribute("aria-busy","true");
-  target.querySelector(".row").append(node("span","실행 중","live-badge"));
+  target.querySelector(".row").append(node("span",activityTimeout?"실행 재확인 중":"실행 중","live-badge"));
  }
 }
 function sameLane(c,parent,earlier){
@@ -3616,7 +3638,7 @@ function render(){
    else if(running.has(child))b.classList.add("has-running");
    b.append(head,node("span",child.title));b.onclick=()=>show(child,b);
    window.boardFlowBadge?.(b,child.chatKey);
-   item.append(b);
+   item.append(window.quickTask?.(child,b,root) || b);
    if(children.has(child))item.append(branch(child,root));
    list.append(item);
   }
@@ -3655,7 +3677,8 @@ function render(){
    b.append(node("span",(g==="done"?"근거  ":"다음  ")+missing(g==="done"?c.evidence:c.next),"clip"));
    const foot=node("span","","row");foot.append(node("span",g==="decision"?"답변 작성하기":"상세 · 지시문 만들기","link"));b.append(foot);
    b.onclick=()=>show(c,b);
-   const content=window.cardProposals?.(c,b)||b;
+   const base=window.cardProposals?.(c,b)||b;
+   const content=window.quickTask?.(c,base,c)||base;
    if(c.parentId||children.has(c)){
     const family=node("div","","task-family");
     if(running.has(c)&&c!==executing)family.classList.add("has-running");
@@ -3681,7 +3704,7 @@ function render(){
  placeRunningBadge();
  if(data.empty&&!filtering)view.prepend(node("p",data.empty,"muted"));
  else if(!total)view.append(node("p","일치하는 카드가 없습니다."));
- if(focus?.matches(".lane-toggle,.card,.task-row,.task-branch .fold-toggle,.parent-path"))restoreBoardFocus(focus);
+ if(focus?.matches(".quick-task select,.quick-task button,.lane-toggle,.card,.task-row,.task-branch .fold-toggle,.parent-path"))restoreBoardFocus(focus);
 }
 function restoreBoardFocus(previous){
  const cards=Array.from(document.querySelectorAll(".lane .card,.lane .task-row"));
@@ -3713,13 +3736,16 @@ function show(c,b,keep=false){
  $("latest").hidden=true;
  preview();showWindow(modal,$("task"),c.id);modal.scrollTop=0;
 }
+function instructionFor(card,action=card.action,extra=""){
+ const text=[action];
+ if(extra)text.push("내 요청 · "+extra);
+ text.push("외부 변경·배포는 별도의 명시적 승인 범위를 지켜 주세요.","",card.instruction);
+ return text.join("\n");
+}
 function preview(){
  if(!selected)return;
  const extra=$("extra").value.trim(), action=$("action"), need=action.selectedIndex>=4&&!extra;
- const text=[action.value||selected.action];
- if(extra)text.push("내 요청 · "+extra);
- text.push("외부 변경·배포는 별도의 명시적 승인 범위를 지켜 주세요.","",selected.instruction);
- $("preview").value=text.join("\n");
+ $("preview").value=instructionFor(selected,action.value||selected.action,extra);
  for(const button of $("proposalChoices").querySelectorAll("button"))button.disabled=stale||!healthy;
  $("flowCard").disabled=$("chatCard").disabled=need||stale||!healthy;
  $("notice").textContent=!healthy?"최신 현황을 확인할 수 없습니다.":stale?"원문이 바뀌었습니다. 최신 내용을 확인하세요.":need?"구체적인 답변이나 우선순위를 입력하세요.":"";
@@ -3736,8 +3762,18 @@ $("automatic").onchange=async function(){
  }catch{this.checked=!this.checked;$("error").textContent="갱신 중단"}
  finally{autoPending=false;this.disabled=false}
 };
-function markOffline(){
+let activityTimeout;
+function markOffline(transient=false){
  healthy=false;
+ window.syncRoom?.();
+ if(transient&&data?.running){
+  // Only bridge one missed poll. Never extend the timeout on repeated failures.
+  if(!activityTimeout)activityTimeout=setTimeout(()=>markOffline(),7000);
+  const badge=document.querySelector(".lane .live-badge");
+  if(badge)badge.textContent="실행 재확인 중";
+  return;
+ }
+ clearTimeout(activityTimeout);activityTimeout=null;
  if(!data?.running)return;
  data.running="";prior="";
  document.querySelectorAll(".has-running").forEach(b=>b.classList.remove("has-running"));
@@ -3770,6 +3806,11 @@ async function load(fresh=false,restarting=false){
    }
    data=next;paint();prior=text;window.updateQueueCards?.();
   }
+  if(activityTimeout){
+   clearTimeout(activityTimeout);activityTimeout=null;
+   const badge=document.querySelector(".lane .live-badge");
+   if(badge)badge.textContent="실행 중";
+  }
   healthy=true;$("error").textContent="";
   window.syncRoom?.();window.syncQueue?.();window.syncQuota?.();
   if(modal.open&&(changed||recovered)){
@@ -3781,7 +3822,7 @@ async function load(fresh=false,restarting=false){
   $("sync").textContent="자동 갱신 5초 · "+new Date().toLocaleTimeString("__LOCALE__");return true;
  }catch(e){
   if(request.signal.aborted)return false;
-  markOffline();$("sync").textContent="갱신 중단";$("error").textContent=e.message==="locale"?"다른 탭에서 언어를 변경했습니다. 새로고침하세요.":e.message==="project"?"주소의 프로젝트가 변경되었습니다. 이 탭을 닫고 작업 보드를 다시 여세요.":"최신 문서를 읽지 못했습니다. 마지막 표시 내용을 사용하지 마세요.";preview();return false;
+  markOffline(!["locale","project"].includes(e.message));$("sync").textContent="갱신 중단";$("error").textContent=e.message==="locale"?"다른 탭에서 언어를 변경했습니다. 새로고침하세요.":e.message==="project"?"주소의 프로젝트가 변경되었습니다. 이 탭을 닫고 작업 보드를 다시 여세요.":"최신 문서를 읽지 못했습니다. 마지막 표시 내용을 사용하지 마세요.";preview();return false;
  }finally{if(loading===request)loading=null;done()}
 }
 const cardDrafts=new Map();

@@ -532,6 +532,12 @@ def linked_conversation(browser, url, locale, link, info, proof):
     expect(find("#idleConfirmed")).to_be_disabled()
     find("#message").fill("draft only")
     expect(find("#send")).to_be_disabled()
+    find("#useIsolated").click()
+    expect(find("#talkMode")).to_have_value("isolated")
+    expect(find("#message")).to_have_value("draft only")
+    expect(find("#chatModel")).to_be_enabled()
+    find("#talkMode").select_option("origin")
+    expect(find("#message")).to_have_value("draft only")
     find("#exitChat").click()
     hook("Stop","Answer from the app")
     with page.expect_response(lambda r:r.url.endswith("/board-chat") and r.request.post_data_json.get("action")=="state") as ready:
@@ -542,6 +548,11 @@ def linked_conversation(browser, url, locale, link, info, proof):
     find("#creditsOff").check()
     find("#consent").check()
     expect(find("#send")).to_be_enabled()
+    find("#message").fill("draft only")
+    expect(find("#consent")).not_to_be_checked()
+    expect(find("#creditsOff")).not_to_be_checked()
+    find("#creditsOff").check()
+    find("#consent").check()
     # Simulate a rejected preflight locally. No send request leaves the browser.
     reply=ready.value.json()
     rejected=[]
@@ -767,6 +778,12 @@ def task_tree(browser, url, locale, project, env):
         expect(find(".is-running")).to_have_count(1)
         expect(find(".task-row.is-running")).to_contain_text("Running grandchild")
         expect(find(".task-family.has-running")).to_have_count(1)
+        page.evaluate("markOffline(true)")
+        assert page.evaluate("()=>{const t=activityTimeout;markOffline(true);return activityTimeout===t}")
+        badge=find(".task-row.is-running .live-badge")
+        expect(badge).to_have_text("실행 재확인 중" if locale=="ko-KR" else "Rechecking activity")
+        page.evaluate("() => load(true)")
+        expect(badge).to_have_text("실행 중" if locale=="ko-KR" else "Running")
         branch.press("Space")
         expect(branch).to_have_attribute("aria-expanded","false")
         page.reload()
@@ -862,6 +879,86 @@ def empty_board(browser, url, locale, project):
             path.unlink(missing_ok=True) if content is None else path.write_bytes(content)
 
 
+def quick_actions(browser, url, locale):
+    page=browser.new_page(locale=locale,viewport={"width":1280,"height":820})
+    errors,starts,sends=[],[],[]
+    page.on("pageerror",lambda error:errors.append(str(error)))
+    prevent_delivery(page,errors)
+
+    def intercept(route):
+        payload=route.request.post_data_json
+        if payload["action"]=="flow-start":
+            starts.append(payload)
+            route.fulfill(json={"refused":"busy"})
+        elif payload["action"]=="send":
+            sends.append(payload)
+            route.fulfill(json={"refused":"consent"})
+        else:
+            route.fallback()
+
+    page.route(re.compile(r"/board-(chat|flow)$"),intercept)
+    try:
+        page.goto(url)
+        find=page.locator
+        agent=find(".quick-line select")
+        run=find(".quick-line button")
+        expect(agent).to_have_count(1)
+        expect(run).to_be_disabled()
+        agent.select_option("claude:sonnet")
+        expect(find(".quick-info input")).to_be_visible()
+        expect(run).to_be_disabled()
+        find(".quick-info input").check()
+        expect(run).to_be_enabled()
+        agent.select_option("agy:gemini-4-neon-low")
+        expect(run).to_be_enabled()
+        page.evaluate("render()")
+        expect(run).to_be_enabled()
+        expect(agent).to_have_value("agy:gemini-4-neon-low")
+        page.set_viewport_size({"width":360,"height":760})
+        expect(find(".quick-info")).to_contain_text("UI-1")
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        assert not starts
+        run.evaluate("b=>{b.click();b.click()}")
+        expect(agent).to_be_enabled()
+        assert len(starts)==1
+        payload=starts[0]
+        worker,=payload["config"]["nodes"]
+        assert (worker["kind"],worker["vendor"],worker["model"])==("work","agy","gemini-4-neon-low")
+        assert payload["quick"] and payload["key"] and payload["includedOnly"]==["agy"] and payload["confirmed"]
+        assert "UI-1" in payload["task"] and not payload["files"]
+        agent.select_option("claude:sonnet")
+        find(".quick-info input").check()
+        assert run.evaluate("""b=>{b.click();return b.closest('.quick-task').querySelector('input').disabled}""")
+        expect(agent).to_have_value("")
+        expect(run).to_be_disabled()
+        assert len(starts)==2 and starts[-1]["creditsOff"]
+        page.set_viewport_size({"width":1280,"height":820})
+        find("#chatProject").click()
+        expect(find("#chatModel")).to_be_enabled()
+        draft=find("#message")
+        draft.fill("hello")
+        send=find("#send")
+        expect(send).to_be_enabled()
+        draft.press("Control+Enter")
+        expect(send).to_be_focused()
+        assert not sends
+        find("#consent").check()
+        draft.fill("hello again")
+        expect(find("#consent")).to_be_checked()
+        page.evaluate("markOffline();syncRoom()")
+        expect(send).to_be_disabled()
+        page.evaluate("() => load(true)")
+        expect(send).to_be_enabled()
+        find("#consent").uncheck()
+        send.click()
+        expect(draft).to_have_value("hello again")
+        expect(send).to_be_enabled()
+        assert len(sends)==1 and sends[0]["confirmed"] and sends[0]["message"]=="hello again"
+        assert not errors,errors
+    finally:
+        page.close()
+
+
 def trial(engine, locale):
     with tempfile.TemporaryDirectory() as base:
         root = Path(base).resolve()
@@ -907,6 +1004,7 @@ def trial(engine, locale):
                 browser = engine.launch()
                 try:
                     exercise(browser, url + "#chat=" + proof, locale)
+                    quick_actions(browser, url + "#chat=" + proof, locale)
                     task_tree(browser,url,locale,project,isolated_env(home,root))
                     quota_footer(browser, url + "#chat=" + proof, locale)
                     relay_and_archive(browser, url + "#chat=" + proof, locale, project)

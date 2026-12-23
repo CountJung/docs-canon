@@ -383,6 +383,34 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse((self.root/"outside.py").exists())
 
 
+    def test_quick_run_checks_card_and_runs_only_selected_worker(self):
+        spec=flow.builtin("solo")
+        spec["nodes"][0].update(vendor="claude",model="sonnet")
+        self.data.update(task="Update case.py",files=[],quick=True,auto=True,config=spec,includedOnly=["claude"])
+        with self.assertRaisesRegex(chat.Refused,"gate"):
+            self.call("preview")
+        self.card["quickRun"]=True
+        with self.assertRaisesRegex(chat.Refused,"scope"):
+            self.call("preview",config=flow.builtin())
+        key=self.call("preview")["key"]
+        self.card["group"]="waiting"
+        with self.assertRaisesRegex(chat.Refused,"gate"):
+            self.call("start",key=key)
+        self.card["group"]="ready"
+        with self.assertRaisesRegex(chat.Refused,"consent"):
+            self.call("start",key=key,creditsOff=False)
+        self.valid=False
+        with self.assertRaisesRegex(chat.Refused,"stale"):
+            self.call("start",key=key)
+        self.valid=True
+        self.begin()
+        job=self.wait()
+        self.assertEqual(job["state"],"approval")
+        self.assertEqual([(v,m,b["stage"]["kind"]) for v,m,b in self.calls],[("claude","sonnet","work")])
+        self.assertIn(b"answer = 0", self.file.read_bytes())
+        with self.assertRaisesRegex(chat.Refused,"busy"):
+            self.call("start",key=key)
+
     def test_automatic_scope_review_rework_and_apply(self):
         self.data.update(task="Update case.py",files=[])
         preview=self.call("preview")

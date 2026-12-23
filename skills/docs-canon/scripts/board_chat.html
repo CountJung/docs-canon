@@ -240,7 +240,9 @@ body>main[hidden]~#quotaBar{display:none}
 <button type="button" id="pasteLast" hidden></button>
 <label class="check" id="creditRow" hidden><input type="checkbox" id="creditsOff"><span id="creditText"></span></label>
 <label class="check" id="consentRow"><input type="checkbox" id="consent"><span id="consentText"></span></label>
-<div class="row sendline"><span class="small" id="chatHint"></span><div class="space"></div><button type="button" id="abort" hidden></button><button id="send" class="primary" disabled></button></div>
+<div id="sendReason" class="small" role="status" hidden></div>
+<button type="button" id="useIsolated" hidden></button>
+<div class="row sendline"><span class="small" id="chatHint"></span><div class="space"></div><button type="button" id="abort" hidden></button><button id="send" aria-describedby="sendReason consentText" class="primary" disabled></button></div>
 </form>
 </dialog>
 <script>
@@ -724,10 +726,17 @@ partner.onchange=()=>{partnerModels();credits.checked=consent.checked=false;butt
 otherModel.onchange=reviewRole.oninput=()=>{credits.checked=consent.checked=false;buttons()};
 const roomChanged=()=>room!=="board"&&!data?.cards.some(c=>c.chatKey===room&&c.chatStamp===stamp);
 window.hasChatDrafts=()=>!!input.value||[...drafts.values()].some(d=>d.text);
+let retryState=false;
 window.syncRoom=()=>{
- if(box.open&&room==="board"&&state&&!state.busy&&!app&&proof&&!checkingApp&&!sending&&!document.hidden)checkApp();
+ if(!box.open)return;
+ if(retryState&&healthy&&!sending&&!roomChanged()){retryState=false;request("state");return}
+ buttons();
+ if(healthy&&room==="board"&&state&&!state.busy&&!app&&proof&&!checkingApp&&!sending&&!document.hidden)checkApp();
  if(box.open&&roomChanged()){closeRecord();historyButton.hidden=true;consent.checked=credits.checked=false;buttons();notice(alerts.stale,true)}
 };
+function directSend(){
+ return talk.value==="isolated"&&!proposal&&!pair.checked&&!relay.checked&&!input.dataset.from;
+}
 function buttons(){
  const active=state?.phase==="checking"||state?.phase==="waiting"||(proposal?pending.has(tracked):pending.get(tracked)?.waiting);
  $("abort").hidden=!state?.turn;$("abort").disabled=sending;
@@ -757,8 +766,30 @@ function buttons(){
  hint.classList.toggle("bad",tooLong);
  if(tooLong)hint.textContent=(input.dataset.from?input.dataset.from+" · ":"")+tr("전송 전에 입력을 3,200자 이내로 줄여 주세요. ","Shorten to 3,200 characters before sending. ")+input.value.length+" / 3200";
  else if(!hint.hidden)hint.textContent=tr("가져온 답변 · ","Replies from ")+input.dataset.from+tr(" · 입력창 전체를 검토하세요."," · Check the entire draft.");
- $("send").disabled=(fromApp()&&(!state?.originIdle||!idle.checked))||(talk.value==="saved"&&(!sharing.checked||$("projectNote").value!==(state?.note||"")))||
-   (talk.value==="desktop"&&(!idle.checked||!validRef()))||model.disabled||!model.value||tooLong||(!custom.hidden&&!roleText())||!input.value.trim()||!consent.checked||incomplete||(relay.checked&&(relay.disabled||!route.length))||(withClaude&&!credits.checked)||!healthy||roomChanged();
+ const direct=directSend()&&!consent.checked;
+ if(direct){
+  $("send").textContent=tr("동의하고 전송","Agree and send");
+  $("consentText").textContent=tr("기본 구독 잔여량만 이번 1회 사용합니다. 체크하면 Ctrl+Enter로도 전송할 수 있습니다.",
+   "Use remaining included usage for this message only. Check to also allow Ctrl+Enter.");
+ }
+ const reason=!proof?alerts.link:!healthy?alerts.offline:roomChanged()?alerts.stale:
+  fromApp()&&!state?.originIdle?tr("앱의 최종 답변을 기다리거나 독립 대화를 선택하세요.","Wait for the app reply or switch to isolated chat."):
+  (fromApp()||talk.value==="desktop")&&!idle.checked?tr("기존 세션이 유휴 상태인지 확인해 주세요.","Confirm the session is idle."):
+  talk.value==="desktop"&&!validRef()?alerts.session:
+  talk.value==="saved"&&$("projectNote").value!==(state?.note||"")?tr("변경한 메모를 먼저 저장하세요.","Save your note first."):
+  talk.value==="saved"&&!sharing.checked?tr("이전 대화 공유를 확인하세요.","Confirm context sharing."):
+  sending||active||state?.busy?alerts.busy:!state?tr("연결 상태를 확인하세요.","Check the connection."):
+  model.disabled||!model.value?tr("사용할 모델을 선택하세요.","Choose a model."):
+  tooLong?hint.textContent:!custom.hidden&&!roleText()?tr("역할을 입력하세요.","Enter a role."):
+  incomplete?tr("검토자 모델과 역할을 확인하세요.","Check reviewer model and role."):
+  relay.checked&&(relay.disabled||!route.length)?tr("전달 단계를 확인하세요.","Check relay steps."):
+  withClaude&&!credits.checked?tr("Claude 추가 크레딧 꺼짐을 확인하세요.","Confirm Claude extra credits are off."):
+  !direct&&!consent.checked?tr("이번 전송의 구독 사용에 동의하세요.","Confirm plan use for this send."):"";
+ const typed=!!input.value.trim();
+ $("send").disabled=!typed||!!reason;
+ $("sendReason").hidden=!typed||!reason;
+ $("sendReason").textContent=reason;
+ $("useIsolated").hidden=!typed||!fromApp()||!!state?.originIdle||talk.disabled||!proof||!healthy||!state;
  $("clearChat").disabled=!state?.turns.length||sending||state.busy;
  vendor.disabled=fromApp()||sending||relay.checked||!!(state?.total&&state?.busy);input.readOnly=sending||!!active;
  $("pasteLast").hidden=!state?.turns.at(-1)?.reply;
@@ -887,6 +918,7 @@ function pollOrigin(){
  request("state");
 }
 async function request(action,extra={}){
+ retryState=false;
  const token=++seq,key=tracked;
  clearTimeout(timer);
  if(action==="state"&&pending.get(key)?.waiting){
@@ -922,7 +954,7 @@ async function request(action,extra={}){
    $("savedPreview").textContent=(fresh.prior||[]).map(t=>t.question+"\n"+t.answer).join("\n\n")||tr("전달할 이전 대화 없음","No prior turns to send");
   }
   if(fromApp()){
-   if(action==="state"&&state&&state.rev===fresh.rev&&!fresh.busy&&!state.busy&&state.phase===fresh.phase&&!fresh.error){
+   if(action==="state"&&state&&state.rev===fresh.rev&&state.originIdle===fresh.originIdle&&!fresh.busy&&!state.busy&&state.phase===fresh.phase&&!fresh.error){
     timer=setTimeout(pollOrigin,12000);return
    }
    if(state?.rev!==fresh.rev||!fresh.originIdle)consent.checked=idle.checked=credits.checked=false;
@@ -959,7 +991,7 @@ async function request(action,extra={}){
   paintChat();
   if(state.busy)timer=setTimeout(()=>request("state"),850);
   else if(fromApp())timer=setTimeout(pollOrigin,12000);
- }catch{if(token===seq){state=null;notice(alerts.offline,true)}}
+ }catch{if(token===seq){retryState=action==="state";state=null;notice(alerts.offline,true)}}
  finally{
   if(dispatch)dispatch.waiting=false;
   if(token===seq){sending=false;buttons()}
@@ -1089,7 +1121,21 @@ async function openChat(card,target,text,review=false){
 $("chatProject").onclick=()=>openChat(null);
 $("chatCard").onclick=()=>routeCard(openChat);
 vendor.onchange=()=>changeRoom(proposal?input.value:null);credits.onchange=consent.onchange=buttons;
-input.oninput=()=>{if(!input.value)delete input.dataset.from;consent.checked=credits.checked=false;buttons()};
+input.oninput=()=>{
+ if(!input.value.trim()||!directSend())consent.checked=credits.checked=false;
+ if(!input.value)delete input.dataset.from;
+ buttons();
+};
+say("useIsolated","초안을 독립 대화로 복사","Copy draft to isolated chat");
+$("useIsolated").onclick=()=>{
+ if($("useIsolated").hidden||!fromApp())return;
+ const text=input.value;
+ talk.value=projectMode="isolated";
+ changeRoom();
+ input.value=[input.value,text].filter(Boolean).join("\n\n");
+ input.dataset.from=tr("원본 앱 초안","App draft");
+ buttons();input.focus();
+};
 $("pasteLast").onclick=()=>{
  const last=state?.turns.at(-1);if(!last||input.readOnly)return;
  const value=tr("이전 질문","Previous question")+"\n"+last.user+"\n\n"+tr("이전 답변","Previous reply")+"\n"+last.reply+"\n\n"+input.value;
@@ -1102,6 +1148,7 @@ $("abort").onclick=()=>request("cancel");
 $("clearChat").onclick=()=>{if(confirm(tr("이 대화의 로컬 문답을 지우고 새로 시작할까요?","Clear this local conversation and start again?")))request("new")};
 $("compose").onsubmit=async e=>{
  e.preventDefault();buttons();if($("send").disabled)return;
+ if(!consent.checked&&(!directSend()||e.submitter!==$("send"))){$("send").focus();return}
  const data={confirmed:true,model:model.value,role:roleText(),includedOnly:vendor.value,creditsOff:credits.checked,message:input.value};
  if(talk.value==="saved")Object.assign(data,{shareContext:sharing.checked,noteRev:state.noteRev});
  if(fromApp())data.idleConfirmed=idle.checked;

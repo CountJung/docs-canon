@@ -318,6 +318,12 @@ class Workflow(SHARING["Sharing"]):
         task=self.guard(data["task"],8000)
         card=current(data["card"],data["stamp"])
         self.need(card,"stale")
+        if data.get("quick"):
+            self.need(card["group"]=="ready" and card.get("quickRun"),"gate")
+            solo=builtin("solo")
+            worker=spec["nodes"][0]
+            solo["nodes"][0].update(vendor=worker["vendor"],model=worker["model"])
+            self.need(spec==solo and data.get("auto") is True and not data["files"] and not data.get("images"),"scope")
         editing=any(n["access"]=="edit" for n in spec["nodes"])
         self.need(not editing or card["group"] not in ("decision","waiting","done","cancelled"),"gate")
         if editing and card.get("scope","").startswith("office-"):

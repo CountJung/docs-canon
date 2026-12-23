@@ -1,4 +1,14 @@
 <style>
+.quick-task{min-width:0;background:white;border:1px solid #cbd9e6;border-radius:9px;padding:0 0 9px;overflow-wrap:anywhere}
+.quick-task+.card,.card+.quick-task,.quick-task+.quick-task{margin-top:10px}
+.quick-task>.card{border-color:transparent}
+.quick-line{display:flex;align-items:center;justify-content:flex-end;gap:6px;padding:0 10px;flex-wrap:wrap}
+.quick-line select{min-width:0;flex:1 1 125px;width:0;max-width:238px;font-size:14px}
+.quick-line button{flex:none}
+.quick-task>[role=status]:not(:empty),.quick-info:not(:empty){margin:8px 12px 0;font-size:13px;line-height:1.5}
+.quick-info summary{cursor:pointer;color:#155985}
+.quick-info pre{white-space:pre-wrap;max-height:14em;overflow:auto;overflow-wrap:anywhere}
+.quick-info input{width:auto;margin-right:6px}
 #flow{width:min(1080px,96vw);max-height:94dvh;background:#f4f6f9;border:1px solid #ccd9e6;overflow:auto}
 #flow[open]{display:flex;flex-direction:column;overflow:hidden}
 #flow [hidden]{display:none!important}
@@ -659,6 +669,80 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
   for(const [title,text] of items)panel(title).append(el("p",text));
  }
  let originalText="",firstTarget=null;
+ // Keep selections in this tab only. A new card stamp always needs a new preview.
+ const quickSelections=new Map();
+ let launching=false;
+ window.quickTask=(c,content,root)=>{
+  if(!c.quickRun||c.group!=="ready"||c!==root&&c.group!==root.group)return content;
+  const wrap=el("div","","quick-task"),line=el("div","","quick-line"),info=el("div","","quick-info");
+  const id="worker-"+root.chatKey+"-"+c.chatKey;
+  const picker=$("cardModel").cloneNode(true);
+  picker.id=id;picker.value="";
+  picker.options[0].text=T("담당 에이전트","Assign agent");
+  picker.setAttribute("aria-label",picker.options[0].text+" · "+c.id);
+  const start=btn(T("실행","Run"),null,id+"-run","primary");
+  start.setAttribute("aria-label",start.textContent+" · "+c.id);
+  const note=el("div");note.id=id+"-note";note.setAttribute("role","status");
+  start.setAttribute("aria-describedby",note.id);
+  start.disabled=true;
+  line.append(picker,start);wrap.append(content,line,info,note);
+  let version=0;
+  const problem=e=>{note.className="bad";note.textContent=explain(e.message)};
+  picker.onchange=async()=>{
+   const attempt=++version;
+   start.disabled=true;start.onclick=null;info.replaceChildren();note.className=note.textContent="";
+   quickSelections.delete(c.chatKey);
+   if(!picker.value)return;
+   if(!linked()){problem(Error("link"));return}
+   if(!healthy){problem(Error("stale"));return}
+   quickSelections.set(c.chatKey,{value:picker.value,stamp:c.chatStamp});
+   if(quickSelections.size>32)quickSelections.delete(quickSelections.keys().next().value);
+   const [vendor,model]=picker.value.split(":");
+   const request={quick:true,card:c.chatKey,stamp:c.chatStamp,task:instructionFor(c),auto:true,files:[]};
+   note.textContent=T("공유 범위 확인 중…","Checking sharing scope…");
+   try{
+    const config=copy((await api("config",request)).templates.solo);
+    if(attempt!==version||!wrap.isConnected)return;
+    Object.assign(config.nodes[0],{vendor,model});
+    request.config=config;
+    const v=await api("preview",request);
+    if(attempt!==version||!wrap.isConnected)return;
+    info.append(el("strong",v.editable.length?T("수정안 · ","Draft edits · ")+v.editable.join(", "):
+     T("일치하는 파일 없음 · 제안만 작성","No matching files · suggestions only")));
+    const preview=detail(info,T("전송할 지시문과 자료","Review task and inputs"),request.task);
+    for(const [path,text] of Object.entries({...v.inputs,...v.guides}))detail(preview,path,text);
+    note.textContent=names.get(vendor)+T("에 위 내용을 한 번 공유하고 남은 기본 구독량만 사용합니다. 실행하면 이에 동의합니다. 원본 적용은 별도 승인합니다.",
+     " · Run approves sharing the above inputs once using remaining included usage only. Applying changes requires separate approval.");
+    let credits;
+    if(vendor==="claude"){
+     credits=el("input");credits.type="checkbox";
+     const label=el("label");label.append(credits,document.createTextNode(T("Claude 추가 크레딧 꺼짐 확인","Claude extra credits are off")));
+     info.append(label);credits.onchange=()=>{start.disabled=!credits.checked};
+    }else start.disabled=false;
+    start.onclick=async()=>{
+     if(start.disabled||launching||locked)return;
+     if(box.open){raiseWindow(box,true);showMsg(T("협업 창을 닫고 다시 실행하세요.","Close the workflow window first."),true);return}
+     if(!healthy||stopped||stopping||!wrap.isConnected||!data.cards.some(x=>x.chatKey===c.chatKey&&x.chatStamp===c.chatStamp)){
+      problem(Error("stale"));return;
+     }
+     launching=start.disabled=picker.disabled=true;
+     start.onclick=null;
+     if(credits)credits.disabled=true;
+     quickSelections.delete(c.chatKey);
+     note.textContent=T("작업 시작 중…","Starting…");
+     try{
+      const result=await api("start",{...request,key:v.key,confirmed:true,includedOnly:[vendor],creditsOff:!!credits?.checked});
+      run=result.run;badges();picker.value="";info.replaceChildren();note.textContent="";
+      await open("status");
+     }catch(e){picker.value="";info.replaceChildren();problem(e)}
+     finally{start.disabled=true;launching=picker.disabled=false;if(pending(run))poll()}
+    };
+   }catch(e){if(attempt===version){quickSelections.delete(c.chatKey);picker.value="";problem(e)}}
+  };
+  const previous=quickSelections.get(c.chatKey);
+  if(previous?.stamp===c.chatStamp){picker.value=previous.value;queueMicrotask(picker.onchange)}
+  return wrap;
+ };
  async function open(which,selectedCard=null,target=null,text=""){
   if(locked){raiseWindow(box,true);return}
   if(box.open&&!selectedCard){
