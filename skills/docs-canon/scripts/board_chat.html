@@ -1,4 +1,6 @@
 <style>
+#appGuide,#appHint,#sendReason,#chatLog .intro{word-break:keep-all;overflow-wrap:anywhere}
+#appGuide{margin:0 0 12px;padding:8px 12px;border-left:3px solid #298279;background:#edf7f6;color:#224e51;font-size:14px;line-height:1.55}
 #chat{width:min(520px,96vw);max-height:92dvh;height:92dvh;border-radius:14px}
 #chat[open]{display:flex;flex-direction:column;overflow-y:auto}
 #chat #pairFields[hidden]{display:none}
@@ -405,12 +407,29 @@ say("saveNote","메모 저장","Save note");
 say("shareLabel","최근 12문답을 로컬에 저장하고 메모와 최근 문답(최대 6,000자)을 전달합니다.","Save up to 12 turns locally and share the note and recent exchanges (up to 6,000 characters).");
 say("refLabel","공식 CLI로 이어갈 수 있는 세션 ID","Session ID supported by the official CLI");
 say("idleLabel","내 세션이 유휴 상태이며 기존 맥락과 새 메시지를 함께 사용하는 데 동의합니다.","My session is idle. Continue with its existing context and my new message.");
+const startInApp=tr("같은 대화를 이어가려면 원본 앱에서 첫 메시지로 “현재 대화를 이 프로젝트 칸반에 연결해 줘”라고 요청하세요.",
+ "To continue the same conversation, send your first message in the app: “Link this conversation to this project board.”");
+const isolatedHint=tr("새 대화는 ‘AI 대화’에서 바로 시작할 수 있습니다.","Start a separate conversation in AI chat at any time.");
+const linkOff=tr("이 프로젝트는 앱 자동 연결이 꺼져 있습니다.","Automatic app linking is off for this project.");
+const firstMessage=id=>tr(names.get(id)+"에서 첫 메시지를 보내세요.","Send your first message in "+names.get(id)+".");
+const firstGuide=id=>firstMessage(id)+tr(" 최종 답변이 오면 칸반에서 이어갈 수 있습니다."," Continue here after the final reply.");
+let guideRequest=0,unlinked="";
+function initialGuide(link){
+ if(!link.needsFirst)return "";
+ // Codex may have completed a turn since binding. Only opening chat reads its current snapshot.
+ return link.vendor==="codex"?tr("‘AI 대화’에서 Codex 문답을 확인하세요. 문답이 없으면 Codex에서 첫 메시지를 보내세요.",
+  "Check AI chat for the latest Codex exchange. If none appears, send your first message in Codex."):firstGuide(link.vendor);
+}
+function showGuide(text){
+ const guide=$("appGuide");
+ if(guide.textContent!==text)guide.textContent=text;
+ guide.hidden=!text;
+}
 function appHint(){
  const hint=$("appHint");
  hint.hidden=room!=="board"||fromApp()||!proof;
  if(!hint.hidden)hint.textContent=app?
-  tr("대화 방식에서 ‘원본 앱 대화’를 선택하면 세션 ID 없이 이어갈 수 있습니다.","Choose Current app session to continue without an ID."):
-  tr("앱 연결 대기 중 · 앱에서 ‘현재 대화를 이 프로젝트 칸반에 연결해 줘’라고 요청하세요.","Waiting for the app. Ask your agent to link this conversation to this project board.");
+  tr("대화 방식에서 ‘원본 앱 대화’를 선택하면 세션 ID 없이 이어갈 수 있습니다.","Choose Current app session to continue without an ID."):unlinked;
 }
 function resetMemory(){
  appHint();
@@ -728,10 +747,18 @@ const roomChanged=()=>room!=="board"&&!data?.cards.some(c=>c.chatKey===room&&c.c
 window.hasChatDrafts=()=>!!input.value||[...drafts.values()].some(d=>d.text);
 let retryState=false;
 window.syncRoom=()=>{
- if(!box.open)return;
+ if(!healthy||stopped){guideRequest++;showGuide("")}
+ if(!box.open){
+  // Read only the local link metadata. Never open a conversation or send a prompt on load.
+  if(healthy&&!stopped&&!document.hidden&&!checkingApp){
+   if(!proof)showGuide(alerts.link);
+   else{checkingApp=true;currentApp().finally(()=>{checkingApp=false})}
+  }
+  return;
+ }
  if(retryState&&healthy&&!sending&&!roomChanged()){retryState=false;request("state");return}
  buttons();
- if(healthy&&room==="board"&&state&&!state.busy&&!app&&proof&&!checkingApp&&!sending&&!document.hidden)checkApp();
+ if(healthy&&room==="board"&&state&&!state.busy&&!fromApp()&&proof&&!checkingApp&&!sending&&!document.hidden)checkApp();
  if(box.open&&roomChanged()){closeRecord();historyButton.hidden=true;consent.checked=credits.checked=false;buttons();notice(alerts.stale,true)}
 };
 function directSend(){
@@ -773,6 +800,7 @@ function buttons(){
    "Use remaining included usage for this message only. Check to also allow Ctrl+Enter.");
  }
  const reason=!proof?alerts.link:!healthy?alerts.offline:roomChanged()?alerts.stale:
+  fromApp()&&state&&!state.originIdle&&!state.turns.length?firstMessage(app.vendor):
   fromApp()&&!state?.originIdle?tr("앱의 최종 답변을 기다리거나 독립 대화를 선택하세요.","Wait for the app reply or switch to isolated chat."):
   (fromApp()||talk.value==="desktop")&&!idle.checked?tr("기존 세션이 유휴 상태인지 확인해 주세요.","Confirm the session is idle."):
   talk.value==="desktop"&&!validRef()?alerts.session:
@@ -872,7 +900,7 @@ function paintChat(){
  if(state.question){line(true,state.question);if(state.part)line(false,state.part,state.model,state.role)}
  if(!log.childElementCount){
   const intro=node("div","","intro");
-  if(fromApp())intro.textContent=tr("연결된 앱에서 첫 문답을 기다리고 있습니다.","Waiting for the first exchange from the linked app.");
+  if(fromApp())intro.textContent=state.originIdle?tr("이 세션에서 이어갈 내용을 입력하세요.","Enter a message to continue this session."):firstGuide(app.vendor);
   else intro.append(node("b",tr("메시지로만 대화합니다","Text conversation only")),document.createTextNode(tr("공식 프로그램에 역할과 입력 내용만 보냅니다. 받은 답변은 다른 대상의 입력창에 넣고 검토한 뒤 보낼 수 있습니다.","Only your role and message go to the official client. You can put a reply in another assistant’s editor and review it before sending.")));
   log.append(intro)
  }
@@ -892,7 +920,7 @@ function paintChat(){
  else if(state.phase==="checking")notice(tr("구독 확인 중…","Checking subscription…"));
  else if(state.phase==="waiting")notice(tr("답변을 기다리는 중…","Waiting for response…"));
  else if(state.busy)notice(state.turn?tr("이 탭의 다른 대화에서 응답 대기 중입니다. 여기서 중단할 수 있습니다.","Another chat in this tab is active. Stop it here."):alerts.busy);
- else if(fromApp()&&!state.turns.length&&!state.originIdle)notice(tr("첫 문답 수신 전 · 전송 잠김","Waiting for the first exchange · Sending disabled"));
+ else if(fromApp()&&!state.turns.length&&!state.originIdle)notice(tr("지금 입력한 내용은 초안으로 남습니다.","Your message stays here as a draft."));
  else if(fromApp())notice(state.originIdle?tr("같은 세션으로 이어갈 수 있습니다.","Ready to continue this session."):tr("원본 앱의 응답을 기다리고 있습니다.","Waiting for the app to finish."));
  else if(state.phase==="done")notice(tr("답변을 받았습니다.","Reply received."));
  else notice(tr("이전 대화는 전송 대상에서 제외됩니다. 계정 변경 전 탭을 닫으세요.","No automatic history. Close this tab before switching accounts."));
@@ -943,6 +971,7 @@ async function request(action,extra={}){
    if(dispatch)pending.delete(key);
    if(fromApp()&&["stale","session"].includes(fresh.refused)){
     consent.checked=idle.checked=credits.checked=false;state=null;log.replaceChildren();
+    showGuide("");
     $("sessionStatus").textContent=tr("연결이 바뀌었습니다. 대화를 닫고 다시 여세요.","Session changed. Close and reopen chat.");
    }
    if(fresh.refused==="stale"&&(action==="cancel"||!state?.turn))state=null;
@@ -958,9 +987,10 @@ async function request(action,extra={}){
     timer=setTimeout(pollOrigin,12000);return
    }
    if(state?.rev!==fresh.rev||!fresh.originIdle)consent.checked=idle.checked=credits.checked=false;
+   const needsFirst=!fresh.turns.length&&!fresh.originIdle;
+   showGuide(needsFirst?firstGuide(app.vendor):"");
    $("sessionStatus").textContent=names.get(app.vendor)+" · …"+app.label+" · "+
-     (!fresh.turns.length&&!fresh.originIdle?tr("세션만 연결됨 · 원본 앱에서 다음 질문을 보내세요. 최종 답변이 도착하면 여기서 이어갈 수 있습니다.",
-      "Session linked, no messages yet. Ask in the app first. You can reply here after the final answer."):
+     (needsFirst?tr("세션만 연결됨","Session linked"):
       fresh.originIdle?tr("최근 문답 12개까지 표시 · 앱에서 새 답변이 안 보이면 세션을 다시 여세요.","Last 12 exchanges · Reopen the app session if replies are missing."):
       tr("앱 작업 중 또는 종료 확인 전 · 읽기 전용","App active or completion unconfirmed · Read only"));
   }
@@ -1026,11 +1056,21 @@ function changeRoom(message=null){
  log.replaceChildren();notice(tr("로컬 대화 확인 중…","Loading local history…"));request("state");
 }
 async function currentApp(){
+ const token=++guideRequest;
+ let info;
  try{
   const res=await chatPost({action:"origin",card:"board",vendor:chooser.value});
-  if(res.ok){const info=await res.json();if(info.linked&&names.has(info.vendor))return info}
+  if(res.ok)info=await res.json();
+  else if(res.status===403)info={unauthorized:true};
  }catch{}
- return null;
+ const link=info?.linked&&names.has(info.vendor)?info:null;
+ if(token===guideRequest){
+  unlinked=info?.unauthorized?alerts.link:info?.disabled?linkOff:info?.linked===false?startInApp:alerts.offline;
+  showGuide(link?initialGuide(link):
+   info?.linked===false?unlinked+" "+isolatedHint:unlinked);
+  if(box.open&&!app&&!link&&$("appHint").textContent!==unlinked)appHint();
+ }
+ return link;
 }
 function setApp(link){
  app=link;
@@ -1042,9 +1082,12 @@ async function checkApp(){
  checkingApp=true;
  const link=await currentApp();
  checkingApp=false;
- if(!link||attempt!==opening||!box.open||room!=="board"||!state||state.busy||app||sending||stopped||!healthy)return;
+ if(attempt!==opening||!box.open||room!=="board"||!state||state.busy||fromApp()||sending||stopped||!healthy)return;
+ if(app?.origin===link?.origin)return;
+ const replacing=!!app;
  setApp(link);
  appHint();
+ if(!link||replacing)return;
  // A late bind may take over only the untouched default room.
  if(edited||input.value||state.turns.length||talk.disabled||pending.has(tracked)||
     talk.value!=="isolated"||(projectMode&&projectMode!=="origin"))return;

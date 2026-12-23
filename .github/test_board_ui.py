@@ -483,6 +483,23 @@ def linked_conversation(browser, url, locale, link, info, proof):
     page.goto(url+"#chat="+proof)
     find=page.locator
     expect(find(".card").first).to_be_visible()
+    first = "첫 메시지" if locale=="ko-KR" else "first message"
+    expect(find("#appGuide")).to_contain_text(first)
+    def disabled_link(route):
+        if route.request.post_data_json.get("action")=="origin":
+            route.fulfill(json=dict(linked=False,disabled=True))
+        else:
+            route.fallback()
+    page.route("**/board-chat",disabled_link)
+    page.evaluate("window.syncRoom()")
+    expect(find("#appGuide")).to_contain_text("꺼져" if locale=="ko-KR" else "is off")
+    expect(find("#appGuide")).not_to_contain_text(first)
+    page.unroute("**/board-chat",disabled_link)
+    page.evaluate("window.syncRoom()")
+    expect(find("#appGuide")).to_contain_text(first)
+    page.set_viewport_size({"width":390,"height":800})
+    assert find("#appGuide").evaluate("e=>e.scrollWidth<=e.clientWidth && e.getBoundingClientRect().right<=innerWidth")
+    page.set_viewport_size({"width":1280,"height":900})
     paused=[]
     def hold_initial_state(route):
         if route.request.post_data_json.get("action")=="state" and not paused:
@@ -492,7 +509,7 @@ def linked_conversation(browser, url, locale, link, info, proof):
     page.route("**/board-chat",hold_initial_state)
     with page.expect_request(lambda req:req.url.endswith("/board-chat") and req.post_data_json.get("action")=="state"):
         find("#chatProject").click()
-    expect(find("#appHint")).to_be_visible()
+    expect(find("#appHint")).to_contain_text(first)
     second = browser.new_page(locale=locale, viewport={"width":1280,"height":900})
     prevent_delivery(second,errors)
     second.goto(url+"#chat="+proof)
@@ -518,6 +535,12 @@ def linked_conversation(browser, url, locale, link, info, proof):
     expect(second.locator("#message")).to_have_value("")
     second.locator("#talkMode").select_option("isolated")
     expect(second.locator("#message")).to_have_value("independent draft")
+    expect(second.locator("#chatModel")).to_be_enabled()
+    second.route("**/board-chat",disabled_link)
+    second.evaluate("window.syncRoom()")
+    expect(second.locator('#talkMode option[value=origin]')).to_be_disabled(timeout=10000)
+    expect(second.locator("#appHint")).to_contain_text("꺼져" if locale=="ko-KR" else "is off")
+    expect(second.locator("#message")).to_have_value("independent draft")
     second.close()
     expect(find("#vendor")).to_have_value("claude")
     expect(find("#sessionRef")).to_be_hidden()
@@ -525,10 +548,15 @@ def linked_conversation(browser, url, locale, link, info, proof):
     expect(find("#sessionStatus")).to_contain_text("세션만 연결됨" if locale=="ko-KR" else "Session linked")
     expect(find("#send")).to_be_disabled()
     expect(find("#idleConfirmed")).to_be_disabled()
+    expect(find("#appGuide")).to_contain_text("Claude Code")
+    expect(find("#chatLog .intro")).to_contain_text(first)
+    find("#message").fill("draft only")
+    expect(find("#sendReason")).to_contain_text(first)
     hook("UserPromptSubmit","Message from the app")
-    find("#exitChat").click()
-    find("#chatProject").click()
-    expect(find("#chatLog .mine .messageText")).to_have_text("Message from the app")
+    expect(find("#chatLog .mine .messageText")).to_have_text("Message from the app",timeout=20000)
+    expect(find("#appGuide")).to_be_hidden()
+    expect(find("#sendReason")).not_to_contain_text(first)
+    expect(find("#message")).to_have_value("draft only")
     expect(find("#idleConfirmed")).to_be_disabled()
     find("#message").fill("draft only")
     expect(find("#send")).to_be_disabled()

@@ -540,6 +540,7 @@ class BoardExtensions(unittest.TestCase):
         with patch.object(chat,"codex_snapshot",return_value=([dict(user="app question",reply="")],False,None)) as read:
             self.chat.connect(link,self.home)
             info = call("origin")
+            self.assertFalse(info["needsFirst"])  # A question already exists.
             self.assertNotIn(ref,str(info))
             data.update(mode="origin",origin=info["origin"])
             rev = call("state")["rev"]
@@ -581,10 +582,14 @@ class BoardExtensions(unittest.TestCase):
     def test_app_hooks_keep_one_session_and_discard_late_stop(self):
         for vendor,start,end in (("claude","UserPromptSubmit","Stop"),("agy","BeforeAgent","AfterAgent")):
             event=dict(vendor=vendor,id="01234567-1234-1234-1234-0123456789ab")
+            self.chat.connect(dict(event,kind="bind"),self.home)
+            probe=dict(action="origin",card="board",vendor=vendor,session="1"*32)
+            self.assertTrue(self.chat.handle(probe,lambda *args: True)["needsFirst"])
             self.chat.job = chat.Turn("codex")
             for kind,value in ((start,"test"),(start,"test"),(end,"answer"),(end,"answer")):
                 self.chat.connect(dict(event,kind=kind,text=value),self.home)
             self.assertEqual(self.chat.origin.turns,[dict(user="test",reply="answer")])
+            self.assertFalse(self.chat.handle(probe,lambda *args: True)["needsFirst"])
             with self.assertRaises(chat.Refused):
                 self.chat.connect(dict(event,id="f"+event["id"][1:],kind=end,text="wrong"),self.home)
             self.assertTrue(self.chat.origin.idle)

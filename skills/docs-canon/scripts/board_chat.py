@@ -985,7 +985,7 @@ class BoardChat:
                 if self.closed or card != "board" or not self.current_origin(link):
                     return {"linked": False}
                 return dict(linked=True, vendor=link.vendor, origin=link.key,
-                            label=link.reference[-8:])
+                            label=link.reference[-8:], needsFirst=not link.turns and not link.idle)
         if mode == "origin":
             if action == "send" and (data.get("confirmed") is not True or data.get("idleConfirmed") is not True):
                 raise Refused("consent")

@@ -3176,7 +3176,7 @@ def run_board_server(root, paths, port, identity, lease):
                     if board_option(identity,"no-origin") and isinstance(data,dict) and data.get("mode")=="origin":
                         raise module["Refused"]("session")
                     if board_option(identity,"no-origin") and isinstance(data,dict) and data.get("action")=="origin":
-                        result={"linked":False}
+                        result={"linked":False,"disabled":True}
                     else:
                         result = chat.handle(data, current)
             except module["Refused"] as exc:
@@ -3365,7 +3365,8 @@ dt{font-weight:600}dd{margin:0 0 9px}dl{margin:15px 0;display:grid;grid-template
 <p id="explain" class="muted" hidden>다음 에이전트 작업에서 번역본을 추가하거나 갱신합니다. 관리 해제 시 파일을 유지합니다.</p>
 <p id="saveError" role="alert"></p>
 </form><div id="error" class="warn" role="alert"></div><details id="overview" style="margin-top:16px" hidden><summary id="phase"></summary><pre id="current"></pre></details><div id="summary"></div><p id="notes" class="muted"></p><div id="warnings" class="warn"></div>
-<div class="tools"><h2>작업 칸반</h2><button class="primary" id="chatProject">AI 대화</button><input type="search" id="search" aria-label="작업 검색" placeholder="ID, 작업명, 담당자 검색"><select id="filter" aria-label="상태 필터"><option value="">모든 상태</option></select><button id="clear">초기화</button></div>
+<div class="tools"><h2>작업 칸반</h2><button class="primary" id="chatProject" aria-describedby="appGuide">AI 대화</button><input type="search" id="search" aria-label="작업 검색" placeholder="ID, 작업명, 담당자 검색"><select id="filter" aria-label="상태 필터"><option value="">모든 상태</option></select><button id="clear">초기화</button></div>
+<div id="appGuide" role="status" hidden></div>
 <div id="lanes"></div><div id="earlier"></div></main>
 <dialog id="modal" aria-labelledby="task"><div class="row head"><h2 id="task"></h2><div class="space"></div><a id="original" target="_blank" rel="noopener noreferrer">원문 보기</a><button id="close" autofocus>닫기</button></div>
 <div class="inside"><div><h3 id="title"></h3><div id="proposalChoices"></div><dl id="fields"></dl><div id="steps"></div><details id="body"><summary>문서 상세 펼치기</summary><pre id="detail"></pre></details></div>
