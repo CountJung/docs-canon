@@ -473,7 +473,7 @@ class BoardExtensions(unittest.TestCase):
 
     def test_typed_app_hook_forwards_only_the_current_public_message(self):
         import contextlib, io, json, os
-        root = self.home/"demo"
+        root = self.home/"private"/"demo"
         (root/"docs").mkdir(parents=True)
         (root/"docs/TODO.md").write_text("# Work",encoding="utf8")
         (root/"README.md").write_text("# Demo",encoding="utf8")
@@ -493,9 +493,11 @@ class BoardExtensions(unittest.TestCase):
                     run.assert_not_called()
                 else:
                     payload=json.loads(run.call_args.kwargs["input"])
-                    self.assertEqual(payload["text"],text)
-                    self.assertEqual(payload["vendor"],vendor)
-                    self.assertNotIn("private",str(payload))
+                    kind = event.get("hook_event_name", "BeforeAgent")
+                    expected = dict(vendor=vendor, id=ref, kind=kind, text=text)
+                    if vendor == "claude" and kind == "UserPromptSubmit":
+                        expected["claudeCwd"] = str(root)
+                    self.assertEqual(payload, expected)
                     self.assertNotIn(text,run.call_args.args[0])
 
     def test_failed_replacement_does_not_expose_the_previous_session(self):
