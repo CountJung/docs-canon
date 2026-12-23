@@ -861,6 +861,7 @@ function paintChat(){
  else if(state.phase==="checking")notice(tr("구독 확인 중…","Checking subscription…"));
  else if(state.phase==="waiting")notice(tr("답변을 기다리는 중…","Waiting for response…"));
  else if(state.busy)notice(state.turn?tr("이 탭의 다른 대화에서 응답 대기 중입니다. 여기서 중단할 수 있습니다.","Another chat in this tab is active. Stop it here."):alerts.busy);
+ else if(fromApp()&&!state.turns.length&&!state.originIdle)notice(tr("첫 문답 수신 전 · 전송 잠김","Waiting for the first exchange · Sending disabled"));
  else if(fromApp())notice(state.originIdle?tr("같은 세션으로 이어갈 수 있습니다.","Ready to continue this session."):tr("원본 앱의 응답을 기다리고 있습니다.","Waiting for the app to finish."));
  else if(state.phase==="done")notice(tr("답변을 받았습니다.","Reply received."));
  else notice(tr("이전 대화는 전송 대상에서 제외됩니다. 계정 변경 전 탭을 닫으세요.","No automatic history. Close this tab before switching accounts."));
@@ -926,7 +927,9 @@ async function request(action,extra={}){
    }
    if(state?.rev!==fresh.rev||!fresh.originIdle)consent.checked=idle.checked=credits.checked=false;
    $("sessionStatus").textContent=names.get(app.vendor)+" · …"+app.label+" · "+
-     (fresh.originIdle?tr("최근 문답 12개까지 표시 · 앱에서 새 답변이 안 보이면 세션을 다시 여세요.","Last 12 exchanges · Reopen the app session if replies are missing."):
+     (!fresh.turns.length&&!fresh.originIdle?tr("세션만 연결됨 · 원본 앱에서 다음 질문을 보내세요. 최종 답변이 도착하면 여기서 이어갈 수 있습니다.",
+      "Session linked, no messages yet. Ask in the app first. You can reply here after the final answer."):
+      fresh.originIdle?tr("최근 문답 12개까지 표시 · 앱에서 새 답변이 안 보이면 세션을 다시 여세요.","Last 12 exchanges · Reopen the app session if replies are missing."):
       tr("앱 작업 중 또는 종료 확인 전 · 읽기 전용","App active or completion unconfirmed · Read only"));
   }
   if(talk.value==="desktop")$("sessionStatus").textContent=fresh.matched?tr("응답 세션 ID 확인됨","Response session ID verified"):tr("앱에서 사용 중인 대화는 닫고 연결하세요. 응답 ID 미확인.","Close active sessions first. No verified response ID.");

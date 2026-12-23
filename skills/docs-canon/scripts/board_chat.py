@@ -677,10 +677,29 @@ class BoardChat:
             raise Refused("session")
         with self.lock:
             previous = self.origin
-            if kind == "bind":
-                # Invalidate an older bind even when the new reference is malformed.
+            explicit = kind == "bind" and event.get("explicit") is True
+            if kind == "bind" and (explicit or vendor != "claude"):
+                # A failed explicit switch must not leave the old conversation available.
                 self.origin = self.connect_attempt = None
             reference = CONTEXT["external_id"](event.get("id"), Refused)
+            routed = False
+            if vendor == "claude":
+                if self.closed or "sourceProject" in event:
+                    raise Refused("session")
+                # Returning to an old board must not revive its idle grant or drafts.
+                if explicit:
+                    prior = ORIGIN["claude_project"](reference, bind=root)
+                    if previous and (prior or previous.routed) and prior != root:
+                        previous = None
+                    routed = True
+                else:
+                    try:
+                        target = ORIGIN["claude_project"](reference, receiver=root)
+                    except (OSError, ValueError, RuntimeError):
+                        raise Refused("stale") from None
+                    if (target and target != root) or (event.get("routed") and not target):
+                        raise Refused("stale")
+                    routed = target is not None
             source = event.get("sourceProject")
             if "sourceProject" in event:
                 if (kind != "bind" or vendor != "codex" or not isinstance(source, str)
@@ -707,6 +726,7 @@ class BoardChat:
                 if kind != "bind":
                     link.hook(kind, event.get("text"), guarded_text)
                 link.created = time.monotonic()
+                link.routed = routed
                 self.origin = link
                 self.origin_root = root
                 return
@@ -728,9 +748,21 @@ class BoardChat:
                 self.origin = link
                 self.origin_root = root
 
+    def current_origin(self, link):
+        if not link or self.origin is not link or time.monotonic()-link.created > 8*3600:
+            return False
+        if link.vendor == "claude":
+            try:
+                target = ORIGIN["claude_project"](link.reference, receiver=self.origin_root)
+            except (ValueError, OSError, RuntimeError):
+                return False
+            if target != self.origin_root and (target or link.routed):
+                return False
+        return True
+
     def linked(self, data):
         link = self.origin
-        if not link or time.monotonic()-link.created > 8*3600:
+        if not self.current_origin(link):
             raise Refused("session")
         if data.get("vendor") != link.vendor or data.get("origin") != link.key:
             raise Refused("stale")
@@ -770,7 +802,7 @@ class BoardChat:
                     raise Refused("stale")
                 if snapshot:
                     link.update(*snapshot)
-                if not link.idle or link.rev != job.origin_rev or time.monotonic()-link.created > 8*3600:
+                if not link.idle or link.rev != job.origin_rev or not self.current_origin(link):
                     raise Refused("stale")
 
     def authorized(self, key):
@@ -812,7 +844,7 @@ class BoardChat:
                 job.check()
                 if getattr(job, "origin", None):
                     guarded_text(job.answer, MAX_OUT)
-                    if (self.origin is not job.origin or self.origin.rev != job.origin_rev
+                    if (not self.current_origin(job.origin) or self.origin.rev != job.origin_rev
                             or not getattr(job, "session_matched", False)):
                         raise Refused("session")
                     self.origin.update(turns + [item], True)
@@ -950,8 +982,7 @@ class BoardChat:
         if action == "origin":
             with self.lock:
                 link = self.origin
-                if (self.closed or card != "board" or not link
-                        or time.monotonic()-link.created > 8*3600):
+                if self.closed or card != "board" or not self.current_origin(link):
                     return {"linked": False}
                 return dict(linked=True, vendor=link.vendor, origin=link.key,
                             label=link.reference[-8:])

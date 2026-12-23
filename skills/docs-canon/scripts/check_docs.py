@@ -1958,12 +1958,21 @@ def current_app_binding(root, source, env):
     if len(bindings) != 1:
         return None
     vendor, reference = bindings[0]
-    if (source or vendor != "codex") and board_project({"cwd":str(Path.cwd())}, env) != root:
-        return None
     event = dict(vendor=vendor, id=reference)
+    if vendor == "claude":
+        cwd = hook_folder({"cwd":str(Path.cwd())}, env)
+        if not cwd or board_project({"cwd":str(root)}, env) != root:
+            return None
+        if board_project({"cwd":str(cwd)}, env) != root and cwd not in root.parents:
+            return None
+        if source:
+            folder = hook_folder({"cwd":source}, env)
+            if not folder or folder == Path.home() or folder == folder.parent or not root.is_relative_to(folder):
+                return None
+        return dict(event, explicit=True)
     if source:
         # Only the current native thread, from a launcher inside the requested project.
-        if vendor != "codex":
+        if board_project({"cwd":str(Path.cwd())}, env) != root:
             return None
         folder = hook_folder({"cwd":source}, env)
         if not folder:
@@ -3512,6 +3521,24 @@ def session_note(data, env):
     return ""
 
 
+def hook_project(event, env, vendor):
+    """An explicit Claude destination wins over cwd. Unbound direct project hooks still work."""
+    root = board_project(event, env)
+    if vendor != "claude" or not event.get("session_id"):
+        return root, False
+    if (env.get("DOCS_CANON_NO_CHAT") or event.get("source") in ("compact", "clear")
+            or not hook_folder(event, env)):
+        return None, False
+    import runpy
+    origin = runpy.run_path(str(Path(__file__).resolve().with_name("board_origin.py")))
+    target = origin["claude_project"](event["session_id"])
+    if not target:
+        return root, False
+    if board_project({"cwd":str(target)}, env) != target:
+        return None, False
+    return target, True
+
+
 def board_session_start(work=False, vendor=None):
     """Only typed application events may include user and final assistant text."""
     import json
@@ -3534,13 +3561,15 @@ def board_session_start(work=False, vendor=None):
         if work and (kind in ("UserPromptSubmit","BeforeAgent") or
                      vendor and kind in ("Stop","AfterAgent")):
             event=dict(event,hook_event_name="SessionStart")
-        root = board_project(event, os.environ)
+        root, routed = hook_project(event, os.environ, vendor)
         if root:
             checker = Path(__file__).resolve()
             extra, options = [], dict(stdin=subprocess.DEVNULL)
             # Untyped legacy hooks never pass a prompt. Typed hooks whitelist public fields.
             if vendor and isinstance(event.get("session_id"),str):
                 item = dict(vendor=vendor,id=event["session_id"],kind=kind if work and kind!="SessionStart" else "bind")
+                if routed:
+                    item["routed"] = True
                 if item["kind"] != "bind":
                     field = {"Stop":"last_assistant_message","AfterAgent":"prompt_response"}.get(kind,"prompt")
                     item["text"] = event.get(field)
@@ -3680,7 +3709,7 @@ def main(argv=None):
     ap.add_argument("--board-status-file",help=argparse.SUPPRESS)
     ap.add_argument("--app-input",action="store_true",help=argparse.SUPPRESS)
     ap.add_argument("--app-source", metavar="PROJECT",
-                    help="Link this Codex thread from its verified original project to the current board")
+                    help="Link the current Codex project or Claude parent folder to this board")
     ap.add_argument("--app-link",choices=("on","off"),help="Link the current app session on --board ensure")
     signal.add_argument("--work-end", metavar="ID", help="Clear this card's execution signal")
     ap.add_argument("--development-board",action="store_true",help="이 docs-canon 개발 저장소의 로컬 보드 사용")
@@ -3706,7 +3735,7 @@ def main(argv=None):
     if not root.is_dir() or a.max_line<1:
         ap.error("존재하는 루트와 양수 max-line이 필요합니다.")
     if a.app_source is not None and (not a.app_source or a.board!="ensure" or a.app_input or a.app_link=="off"):
-        ap.error("Use --app-source with --board ensure from the current Codex session.")
+        ap.error("Use --app-source with --board ensure from the current Codex or Claude session.")
     if a.board_status_file and a.board!="serve":
         ap.error("Use --board-status-file only with --board serve.")
     if a.apply_names is not None and (not a.rename_doc or not a.apply_names):
@@ -3805,7 +3834,7 @@ def main(argv=None):
                 if a.app_input:
                     import json
                     event = json.loads(sys.stdin.buffer.read(65537).decode("utf-8-sig"))
-                    if not isinstance(event,dict) or "sourceProject" in event or event.get("kind")=="unlink":
+                    if not isinstance(event,dict) or "sourceProject" in event or "explicit" in event or event.get("kind")=="unlink":
                         raise ValueError("Invalid app event")
                 try:
                     return ensure_board(root, paths, a.port, not a.no_open, a.open, a.board, event, a.app_source)

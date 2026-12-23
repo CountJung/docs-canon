@@ -297,6 +297,140 @@ class BoardExtensions(unittest.TestCase):
                 docs.main([str(root),"--board","ensure","--app-input","--app-source",str(root)])
             launch.assert_not_called()
 
+    def claude_projects(self):
+        parent = self.home/"Code"
+        a, b = parent/"A", parent/"B"
+        for root in (a,b):
+            (root/".git").mkdir(parents=True)
+            (root/"docs").mkdir()
+            (root/"docs/TODO.md").write_text("# Tasks",encoding="utf8")
+        ref = "01234567-1234-1234-1234-0123456789ab"
+        env = dict(CLAUDE_CODE_SESSION_ID=ref, DISPLAY=":0")
+        event = dict(cwd=str(parent),session_id=ref,hook_event_name="SessionStart")
+        return a, b, env, event
+
+    def test_claude_parent_binding_and_exclusions(self):
+        a,b,env,event = self.claude_projects()
+        route = lambda **kw: docs.hook_project(dict(event,**kw),env,"claude")
+        self.assertEqual(route(),(None,False))
+        self.assertEqual(route(cwd=str(a)),(a,False))
+        with patch.object(Path,"cwd",return_value=a):
+            bind = docs.current_app_binding(a,None,env)
+            self.assertEqual(bind,docs.current_app_binding(a,str(a.parent),env))
+            self.assertIsNone(docs.current_app_binding(a,str(b),env))
+        self.chat.connect(bind,a)
+        self.assertEqual(route(),(a,True))
+        self.assertEqual(route(cwd=str(b)),(a,True))
+        self.assertEqual(route(session_id="f"+event["session_id"][1:]),(None,False))
+        self.assertEqual(docs.hook_project(event,env,"codex"),(None,False))
+        for key in ("CI","SSH_CONNECTION","SSH_CLIENT","SSH_TTY","DOCS_CANON_NO_BOARD","DOCS_CANON_NO_CHAT"):
+            self.assertEqual(docs.hook_project(event,dict(env,**{key:"1"}),"claude"),(None,False))
+        for fields in (dict(read_only=True),dict(source="subagent"),dict(agent_id="other"),dict(source="clear")):
+            self.assertEqual(route(**fields),(None,False))
+        self.assertEqual(self.chat.origin.turns,[])
+        self.assertFalse(self.chat.origin.idle)
+        a.rename(a.with_name("moved"))
+        with self.assertRaises(OSError):
+            route()
+        self.assertFalse(self.chat.current_origin(self.chat.origin))
+
+    def test_claude_replacement_rejects_late_hooks_and_invalid_explicit_switch(self):
+        a,b,env,event = self.claude_projects()
+        first = dict(vendor="claude", id=event["session_id"], explicit=True)
+        second = dict(first, id="f"+first["id"][1:])
+        self.chat.connect(first,a)
+        self.chat.connect(second,a)
+        self.assertEqual(docs.hook_project(event,env,"claude"),(None,False))
+        with self.assertRaises(chat.Refused):
+            self.chat.connect(dict(vendor="claude",id=first["id"],kind="UserPromptSubmit",text="late"),a)
+        self.assertEqual(self.chat.origin.reference,second["id"])
+        restarted = chat.BoardChat(self.project)
+        self.addCleanup(restarted.shutdown)
+        with self.assertRaises(chat.Refused):
+            restarted.connect(dict(vendor="claude",id=first["id"],kind="UserPromptSubmit",text="late"),a)
+        with self.assertRaises(chat.Refused):
+            self.chat.connect(dict(first,id="bad"),a)
+        self.assertIsNone(self.chat.origin)
+        self.chat.connect(second,a)
+        with patch.dict(chat.ORIGIN, {"claude_project": unittest.mock.Mock(side_effect=ValueError("unavailable"))}):
+            with self.assertRaises(ValueError):
+                self.chat.connect(first,a)
+        self.assertIsNone(self.chat.origin)
+
+    def test_direct_claude_session_returns_to_original_board_without_idle_grant(self):
+        a,b,env,event = self.claude_projects()
+        binding = dict(vendor="claude",id=event["session_id"])
+        for kind in ("UserPromptSubmit","Stop"):
+            self.chat.connect(dict(binding,kind=kind,text="initial"),a)
+        old = self.chat.origin
+        self.assertTrue(old.idle)
+        other = chat.BoardChat("b"*64)
+        self.addCleanup(other.shutdown)
+        other.connect(dict(binding,explicit=True),b)
+        self.chat.connect(dict(binding,explicit=True),a)
+        self.assertNotEqual(old.key,self.chat.origin.key)
+        self.assertFalse(self.chat.origin.idle)
+
+    def test_claude_route_only_metadata_and_expiry(self):
+        import sqlite3
+        from contextlib import closing
+        a,b,env,event = self.claude_projects()
+        ref = event["session_id"]
+        self.chat.connect(dict(vendor="claude",id=ref,explicit=True),a)
+        self.chat.connect(dict(vendor="claude",id=ref,kind="UserPromptSubmit",text="private"),a)
+        with closing(sqlite3.connect(self.home/".docs-canon/boards/app-routes.sqlite3")) as db:
+            row = db.execute("SELECT * FROM routes").fetchone()
+            self.assertEqual(row[:3],("claude",ref,str(a)))
+            self.assertEqual(len(row),4)
+            with patch.object(time,"time",return_value=row[3]+8*3600):
+                self.assertEqual(docs.hook_project(event,env,"claude"),(None,False))
+            self.assertIsNone(db.execute("SELECT * FROM routes").fetchone())
+        self.assertFalse(self.chat.current_origin(self.chat.origin))
+
+    def test_claude_parent_hooks_move_and_block_previous_board(self):
+        import contextlib, io, json, os
+        a,b,env,event = self.claude_projects()
+        other = chat.BoardChat("b"*64)
+        self.addCleanup(other.shutdown)
+        binding = dict(vendor="claude",id=event["session_id"],explicit=True)
+        self.chat.connect(binding,a)
+        def forward(kind, value, target, board):
+            hook = dict(event,hook_event_name=kind,prompt=value,last_assistant_message=value)
+            with patch.dict(os.environ,env,clear=True), patch("sys.stdin") as stream, \
+                    patch("subprocess.run") as run, contextlib.redirect_stdout(io.StringIO()):
+                stream.buffer = io.BytesIO(json.dumps(hook).encode())
+                docs.main(["--agent-work","claude"])
+                self.assertIn(str(target),run.call_args.args[0])
+                item = json.loads(run.call_args.kwargs["input"])
+                self.assertTrue(item["routed"])
+                board.connect(item,target)
+                return item
+        delayed = forward("UserPromptSubmit","question A",a,self.chat)
+        forward("Stop","answer A",a,self.chat)
+        link = self.chat.origin
+        self.assertTrue(link.idle)
+        req = dict(card="board",session="1"*32,vendor="claude")
+        def switch(*args,**kwargs):
+            other.connect(binding,b)
+        with patch.object(chat,"executable",return_value="unused"), patch.object(chat,"run_call",side_effect=switch) as run:
+            self.chat.handle(dict(req,action="send",mode="origin",origin=link.key,rev=link.rev,
+                                  confirmed=True,idleConfirmed=True,creditsOff=True,includedOnly="claude",message="next"),None)
+            self.chat.worker.join(4)
+            self.assertEqual(run.call_count,1)
+            self.assertEqual(self.chat.job.error,"stale")
+        self.assertFalse(self.chat.handle(dict(req,action="origin"),None)["linked"])
+        with self.assertRaises(chat.Refused):
+            self.chat.connect(delayed,a)
+        forward("UserPromptSubmit","question B",b,other)
+        forward("Stop","answer B",b,other)
+        self.assertEqual(link.turns,[dict(user="question A",reply="answer A")])
+        self.assertEqual(other.origin.turns,[dict(user="question B",reply="answer B")])
+        self.chat.connect(binding,a)
+        self.assertNotEqual(self.chat.origin.key,link.key)
+        self.assertFalse(self.chat.origin.idle)
+        self.assertFalse(self.chat.origin.turns)
+        self.assertFalse(other.current_origin(other.origin))
+
     def test_typed_app_hook_forwards_only_the_current_public_message(self):
         import contextlib, io, json, os
         root = self.home/"demo"

@@ -84,6 +84,61 @@ def revision_hint(path):
     return None
 
 
+ROUTE_TTL = 8 * 3600
+
+
+def claude_project(reference, *, bind=None, receiver=None):
+    """Read a validated route, or atomically replace it and return its previous destination."""
+    import sqlite3
+    from contextlib import closing
+    from uuid import UUID
+
+    if not isinstance(reference, str) or str(UUID(reference)) != reference.lower():
+        raise ValueError("Invalid session")
+    folder = Path.home()/".docs-canon"/"boards"
+    db = folder/"app-routes.sqlite3"
+    if db.is_symlink():
+        raise ValueError("Invalid route storage")
+    if bind is None and not db.exists():
+        return None
+    if bind is not None:
+        folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+        if bind.resolve(strict=True) != bind or project_boundary(bind) != bind:
+            raise ValueError("Invalid project")
+    key = ("claude", reference.lower())
+    now = time.time()
+    try:
+        with closing(sqlite3.connect(db, timeout=2)) as conn, conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS routes (vendor TEXT, session TEXT, project TEXT, "
+                         "updated REAL, PRIMARY KEY(vendor,session))")
+            if bind is not None:
+                conn.execute("DELETE FROM routes WHERE updated <= ? OR updated > ?", (now-ROUTE_TTL, now))
+                prior = conn.execute("SELECT project FROM routes WHERE vendor=? AND session=?", key).fetchone()
+                # One board accepts one explicitly selected Claude session at a time.
+                conn.execute("DELETE FROM routes WHERE vendor=? AND project=?", (key[0], str(bind)))
+                conn.execute("INSERT OR REPLACE INTO routes VALUES(?,?,?,?)", (*key, str(bind), now))
+                return Path(prior[0]) if prior else None
+            if receiver is not None and conn.execute(
+                    "SELECT 1 FROM routes WHERE vendor=? AND project=? AND session<>? AND updated>? AND updated<=?",
+                    (key[0], str(receiver), key[1], now-ROUTE_TTL, now)).fetchone():
+                raise ValueError("Another session is linked")
+            row = conn.execute("SELECT project,updated FROM routes WHERE vendor=? AND session=?", key).fetchone()
+            if not row:
+                return None
+            path, at = row
+            if not 0 <= now-at < ROUTE_TTL:
+                conn.execute("DELETE FROM routes WHERE vendor=? AND session=? AND updated=?", (*key, at))
+                return None
+    except sqlite3.Error as exc:
+        raise ValueError("Unavailable session routing") from exc
+    if not isinstance(path, str) or path.startswith(("//", "\\\\")) or not Path(path).is_absolute():
+        raise ValueError("Invalid route")
+    root = Path(path)
+    if root.resolve(strict=True) != root or project_boundary(root) != root:
+        raise ValueError("Project moved")
+    return root
+
+
 def project_boundary(cwd):
     roots = (cwd, *cwd.parents)
     boundary = next((p for p in roots if (p/".git").exists()), None)
@@ -134,6 +189,7 @@ class Origin:
         self.created = time.monotonic()
         self.refresh = threading.Lock()
         self.hint = None
+        self.routed = False
 
     def update(self, turns, idle, hint=None):
         self.hint = hint
