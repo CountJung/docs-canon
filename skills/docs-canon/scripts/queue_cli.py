@@ -87,6 +87,7 @@ def cli(a,root,paths,api):
         raise ValueError("Board unavailable.")
     headers.update({"Origin":url.rstrip("/"),"X-Board-Control":control[1].decode("ascii"),
                     "Content-Type":"application/json",
+                    "X-Board-Terminal":chat["link_key"]("terminal:"+project,health["chatNonce"]),
                     "X-Chat-Link":chat["link_key"](project,health["chatNonce"])})
     def call(action,**fields):
         data=dict(fields,action="queue-"+action)

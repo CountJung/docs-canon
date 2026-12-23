@@ -2558,8 +2558,10 @@ def manage_board(root, paths, identity, port, show, force, action, app_event, ap
             token = re.search(r'name="board-control" content="([a-zA-Z0-9_-]+)"', html)
             if not token or f'project="{identity}"' not in html or not health(url):
                 raise ValueError("Cannot verify the board identity.")
-            request = Request(url + ("board-upgrade" if stale else "board-stop"), data=b"", headers={
-                "Origin": url.rstrip("/"), "X-Board-Control": token[1], "X-Board-Project": identity})
+            headers = {"Origin": url.rstrip("/"), "X-Board-Control": token[1], "X-Board-Project": identity}
+            if state.get("readOnly") and state.get("chatNonce"):
+                headers["X-Board-Terminal"] = chat_module()["link_key"]("terminal:" + identity, state["chatNonce"])
+            request = Request(url + ("board-upgrade" if stale else "board-stop"), data=b"", headers=headers)
             with opener.open(request, timeout=2) as response:
                 response.read(1024)
             for _ in range(40):
@@ -2661,7 +2663,12 @@ ENGLISH = {
     "작업 칸반": "Task board",
     "불러오는 중": "Loading",
     "새로고침": "Refresh",
-    "AI 대화": "AI chat",
+    "앱 대화 보기": "View app chat",
+    "읽기 전용 · 작업 지시문을 복사해 원래 앱의 작업 세션에 붙여넣으세요.": "Read-only · Copy the instructions into the original app session.",
+    "지시문 복사": "Copy instructions",
+    "복사했습니다. 원래 앱 대화에 붙여넣으세요.": "Copied. Paste into the original app session.",
+    "선택한 지시문을 직접 복사하세요.": "Copy the selected instructions manually.",
+    "원래 앱의 작업 세션에 붙여넣으세요.": "Paste into the original app session.",
     "시작 중…": "Starting…",
     "종료됨 · 시작을 누르면 다시 열립니다.": "Stopped · Select Start to resume.",
     "종료 확인 중…": "Stopping…",
@@ -2826,14 +2833,6 @@ def board_page(root, options):
         panel = Path(__file__).resolve().with_name("board_chat.html").read_text(encoding="utf-8")
     except OSError:
         panel = ""
-    if panel:
-        panel = panel.replace("__BOARD_MODELS__", json.dumps(chat_module()["MODELS"]))
-        workflow=Path(__file__).resolve().with_name("board_flow.html")
-        if workflow.is_file():
-            panel += workflow.read_text(encoding="utf-8").replace(
-                "/* board-files */",workflow.with_name("board_files.js").read_text(encoding="utf-8"))
-            panel+=workflow.with_name("board_queue.html").read_text(encoding="utf-8")
-            panel+=workflow.with_name("board_translate.html").read_text(encoding="utf-8")
     return (page.replace("</body>", panel + "</body>").replace("__LOCALE__", options["selected"])
             .replace("__GROUPS__", json.dumps([(key, tr(name)) for key, name in BOARD_COLUMNS])))
 
@@ -2900,9 +2899,15 @@ def run_board_server(root, paths, port, identity, lease):
             return bool(tabs)
 
     def shutdown_if_idle(server):
-        # Allow time for a reload to register its replacement tab.
-        if not active_tab():
-            server.shutdown()
+        # A released browser tab must never interrupt a terminal job.
+        nonlocal upgrading
+        if active_tab():
+            return
+        with lock:
+            if tabs or dispatching or busy():
+                return
+            upgrading = True
+        server.shutdown()
 
     build = board_build()
     control = secrets.token_urlsafe(32)
@@ -2931,6 +2936,8 @@ def run_board_server(root, paths, port, identity, lease):
                                                lambda:board_git_state(root)[:2])
     except (ImportError, OSError):
         pass
+
+    terminal_key = module["link_key"]("terminal:" + identity, chat.nonce).encode() if chat and chat.key else None
 
     def busy():
         if not chat:
@@ -2978,6 +2985,7 @@ def run_board_server(root, paths, port, identity, lease):
                     self.send_error(503, "Task documents or execution state are not readable.")
                     return
                 data["build"]=build
+                data["readOnly"]=True
                 data["automatic"]=not board_option(identity,"no-auto")
                 self.send_data("application/json", json.dumps(data, ensure_ascii=False))
             elif route == "/board-health":
@@ -2987,7 +2995,7 @@ def run_board_server(root, paths, port, identity, lease):
                     opened=bool(open_tabs)
                     asleep=opened and suspended.issuperset(open_tabs)
                     reconnecting=not opened and time.monotonic() < last["reconnect"]
-                self.send_data("application/json", json.dumps({"protocol":2, "version":BOARD_VERSION, "build":build,"busy":busy(), "project":identity, "tab":opened, "reconnecting":reconnecting, "suspended":asleep, "chatNonce":chat.nonce if chat else ""}))
+                self.send_data("application/json", json.dumps({"protocol":2, "version":BOARD_VERSION, "readOnly":True, "build":build,"busy":busy(), "project":identity, "tab":opened, "reconnecting":reconnecting, "suspended":asleep, "chatNonce":chat.nonce if terminal_key else ""}))
             elif route == "/":
                 # Local controls must remain reachable while task files are being replaced.
                 if self.headers.get("X-Board-Client")=="terminal" and self.headers.get("X-Board-Project")==identity:
@@ -3026,6 +3034,10 @@ def run_board_server(root, paths, port, identity, lease):
                                '</style><pre>' + rows + "</pre>")
             else:
                 self.send_error(404)
+
+        def terminal(self):
+            return (terminal_key is not None and self.headers.get("X-Board-Project") == identity
+                    and secrets.compare_digest(self.headers.get("X-Board-Terminal", "").encode(), terminal_key))
 
         def do_POST(self):
             nonlocal upgrading, dispatching
@@ -3106,7 +3118,10 @@ def run_board_server(root, paths, port, identity, lease):
                 board_option(identity,"no-auto",self.headers["X-Automatic"]=="0")
                 self.send_data("text/plain","ok")
                 return
-            if self.path == "/board-upgrade":
+            if self.path in ("/board-upgrade", "/board-stop"):
+                if not self.terminal():
+                    self.send_error(403)
+                    return
                 with lock:
                     if self.headers.get("X-Board-Project")!=identity or dispatching or busy():
                         self.send_error(409)
@@ -3183,51 +3198,43 @@ def run_board_server(root, paths, port, identity, lease):
             Thread(target=self.server.shutdown, daemon=True).start()
 
         def chat_request(self):
+            # A browser link proves access to the viewer, never to the native app's input.
+            view = self.headers.get("X-Board-View", "")
             if (not chat or not chat.authorized(self.headers.get("X-Chat-Link", ""))
                     or self.headers.get("X-Board-Project") != identity
-                    or not active_tab(self.headers.get("X-Board-View", ""), check_only=True)):
+                    or not active_tab(view, check_only=True)):
                 self.send_error(403)
                 return
 
             def current(key, stamp):
-                snapshot = board_snapshot(root, paths, read_git(refresh), self.options())
+                snapshot = board_snapshot(root, paths, read_git(False), self.options())
                 matches = [c for c in snapshot["cards"] if c["chatKey"] == key]
                 return len(matches) == 1 and matches[0]["chatStamp"] == stamp
 
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                limit={"/board-attachment":2900000,"/board-flow":240000}.get(self.path,16384)
+                limit = 240000 if self.path == "/board-flow" else 16384
                 if not 0 < size <= limit or self.headers.get_content_type() != "application/json":
                     raise ValueError()
                 data = json.loads(self.rfile.read(size))
-                refresh = isinstance(data, dict) and data.get("action") in ("new", "send", "relay")
-                if self.path in ("/board-flow","/board-attachment"):
-                    if not isinstance(data,dict) or (self.path=="/board-attachment") != (data.get("action")=="flow-upload"):
-                        raise ValueError()
-                    if not chat.flow:
-                        raise ValueError()
-                    language=self.headers.get("Accept-Language","")
-                    def card(key,stamp):
-                        options=language_settings(root,paths,language)
-                        items=board_snapshot(root,paths,read_git(True),options)["cards"]
-                        rows=[v for v in items if v["chatKey"]==key]
-                        return rows[0] if len(rows)==1 and rows[0]["chatStamp"]==stamp else None
-                    if str(data.get("action","")).startswith("translate-"):
-                        result=chat.translator.handle(data,self.headers.get("X-Board-View"))
-                    elif str(data.get("action","")).startswith("queue-") and chat.flow.queue:
-                        try:
-                            result=chat.flow.queue.handle(data,self.headers.get("X-Board-View"))
-                        except queue_module["STORE"]["JournalError"] as exc:
-                            result={"refused":"database-"+str(exc)}
-                    else:
-                        result=chat.flow.handle(data,card,self.headers.get("X-Board-View"))
-                else:
-                    if board_option(identity,"no-origin") and isinstance(data,dict) and data.get("mode")=="origin":
-                        raise module["Refused"]("session")
-                    if board_option(identity,"no-origin") and isinstance(data,dict) and data.get("action")=="origin":
-                        result={"linked":False,"disabled":True}
+                if not isinstance(data, dict):
+                    raise ValueError()
+                action = data.get("action")
+                if self.path == "/board-chat" and action in ("origin", "state", "activity", "usage", "usage-state"):
+                    if board_option(identity, "no-origin") and (action == "origin" or data.get("mode") == "origin"):
+                        result = {"linked": False, "disabled": True} if action == "origin" else {"refused": "session"}
                     else:
                         result = chat.handle(data, current)
+                elif (self.path == "/board-flow" and str(action).startswith("queue-")
+                      and self.headers.get("X-Board-Client") == "terminal" and chat.flow and chat.flow.queue
+                      and self.terminal()):
+                    # Separately authenticated local CLI. The browser never receives this proof.
+                    try:
+                        result = chat.flow.queue.handle(data, view)
+                    except queue_module["STORE"]["JournalError"] as exc:
+                        result = {"refused": "database-" + str(exc)}
+                else:
+                    result = {"refused": "read-only"}
             except module["Refused"] as exc:
                 result = {"refused": str(exc)}
             except (KeyError, ValueError, TypeError, RecursionError):
@@ -3364,18 +3371,14 @@ dialog[open][hidden]{display:none!important}
 #windowList button{font-size:13px;padding:5px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:66px;max-width:30vw;color:#17354a}
 #windowList button[aria-pressed=true]{background:#b7efe1}
 #modal footer{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
-#cardModel{max-width:min(330px,100%);min-width:0;font-size:14px}
-#modal footer label{font-size:13px;margin:0}
 #modal #notice:empty{min-width:0}
 #modal #notice:not(:empty){flex-basis:100%;order:-1}
-#modal #flowCard{margin-left:auto}
+#modal #copyTask{margin-left:auto}
 @media(max-width:1050px){#summary{grid-template-columns:repeat(4,minmax(0,1fr));row-gap:12px}.metric:nth-child(4){border:0}}
 @media(max-width:600px){
  #modal footer{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px}
- #modal footer label{grid-column:1;grid-row:1;align-self:center;width:82px;line-height:1.1}
- #cardModel{grid-column:1/-1;grid-row:1;width:calc(100% - 84px);max-width:none;margin-left:84px}
  #modal #notice,#modal #latest{grid-column:1/-1;order:0}
- #modal #flowCard{margin:0}
+ #modal #copyTask{margin:0;grid-column:1/-1}
  #modal #notice:empty{display:none}#modal .head h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#modal .head{flex-wrap:nowrap}#modal .head a,#modal .head button{flex:none}}
 .head,footer{position:sticky;background:white;z-index:1;padding:15px 22px;border-bottom:1px solid #dbe3ec;top:0}footer{top:auto;bottom:0;border-top:1px solid #dbe3ec;border-bottom:0}.inside{display:grid;grid-template-columns:1fr 1fr;gap:23px;padding:18px 22px}.inside>div{min-width:0}
 dt{font-weight:600}dd{margin:0 0 9px}dl{margin:15px 0;display:grid;grid-template-columns:95px 1fr;gap:5px}label{display:block;font-weight:600;margin:0 0 6px}textarea,#action{width:100%;margin-bottom:10px;font-size:14px;resize:vertical}#preview{background:#f3f6f9}pre{white-space:pre-wrap;font:inherit;font-size:14px}summary{font-weight:600;color:#245278}#notice{flex:1;font-size:14px}
@@ -3414,17 +3417,16 @@ dt{font-weight:600}dd{margin:0 0 9px}dl{margin:15px 0;display:grid;grid-template
 <p id="explain" class="muted" hidden>다음 에이전트 작업에서 번역본을 추가하거나 갱신합니다. 관리 해제 시 파일을 유지합니다.</p>
 <p id="saveError" role="alert"></p>
 </form><div id="error" class="warn" role="alert"></div><details id="overview" style="margin-top:16px" hidden><summary id="phase"></summary><pre id="current"></pre></details><div id="summary"></div><p id="notes" class="muted"></p><div id="warnings" class="warn"></div>
-<div class="tools"><h2>작업 칸반</h2><button class="primary" id="chatProject" aria-describedby="appGuide">AI 대화</button><input type="search" id="search" aria-label="작업 검색" placeholder="ID, 작업명, 담당자 검색"><select id="filter" aria-label="상태 필터"><option value="">모든 상태</option></select><button id="clear">초기화</button></div>
-<div id="appGuide" role="status" hidden></div>
+<div class="tools"><h2>작업 칸반</h2><button class="primary" id="chatProject" aria-describedby="appGuide">앱 대화 보기</button><input type="search" id="search" aria-label="작업 검색" placeholder="ID, 작업명, 담당자 검색"><select id="filter" aria-label="상태 필터"><option value="">모든 상태</option></select><button id="clear">초기화</button></div>
+<div id="appGuide" role="status">읽기 전용 · 작업 지시문을 복사해 원래 앱의 작업 세션에 붙여넣으세요.</div>
 <div id="lanes"></div><div id="earlier"></div></main>
 <dialog id="modal" aria-labelledby="task"><div class="row head"><h2 id="task"></h2><div class="space"></div><a id="original" target="_blank" rel="noopener noreferrer">원문 보기</a><button id="close" autofocus>닫기</button></div>
 <div class="inside"><div><h3 id="title"></h3><div id="proposalChoices"></div><dl id="fields"></dl><div id="steps"></div><details id="body"><summary>문서 상세 펼치기</summary><pre id="detail"></pre></details></div>
 <div><label for="action">지시할 내용</label><select id="action"><option value="">상태에 맞는 다음 단계</option><option>조건이 충족된 범위만 이어서 진행해 주세요.</option><option>기존 근거를 보존하고 같은 ID로 재검증해 주세요.</option><option>이 작업은 보류하고 재개 조건과 담당을 기록해 주세요.</option><option>아래 요청에 따라 우선순위를 조정해 주세요.</option><option>아래 답변을 해당 질문과 대상 작업에 반영해 주세요.</option></select>
 <label for="extra">내 답변 또는 추가 조건</label><textarea id="extra" rows="3" placeholder="승인 범위, 제외할 일, 완료 기준 등을 적으세요. 비밀번호는 입력하지 마세요."></textarea>
-<label for="preview">보낼 지시문 미리보기</label><textarea id="preview" rows="11" readonly></textarea><p class="muted">협업은 첫 단계에, 메시지는 선택한 모델의 전용 대화에 전달합니다. 전송 전에 확인하세요.</p></div></div>
-<footer><label for="cardModel">지시할 모델</label><select id="cardModel"></select>
-<span id="notice" role="status"></span><button id="latest" hidden>변경 확인</button>
-<button class="primary" id="flowCard" disabled>협업 지시</button><button id="chatCard" disabled>메시지 전달</button></footer></dialog>
+<label for="preview">보낼 지시문 미리보기</label><textarea id="preview" rows="11" readonly></textarea><p class="muted">원래 앱의 작업 세션에 붙여넣으세요.</p></div></div>
+<footer><span id="notice" role="status"></span><button id="latest" hidden>변경 확인</button>
+<button class="primary" id="copyTask" disabled>지시문 복사</button></footer></dialog>
 <nav id="windowList" aria-label="열린 창"></nav>
 <script>
 "use strict";
@@ -3756,7 +3758,7 @@ function render(){
    b.append(head,node("span",child.title));b.onclick=()=>show(child,b);
    window.boardFlowBadge?.(b,child.chatKey);
    const row=child.group==="decision"?window.cardProposals?.(child,b)||b:b;
-   item.append(window.quickTask?.(child,row,root) || row);
+   item.append(row);
    if(children.has(child))item.append(branch(child,root));
    list.append(item);
   }
@@ -3796,7 +3798,7 @@ function render(){
    const foot=node("span","","row");foot.append(node("span",g==="decision"?"답변 작성하기":"상세 · 지시문 만들기","link"));b.append(foot);
    b.onclick=()=>show(c,b);
    const base=window.cardProposals?.(c,b)||b;
-   const content=window.quickTask?.(c,base,c)||base;
+   const content=base;
    if(c.parentId||children.has(c)){
     const family=node("div","","task-family");
     if(running.has(c)&&c!==executing)family.classList.add("has-running");
@@ -3830,7 +3832,9 @@ function restoreBoardFocus(previous){
  const visible=match?.closest("[hidden]")?match.closest(".lane").querySelector(".lane-toggle"):match;
  (visible||$("search")).focus({preventScroll:true});
 }
+let picked="";
 function show(c,b,keep=false){
+ picked="";
  if(selected&&!keep)saveCardDraft();
  selected=c;opener=b;stale=false;
  const label=groups.find(pair=>pair[0]===c.group)[1];
@@ -3849,7 +3853,6 @@ function show(c,b,keep=false){
  if(!keep){
   const draft=cardDrafts.get(c.chatKey);
   $("extra").value=draft?.extra||"";$("action").selectedIndex=draft?.action||0;
-  $("cardModel").value=draft?.model||"";
  }
  $("latest").hidden=true;
  preview();showWindow(modal,$("task"),c.id);modal.scrollTop=0;
@@ -3862,10 +3865,14 @@ function instructionFor(card,action=card.action,extra=""){
 }
 function preview(){
  if(!selected)return;
- const extra=$("extra").value.trim(), action=$("action"), need=action.selectedIndex>=4&&!extra;
- $("preview").value=instructionFor(selected,action.value||selected.action,extra);
+ const extra=$("extra").value.trim(), action=$("action"), need=action.selectedIndex>=4&&!extra&&!picked;
+ $("preview").value=picked?[
+  data.project+" · "+selected.id+" · "+selected.title,selected.path+"#"+selected.anchor,"",
+  action.value||selected.action,picked,extra,selected.deps,selected.gate,
+  "외부 변경·배포는 별도의 명시적 승인 범위를 지켜 주세요."
+ ].filter(Boolean).join("\n"):instructionFor(selected,action.value||selected.action,extra);
  for(const button of $("proposalChoices").querySelectorAll("button"))button.disabled=stale||!healthy;
- $("flowCard").disabled=$("chatCard").disabled=need||stale||!healthy;
+ $("copyTask").disabled=need||stale||!healthy;
  $("notice").textContent=!healthy?"최신 현황을 확인할 수 없습니다.":stale?"원문이 바뀌었습니다. 최신 내용을 확인하세요.":need?"구체적인 답변이나 우선순위를 입력하세요.":"";
 }
 function current(){
@@ -3948,20 +3955,25 @@ function saveCardDraft(){
  if(!selected)return;
  const k=selected.chatKey;
  cardDrafts.delete(k);
- cardDrafts.set(k,{extra:$("extra").value,action:$("action").selectedIndex,model:$("cardModel").value});
+ cardDrafts.set(k,{extra:$("extra").value,action:$("action").selectedIndex});
  if(cardDrafts.size>32)cardDrafts.delete(cardDrafts.keys().next().value);
 }
-async function routeCard(open){
- const card=selected;
- // A background refresh must not swallow the user's click. Still revalidate after it.
+$("copyTask").onclick=async()=>{
+ const card=selected,text=$("preview").value;
  if(loading)await loading.finished;
- if(card!==selected||!modal.open||stopped||stopping)return;
- if(!await load(true)||card!==selected||$("chatCard").disabled||!modal.open||stopped||stopping)return;
- const [vendor,model]=$("cardModel").value.split(":");
- open(card,vendor?{vendor,model}:null,$("preview").value);
-}
+ if(!await load(true)||card!==selected||!modal.open||$("copyTask").disabled||text!==$("preview").value)return;
+ try{
+  await navigator.clipboard.writeText(text);
+  if(card===selected&&!stale)$("notice").textContent="복사했습니다. 원래 앱 대화에 붙여넣으세요.";
+ }catch{
+  if(card!==selected||stale)return;
+  $("preview").focus();$("preview").select();
+  $("notice").textContent="선택한 지시문을 직접 복사하세요.";
+ }
+};
 $("latest").onclick=()=>{const match=current();if(match)show(match,opener,true)};
-$("action").onchange=$("extra").oninput=preview;
+$("action").onchange=()=>{picked="";preview()};
+$("extra").oninput=preview;
 function filterCards(){searchFolds.clear();render()}
 $("search").oninput=$("filter").onchange=filterCards;
 $("clear").onclick=()=>{$("search").value=$("filter").value="";filterCards()};

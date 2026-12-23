@@ -1108,6 +1108,32 @@ TBD
         self.assertEqual(server.server_name, "127.0.0.1")
         self.assertGreater(server.server_port, 0)
 
+    def test_board_without_private_key_rejects_browser_shutdown(self):
+        import json, os, re, sys
+        from urllib.request import build_opener, ProxyHandler, Request
+        from urllib.error import HTTPError
+        self.write("docs/TODO.md", "- [ ] CARD-101 준비\n")
+        self.write(".docs-canon/chat/browser.key", "invalid")
+        with subprocess.Popen([sys.executable, "-I", "-B", "-S", "-X", "utf8", str(Path(check.__file__).resolve()),
+                               str(self.root), "--board", "serve", "--port", "0"],
+                              env=dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root)),
+                              stdout=subprocess.PIPE, encoding="utf8") as server:
+            try:
+                url = server.stdout.readline().strip().split()[-1]
+                client = build_opener(ProxyHandler({}))
+                with client.open(url + "board-health", timeout=4) as res:
+                    health = json.load(res)
+                self.assertFalse(health["chatNonce"])
+                with client.open(url, timeout=4) as res:
+                    token = re.search('name="board-control" content="([^"]+)"', res.read().decode())[1]
+                headers = {"Origin": url.rstrip("/"), "X-Board-Control": token, "X-Board-Project": health["project"]}
+                for route in ("board-stop", "board-upgrade"):
+                    with self.assertRaises(HTTPError) as denied:
+                        client.open(Request(url + route, headers=headers, data=b""), timeout=4)
+                    self.assertEqual(denied.exception.code, 403)
+            finally:
+                server.terminate()
+
     def test_protocol_tabs_and_project_guard(self):
         import sys, json, re, os
         from urllib.request import build_opener, ProxyHandler, Request
@@ -1186,7 +1212,9 @@ TBD
                 self.assertEqual(untrusted.exception.code,403)
                 import board_chat
                 with patch.object(board_chat, "PRIVATE", self.root/".docs-canon"/"chat"):
-                    proof=board_chat.link_key(project, json.loads(read("board-health"))["chatNonce"])
+                    nonce = json.loads(read("board-health"))["chatNonce"]
+                    proof = board_chat.link_key(project, nonce)
+                    terminal_proof = board_chat.link_key("terminal:" + project, nonce)
                 paired={**hidden,"X-Chat-Link":proof,"X-Board-Project":project,"Content-Type":"application/json"}
                 def chat_state(extra):
                     req=Request(url+"board-chat",headers={**paired,**extra},data=json.dumps(
@@ -1194,6 +1222,20 @@ TBD
                     with client.open(req,timeout=4) as response:
                         return json.loads(response.read())
                 self.assertEqual(chat_state({})["turns"], [])
+                self.assertTrue(json.loads(read("board-health"))["readOnly"])
+                # Even a paired old tab with a valid view and a forged terminal label is a viewer.
+                for route, actions in (
+                        ("board-chat", ("send", "relay", "note", "new", "cancel", "unknown")),
+                        ("board-flow", ("flow-preview", "flow-start", "flow-apply", "flow-resume",
+                                        "flow-save", "queue-start", "queue-resume", "translate-start",
+                                        "translate-apply", "state")),
+                        ("board-attachment", ("flow-upload",))):
+                    for action in actions:
+                        req = Request(url+route, headers={**paired, "X-Board-Client":"terminal",
+                                      "X-Board-Terminal":proof}, data=json.dumps(dict(action=action,
+                                      mode="origin", confirmed=True, idleConfirmed=True)).encode())
+                        with client.open(req, timeout=4) as response:
+                            self.assertEqual(json.loads(response.read()), {"refused":"read-only"}, action)
                 for changed in ({"X-Chat-Link":"wrong"}, {"X-Board-View":"f"*32},
                                 {"X-Board-Project":"wrong"}, {"Origin":"https://example.invalid"}):
                     with self.assertRaises(HTTPError) as denied:
@@ -1221,7 +1263,12 @@ TBD
                 with self.assertRaises(HTTPError) as unavailable:
                     read("board.json",{"X-Board-View":"d"*32,"X-Board-Project":project,"X-Board-Refresh":"1"})
                 self.assertEqual(unavailable.exception.code,503)
-                read("board-stop",headers,True)
+                for route in ("board-stop", "board-upgrade"):
+                    with self.assertRaises(HTTPError) as denied:
+                        read(route, {**paired, "X-Board-Terminal":proof}, True)
+                    self.assertEqual(denied.exception.code,403)
+                    self.assertTrue(json.loads(read("board-health"))["readOnly"])
+                read("board-stop",{**headers,"X-Board-Project":project,"X-Board-Terminal":terminal_proof},True)
                 self.assertEqual(server.wait(timeout=4),0)
             finally:
                 if server.poll() is None:
