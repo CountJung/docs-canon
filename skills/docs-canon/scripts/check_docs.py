@@ -867,6 +867,10 @@ BOARD_STATUS = {
 STATUS_MARKS = {"🚧": "진행 중", "🧪": "검증 남음", "⏳": "대기", "🙋": "사용자 답 필요",
                 "🔎": "확인 필요", "⬜": "미착수", "✅": "완료"}
 STATUS_DATE = re.compile(r"\s*(?:·\s*)?(?:\(\d{4}-\d\d-\d\d\)|\b\d{4}-\d\d-\d\d)$")
+BOARD_OPTIONS = ("options", "choice", "choices", "suggested answer", "suggested answers", "example answer",
+                 "고를 것", "선택지", "제안 답변", "답변 예시", "답 예시", "추천 답변", "답하는 법", "답하는 법(답 예시)")
+BOARD_SUGGESTIONS = ("suggestion", "suggestions", "proposal", "proposals", "recommendation", "recommendations",
+                     "제안", "제안 사항", "제안사항", "추천", "추천(정리안)", "정리안", "권장안", "대안")
 BOARD_FIELDS = {
     "status": ("상태", "status"), "title": ("무엇", "할 일", "작업", "주 업무 · 갱신일", "주 업무", "title", "task", "남은 일", "질문", "내용", "목표", "업무"),
     "next": ("다음", "다음 행동", "다음 단계", "다음 행동 · 주체", "다음 행동·주체", "다음 · 주체", "다음·주체", "다음 할 일", "사용자 첫 행동 → 완료 근거", "next", "next action"),
@@ -878,7 +882,7 @@ BOARD_FIELDS = {
     "accept": ("acceptance", "completion criteria", "완료 조건", "완료 기준", "acceptance criteria"),
     "gate": ("gate", "approval", "approval conditions", "resume when", "resume conditions", "blocker", "해제 조건", "재개 조건", "승인 조건", "차단 사유", "보류 사유", "대기 사유", "자료 필요"),
     "evidence": ("evidence", "verification", "verification results", "검증 결과", "근거", "현재 근거", "검증 근거", "확인 결과", "재현"),
-    "choice": ("options", "choice", "inputs", "추천", "추천(정리안)", "정리안", "선택지", "고를 것", "권장안", "줄 자료"),
+    "choice": BOARD_OPTIONS + BOARD_SUGGESTIONS + ("inputs", "줄 자료"),
     "impact": ("impact", "risk", "답이 없으면", "영향", "위험", "왜 묻나"),
 }
 BOARD_BOX = re.compile(r"^(\s*)(?:[-+*]|\d+[.)])\s+\[([ xX])\]\s+(.+)$")
@@ -960,15 +964,62 @@ def board_details(lines, extra_ids=()):
     return groups
 
 
-def board_fields(rows, fields):
+def board_fields(rows, fields, columns=None):
+    options, suggestions = [], []
+    answered = False
+
+    def collect(label, value):
+        target = options if label in BOARD_OPTIONS else suggestions
+        if label not in BOARD_OPTIONS + BOARD_SUGGESTIONS:
+            return
+        if label.startswith("답하는 법"):
+            match = re.search(r"(?:예시?|답 예시)\s*[:：]\s*(.*)", value)
+            if not match:
+                return
+            value = match[1]
+        for item in re.split(r"\s+/\s+|<br\s*/?>", value, flags=re.I):
+            item = item.strip()
+            if label.startswith("답하는 법") and (item[:1], item[-1:]) in (('"','"'), ("'","'"), ("“","”")):
+                item = item[1:-1].strip()
+            if item and not re.fullmatch(r"[-—…]+|없음|n/a|none|(?:[가-하A-Z]\s+)?(?:기타|자유 서술|자유 입력|other|free text)(?:\s*\(.*\))?", item, re.I):
+                target.append(item)
+
+    listing = ""
     labels = {name: field for field, names in BOARD_FIELDS.items() for name in names}
-    for row in rows:
+    for i, row in enumerate(rows):
         cleaned = board_text(row).lstrip("-*• ").strip()
         parts = [board_text(v) for v in board_cells(row)] if row.strip().startswith("|") else re.split(r"[:：]", cleaned, maxsplit=1)
+        if listing and (item := re.match(r"^\s*(?:[-*+]|\d+[.)])\s+(.+)$", row)) and len(parts) == 1:
+            collect(listing, board_text(item[1]))
+            continue
+        listing = ""
         if len(parts) == 2:
-            name = labels.get(parts[0].strip().lower())
-            if name and parts[1].strip():
-                fields[name] = fields.get(name) or parts[1].strip()
+            label, value = (part.strip() for part in parts)
+            label = label.casefold()
+            if label in ("답", "답변", "answer"):
+                answered = bool(value and value not in ("-", "—"))
+            name = labels.get(label)
+            if name and value:
+                fields[name] = fields.get(name) or value
+            if label in BOARD_OPTIONS + BOARD_SUGGESTIONS:
+                if value and not row.lstrip().startswith("|"):
+                    # Markdown can wrap a long answer or start the next option on a new line.
+                    indent = len(row) - len(row.lstrip())
+                    for j in range(i + 1, len(rows)):
+                        continuation = rows[j]
+                        part = continuation.strip()
+                        if not part or len(continuation) - len(continuation.lstrip()) <= indent or re.match(
+                                r"(?:[-*+]\s|\d+[.)]\s|[|#>])", part):
+                            break
+                        value += " " + board_text(part)
+                collect(label, value)
+                if not value:
+                    listing = label
+    for label, value in (columns or {}).items():
+        collect(label, value)
+        if label in ("답", "답변", "answer") and value not in ("-", "—"):
+            answered = True
+    return [] if answered else list(dict.fromkeys(options or suggestions))
 
 
 def board_enrich(card, rows, fields):
@@ -1005,10 +1056,10 @@ def collect_cards(source, text, cards, warnings):
     listed = set()
     counts = Counter(row_keys)
 
-    def add(idx, key, title, fields, ref, body, raw_status, extra=""):
+    def add(idx, key, title, fields, ref, body, raw_status, extra="", columns=None):
         if key in listed and any(c["anchor"] == ref and c["source"] == source for c in cards.values()):
             ref = f"line-{idx+1}"
-        board_fields(body, fields)
+        proposals = board_fields(body, fields, columns)
         listed.add(key)
         status = status_text(raw_status or fields.get("status", ""))
         tag = status_tag(status)
@@ -1016,7 +1067,8 @@ def collect_cards(source, text, cards, warnings):
         if source == "pending":
             group, status = "waiting", status or "대기"
         elif group not in ("done", "cancelled"):
-            if key.startswith("ASK-") or "🙋" in status:
+            # 답을 받아 착수한 ASK 는 명시한 상태를 따른다. 상태가 없거나 대기면 사용자 판단으로 둔다.
+            if (key.startswith("ASK-") and group not in ("active", "ready", "review")) or "🙋" in status:
                 group, status = "decision", status or "답변 필요"
             elif not status and re.search(r"보류 확정|보류 아이디어|사용자 몫|자료 필요", title + " " + extra):
                 group, status = "waiting", "조건 확인 필요"
@@ -1026,6 +1078,8 @@ def collect_cards(source, text, cards, warnings):
                           fields.get("scope", ""), fields.get("next", ""), fields.get("owner", ""),
                           fields.get("update", ""), ref)
         board_enrich(card, body, fields)
+        if proposals and group not in ("done", "cancelled") and (not key.startswith("ASK-") or group == "decision"):
+            card["proposals"] = proposals
         card["_id_suffix"] = extra
 
     for (idx, names, values, cell), row_key in zip(tables, row_keys):
@@ -1062,7 +1116,7 @@ def collect_cards(source, text, cards, warnings):
             warnings.append(f"{key}: {idx+1}행에 대응하는 상세 링크 확인 필요")
         title = fields.get("title") or label or board_text(cell)
         additional = [f"{n}: {v}" for n,v in data.items() if v not in fields.values() and not n.startswith("id")]
-        add(idx, key, title, fields, ref, body + additional, "", extra)
+        add(idx, key, title, fields, ref, body + additional, "", extra, data)
 
     for key, entries in details.items():
         if key in listed:
@@ -1675,7 +1729,7 @@ def board_snapshot(root, paths, git_state=None, options=None):
         candidate = candidates.pop(0) if candidates else None
         c["incomplete"] = not all(c[k] for k in ("owner", "next", "accept", "evidence"))
         if c["source"] in views and candidate:
-            for field in ("title", "next", "scope", "accept", "detail", "choice", "impact", "steps"):
+            for field in ("title", "next", "scope", "accept", "detail", "choice", "impact", "steps", "proposals"):
                 # Office scope is a workflow identifier. A translation cannot change or assign it.
                 if field=="scope" and any(row.get(field,"").startswith("office-") for row in (c,candidate)):
                     continue
@@ -2896,7 +2950,7 @@ dt{font-weight:600}dd{margin:0 0 9px}dl{margin:15px 0;display:grid;grid-template
 <div class="tools"><h2>작업 칸반</h2><button class="primary" id="chatProject">AI 대화</button><input type="search" id="search" aria-label="작업 검색" placeholder="ID, 작업명, 담당자 검색"><select id="filter" aria-label="상태 필터"><option value="">모든 상태</option></select><button id="clear">초기화</button></div>
 <div id="lanes"></div><div id="earlier"></div></main>
 <dialog id="modal" aria-labelledby="task"><div class="row head"><h2 id="task"></h2><div class="space"></div><a id="original" target="_blank" rel="noopener noreferrer">원문 보기</a><button id="close" autofocus>닫기</button></div>
-<div class="inside"><div><h3 id="title"></h3><dl id="fields"></dl><div id="steps"></div><details id="body"><summary>문서 상세 펼치기</summary><pre id="detail"></pre></details></div>
+<div class="inside"><div><h3 id="title"></h3><div id="proposalChoices"></div><dl id="fields"></dl><div id="steps"></div><details id="body"><summary>문서 상세 펼치기</summary><pre id="detail"></pre></details></div>
 <div><label for="action">지시할 내용</label><select id="action"><option value="">상태에 맞는 다음 단계</option><option>조건이 충족된 범위만 이어서 진행해 주세요.</option><option>기존 근거를 보존하고 같은 ID로 재검증해 주세요.</option><option>이 작업은 보류하고 재개 조건과 담당을 기록해 주세요.</option><option>아래 요청에 따라 우선순위를 조정해 주세요.</option><option>아래 답변을 해당 질문과 대상 작업에 반영해 주세요.</option></select>
 <label for="extra">내 답변 또는 추가 조건</label><textarea id="extra" rows="3" placeholder="승인 범위, 제외할 일, 완료 기준 등을 적으세요. 비밀번호는 입력하지 마세요."></textarea>
 <label for="preview">보낼 지시문 미리보기</label><textarea id="preview" rows="11" readonly></textarea><p class="muted">협업은 첫 단계에, 메시지는 선택한 모델의 전용 대화에 전달합니다. 전송 전에 확인하세요.</p></div></div>
@@ -3184,7 +3238,7 @@ function render(){
    if(c.steps.length)b.append(node("span",stepProgress(c),"muted"));
    b.append(node("span",(g==="done"?"근거  ":"다음  ")+missing(g==="done"?c.evidence:c.next),"clip"));
    const foot=node("span","","row");foot.append(node("span",g==="decision"?"답변 작성하기":"상세 · 지시문 만들기","link"));b.append(foot);
-   b.onclick=()=>show(c,b);cards.append(b);window.boardFlowBadge?.(b,c.chatKey);
+   b.onclick=()=>show(c,b);cards.append(window.cardProposals?.(c,b)||b);window.boardFlowBadge?.(b,c.chatKey);
    }
   }
   fillCards();
@@ -3205,6 +3259,7 @@ function show(c,b,keep=false){
  const label=groups.find(pair=>pair[0]===c.group)[1];
  $("task").textContent=c.id+" · "+label+" · "+c.source.toUpperCase();
  $("title").textContent=c.title;
+ $("proposalChoices").replaceChildren(window.cardProposals?.(c)||"");
  $("original").href="/source/"+c.source+"#"+encodeURIComponent(c.anchor);
  $("fields").replaceChildren();
  for(const [k,name] of Object.entries({status:"문서 상태",owner:"담당",priority:"우선순위",update:"갱신일",scope:"진행 범위",deps:"선행 ID",next:"다음 행동",choice:"선택·자료",impact:"영향",gate:"재개 조건",accept:"완료 조건",evidence:"검증 근거"})){
@@ -3229,6 +3284,7 @@ function preview(){
  if(extra)text.push("내 요청 · "+extra);
  text.push("외부 변경·배포는 별도의 명시적 승인 범위를 지켜 주세요.","",selected.instruction);
  $("preview").value=text.join("\n");
+ for(const button of $("proposalChoices").querySelectorAll("button"))button.disabled=stale||!healthy;
  $("flowCard").disabled=$("chatCard").disabled=need||stale||!healthy;
  $("notice").textContent=!healthy?"최신 현황을 확인할 수 없습니다.":stale?"원문이 바뀌었습니다. 최신 내용을 확인하세요.":need?"구체적인 답변이나 우선순위를 입력하세요.":"";
 }

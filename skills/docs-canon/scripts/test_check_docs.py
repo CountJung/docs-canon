@@ -469,6 +469,42 @@ class CheckerTests(unittest.TestCase):
         opts = argparse.Namespace(docs_dir=None, todo=None, pending=None, history=[])
         return check.board_snapshot(self.root, check.board_paths(self.root, opts))
 
+    def test_answered_decision_follows_its_stated_status(self):
+        self.write("docs/TODO.md","| ID | 상태 | 무엇 |\n|---|---|---|\n"
+                   "| ASK-1 | 🚧 진행 중 | 답을 받아 착수 |\n| ASK-2 | 착수 가능 | 답을 받음 |\n"
+                   "| ASK-3 | 🧪 검증 남음 | 구현함 |\n| ASK-4 | 대기 | 답 대기 |\n| ASK-5 | | 질문 |\n"
+                   "| ASK-6 | 🙋 사용자 답 필요 | 질문 |\n")
+        cards = {c["id"]: c["group"] for c in self.board_data()["cards"]}
+        self.assertEqual(cards, {"ASK-1": "active", "ASK-2": "ready", "ASK-3": "review",
+                                 "ASK-4": "decision", "ASK-5": "decision", "ASK-6": "decision"})
+
+    def test_default_ask_answer_examples(self):
+        self.write("docs/TODO.md", '#### ASK-001\n| 항목 | 내용 |\n|---|---|\n'
+                   '| 정리안 | 추천 설명 |\n| 답하는 법 | 예: "① 지운다" / "② 둔다" |\n'
+                   '#### ASK-002\n- 답하는 법: 담당자에게 문의\n')
+        cards = {c["id"]: c.get("proposals", []) for c in self.board_data()["cards"]}
+        self.assertEqual(cards, {"ASK-001": ["① 지운다", "② 둔다"], "ASK-002": []})
+
+    def test_explicit_card_proposals(self):
+        self.write("docs/TODO.md", "| ID | 상태 | 질문 | 추천(정리안) |\n|---|---|---|---|\n"
+                   "| ASK-1 | 대기 | 변경? | 요약 |\n| APP-1 | Ready | 화면 | 버튼 이동 |\n"
+                   "| ASK-2 | 진행 중 | 반영 | 과거 제안 |\n| APP-2 | Done | 완료 | 닫힌 제안 |\n"
+                   "## ASK-1\n- **고를 것**: `가` 기본 유지 / `나` 새 주소 https://example.org/a/b / 다 기타(자유 서술)\n"
+                   "- 제안 답변: 가 기본 유지\n- 답:\n"
+                   "## APP-1\n| 항목 | 내용 |\n|---|---|\n| 제안 | 버튼 이동<br>아이콘 추가 |\n"
+                   "## ASK-3\n- 줄 자료: 경로\n- 다음 행동: 확인\n"
+                   "## ASK-4\n- Options:\n  - One\n  - Two\n"
+                   "## ASK-5\n- 답 예시: 승인\n- 답: 거절\n"
+                   "- [ ] **APP-3** 화면\n  - **제안**: 가 기존 유지\n    (변경 없음)\n    / 나 정리\n  - **파일**: 문서\n"
+                   "## ASK-6\n```\n- 제안: 숨김\n```\n")
+        cards = {c["id"]: c.get("proposals", []) for c in self.board_data()["cards"]}
+        self.assertEqual(cards["ASK-1"], ["가 기본 유지", "나 새 주소 https://example.org/a/b"])
+        self.assertEqual(cards["APP-1"], ["버튼 이동", "아이콘 추가"])
+        self.assertEqual(cards["ASK-4"], ["One", "Two"])
+        self.assertEqual(cards["APP-3"], ["가 기존 유지 (변경 없음)", "나 정리"])
+        for key in ("ASK-2", "APP-2", "ASK-3", "ASK-5", "ASK-6"):
+            self.assertFalse(cards[key], key)
+
     def test_checklist_decision_and_target(self):
         self.write("docs/TODO.md","- [ ] **CARD-201** 전환\n  - **다음 단계**: 자료 확인\n"
                    "  - **완료 기준**: 검증 완료\n- [ ] **ASK-21** 자료 → 대상 CARD-201\n"

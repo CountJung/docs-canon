@@ -606,6 +606,124 @@ def main():
             trial(engine, "ko-KR" if engine == pw.firefox else "en-US")
 
 
+def suggested_replies(browser, url, locale, project):
+    todo = project / "docs/TODO.md"
+    with todo.open("a", encoding="utf8") as stream:
+        stream.write("\n- 제안: 메뉴 위치 변경\n\n### ASK-7 표시할 항목은?\n"
+                     "- 고를 것: 전체 표시 / 제목만 표시\n- 답:\n")
+    page = browser.new_page(locale=locale, viewport={"width": 1366, "height": 860})
+    errors, sent = [], []
+    reopened, held = False, []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    prevent_delivery(page, errors)
+    def capture(route):
+        body = route.request.post_data_json
+        if body.get("action") == "send":
+            sent.append(body)
+            if len(sent) == 1:
+                route.fulfill(json={"refused": "consent"})
+            elif len(sent) == 2:
+                route.fulfill(json=dict(reply, busy=True, phase="waiting"))
+            else:
+                route.fulfill(json=dict(reply, rev="accepted", busy=False, phase="done"))
+        elif body.get("action") == "state" and len(sent)==2:
+            if reopened and not held:
+                held.append(route)
+            else:
+                route.fulfill(json=dict(reply, busy=True, phase="waiting"))
+        elif body.get("action") == "state" and len(sent)==3 and body.get("card")==sent[-1]["card"]:
+            route.fulfill(json=dict(reply, rev="accepted", busy=False, phase="done",
+                                    turns=[dict(user=sent[-1]["message"], reply="Received", model=model)]))
+        else:
+            route.fallback()
+    page.route("**/board-chat", capture)
+    page.goto(url)
+    find = page.locator
+    choice = find("#lanes .card-proposals button").filter(has_text="제목만 표시")
+    expect(choice).to_be_visible()
+    choice.click()
+    expect(find("#chatModel")).to_be_enabled()
+    expect(find("#chatHeading")).to_have_text("제안 메시지 확인" if locale=="ko-KR" else "Review suggestion")
+    draft = find("#message")
+    text = draft.input_value()
+    assert "ASK-7" in text and "제목만 표시" in text and "전체 표시" not in text
+    expect(find("#send")).to_be_disabled()
+    find("#exitChat").click()
+    assert not sent
+    find(".card").filter(has_text="UI-1").click()
+    find("#chatCard").click()
+    find("#chatModel").select_option("gpt-6.2-sol")
+    find("#chatRole").select_option("custom")
+    find("#customRole").fill("Assistant")
+    draft.fill("Unrelated draft")
+    find("#exitChat").click()
+    find("#cardModel").select_option("claude:default")
+    find("#extra").fill("위치만 수정")
+    find("#proposalChoices button").click()
+    expect(find("#vendor")).to_have_value("claude")
+    expect(find("#chatModel")).to_be_enabled()
+    assert "메뉴 위치 변경" in draft.input_value() and "위치만 수정" in draft.input_value()
+    expect(find("#creditsOff")).to_be_visible()
+    edited = draft.input_value() + "\nReview only"
+    draft.fill(edited)
+    with page.expect_response(lambda r: r.url.endswith("/board-chat") and r.request.post_data_json.get("action")=="state") as ready:
+        find("#vendor").select_option("codex")
+    reply = ready.value.json()
+    expect(find("#chatModel")).to_be_enabled()
+    expect(draft).to_have_value(edited)
+    find("#consent").check()
+    draft.fill(edited + ".")
+    expect(find("#consent")).not_to_be_checked()
+    find("#consent").check()
+    model = find("#chatModel").input_value()
+    assert not sent
+    find("#send").click()
+    expect(find("#consent")).not_to_be_checked()
+    assert len(sent)==1 and sent[0]["message"]==edited+"." and sent[0]["vendor"]=="codex"
+    assert sent[0]["model"]==model and sent[0]["mode"]=="isolated" and sent[0]["role"]==""
+    expect(draft).to_have_value(edited+".")
+    # Accept locally then let the unchanged room revision simulate a delayed refusal.
+    find("#consent").check()
+    find("#send").click()
+    expect(draft).to_have_value("")
+    find("#exitChat").click()
+    find("#cardModel").select_option("")
+    reopened = True
+    with page.expect_request(lambda r: r.url.endswith("/board-chat") and r.post_data_json.get("action")=="state"):
+        find("#proposalChoices button").click()
+    expect(draft).not_to_be_editable()
+    held[0].fulfill(json=reply)
+    expect(draft).to_be_editable()
+    expect(draft).to_have_value(edited+".")
+    expect(find("#consent")).not_to_be_checked()
+    assert len(sent)==2
+    find("#consent").check()
+    find("#send").click()
+    expect(find("#chatLog .answer .messageText")).to_have_text("Received")
+    expect(find("#chatLog .mine .messageText")).to_have_text(edited+".")
+    expect(draft).to_have_value("Unrelated draft")
+    expect(find("#chatModel")).to_have_value("gpt-6.2-sol")
+    expect(find("#chatRole")).to_have_value("custom")
+    expect(find("#customRole")).to_have_value("Assistant")
+    assert "Review only" not in draft.input_value()
+    find("#exitChat").click()
+    find("#close").click()
+    find("#lanes .card-proposals button").filter(has_text="메뉴 위치 변경").click()
+    expect(draft).to_have_value(re.compile("위치만 수정"))
+    find("#exitChat").click()
+    choice.click()
+    expect(find("#chatModel")).to_be_enabled()
+    find("#consent").check()
+    expect(find("#send")).to_be_enabled()
+    with todo.open("a", encoding="utf8") as stream:
+        stream.write("- 답: 전체 표시\n")
+    page.evaluate("() => load(true)")
+    expect(find("#send")).to_be_disabled()
+    expect(choice).to_have_count(0)
+    assert len(sent)==3 and not errors, errors
+    page.close()
+
+
 def trial(engine, locale):
     with tempfile.TemporaryDirectory() as base:
         root = Path(base).resolve()
@@ -654,6 +772,7 @@ def trial(engine, locale):
                     quota_footer(browser, url + "#chat=" + proof, locale)
                     relay_and_archive(browser, url + "#chat=" + proof, locale, project)
                     linked_conversation(browser,url,locale,link,info,proof)
+                    suggested_replies(browser, url + "#chat=" + proof, locale, project)
                     language_controls(browser,url,locale)
                     print(engine.name, "board checks passed", flush=True)
                 finally:
