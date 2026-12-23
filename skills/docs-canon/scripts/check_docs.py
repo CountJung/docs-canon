@@ -2286,6 +2286,7 @@ def current_app_binding(root, source, env):
             folder = hook_folder({"cwd":source}, env)
             if not folder or folder == Path.home() or folder == folder.parent or not root.is_relative_to(folder):
                 return None
+            event["claudeCwd"] = str(folder)
         return dict(event, explicit=True)
     if source:
         # Only the current native thread, from a launcher inside the requested project.
@@ -2867,6 +2868,7 @@ def run_board_server(root, paths, port, identity, lease):
     try:
         module = chat_module()
         chat = module["BoardChat"](identity)
+        chat.origin_enabled = lambda: not board_option(identity,"no-origin")
         chat.writing = language_settings(root, paths)["writing"]
         previous=os.environ.pop("DOCS_CANON_RELOAD","")
         if re.fullmatch(identity+r":[a-f0-9]{32}",previous):
@@ -4099,6 +4101,10 @@ def board_session_start(work=False, vendor=None):
                 item = dict(vendor=vendor,id=event["session_id"],kind=kind if work and kind!="SessionStart" else "bind")
                 if routed:
                     item["routed"] = True
+                if vendor == "claude" and kind != "Stop":
+                    folder = hook_folder(event, os.environ)
+                    if folder and (folder.is_relative_to(root) or (routed and folder in root.parents)):
+                        item["claudeCwd"] = str(folder)
                 if item["kind"] != "bind":
                     field = {"Stop":"last_assistant_message","AfterAgent":"prompt_response"}.get(kind,"prompt")
                     item["text"] = event.get(field)

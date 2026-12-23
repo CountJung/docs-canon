@@ -437,6 +437,7 @@ class Turn:
         self.position = 0
         self.external = ""
         self.verify_origin = None
+        self.resume_dir = None
         self.context = None
         self.seed_only = False
         self.reported = ""
@@ -498,7 +499,13 @@ class Turn:
                     args, payload = image_request(self.vendor, empty, args, payload, attachments)
                 if self.verify_origin:
                     self.verify_origin(self)
-                run_call(self, empty, args, payload)
+                # Claude locates resumed sessions under their original working directory.
+                cwd = empty
+                if self.vendor == "claude" and self.external and self.resume_dir:
+                    cwd = self.resume_dir
+                    if not cwd.is_dir() or cwd.resolve() != cwd:
+                        raise Refused("session")
+                run_call(self, cwd, args, payload)
                 self.check()
         finally:
             timer.cancel()
@@ -656,6 +663,7 @@ class BoardChat:
         self.flow = None
         self.rooms = {}
         self.origin = None
+        self.origin_enabled = lambda: True
         self.memory = CONTEXT["Memory"](self.private, project, Refused)
         self.translator = None
         try:
@@ -683,9 +691,19 @@ class BoardChat:
                 self.origin = self.connect_attempt = None
             reference = CONTEXT["external_id"](event.get("id"), Refused)
             routed = False
+            folder = None
             if vendor == "claude":
                 if self.closed or "sourceProject" in event:
                     raise Refused("session")
+                if "claudeCwd" in event:
+                    raw = event["claudeCwd"]
+                    if not isinstance(raw, str) or raw.startswith(("//", "\\\\")) or not Path(raw).is_absolute():
+                        raise Refused("session")
+                    folder = Path(raw).resolve(strict=True)
+                    if (not folder.is_dir() or folder in (Path.home(), folder.parent)
+                            or str(folder).startswith(("//", "\\\\"))
+                            or not (folder.is_relative_to(root) or ((explicit or event.get("routed")) and folder in root.parents))):
+                        raise Refused("session")
                 # Returning to an old board must not revive its idle grant or drafts.
                 if explicit:
                     prior = ORIGIN["claude_project"](reference, bind=root)
@@ -722,6 +740,11 @@ class BoardChat:
             link = previous if same else ORIGIN["Origin"](vendor, reference)
             if vendor != "codex":
                 self.connect_attempt = None
+                if folder is not None:
+                    if not hasattr(link, "resume_dir") or explicit:
+                        if folder != getattr(link, "resume_dir", root):
+                            link.rev = secrets.token_hex(16)
+                        link.resume_dir = folder
                 # An unrelated board job must not swallow a foreground start or stop.
                 if kind != "bind":
                     link.hook(kind, event.get("text"), guarded_text)
@@ -729,6 +752,8 @@ class BoardChat:
                 link.routed = routed
                 self.origin = link
                 self.origin_root = root
+                return
+            if same and self.flow and self.flow.active():
                 return
             attempt = self.connect_attempt = object()
         with link.refresh:
@@ -749,7 +774,7 @@ class BoardChat:
                 self.origin_root = root
 
     def current_origin(self, link):
-        if not link or self.origin is not link or time.monotonic()-link.created > 8*3600:
+        if not link or self.origin is not link or time.monotonic()-link.created > 8*3600 or not self.origin_enabled():
             return False
         if link.vendor == "claude":
             try:
@@ -768,15 +793,18 @@ class BoardChat:
             raise Refused("stale")
         return link
 
+    def origin_in_use(self):
+        return self.busy() or (self.flow and self.flow.active())
+
     def refresh_origin(self, data):
         with self.lock:
             link = self.linked(data)
-            if link.vendor != "codex" or self.busy():
+            if link.vendor != "codex" or self.origin_in_use():
                 return
             root = self.origin_root
         with link.refresh:
             with self.lock:
-                if self.busy() or (data.get("action") != "send" and time.monotonic()-link.checked < 10):
+                if self.origin_in_use() or (data.get("action") != "send" and time.monotonic()-link.checked < 10):
                     return
                 rev = link.rev
                 hint = link.hint
@@ -784,8 +812,17 @@ class BoardChat:
                 return
             snapshot = codex_snapshot(link.reference, root)
             with self.lock:
-                if self.origin is link and link.rev == rev and not self.busy():
+                if self.origin is link and link.rev == rev and not self.origin_in_use():
                     link.update(*snapshot)
+
+    def attach_origin(self, job, link):
+        """Use only a server-verified link. Recheck after the subscription probe."""
+        job.origin = link
+        job.origin_rev = link.rev
+        job.verify_origin = self.verify_resume
+        job.external = link.reference
+        if link.vendor == "claude":
+            job.resume_dir = getattr(link, "resume_dir", self.origin_root)
 
     def verify_resume(self, job):
         """Subscription checks can take time. Re-read the target just before resume."""
@@ -1075,12 +1112,11 @@ class BoardChat:
                                              data.get("shareContext") is not True):
                         raise Refused("consent")
                     self.job = Turn(vendor, model_id(vendor, chosen))
-                    if mode == "origin":
-                        self.job.origin = link
-                        self.job.origin_rev = link.rev
-                        self.job.verify_origin = self.verify_resume
-                        reference = link.reference
                     self.job.external = reference
+                    if mode == "origin":
+                        self.attach_origin(self.job, link)
+                    elif mode == "desktop" and vendor == "claude" and self.flow:
+                        self.job.resume_dir = self.flow.root
                     self.job.writing = self.writing
                     if mode == "saved":
                         self.job.context = dict(memory, rev=rev)

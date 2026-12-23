@@ -284,7 +284,7 @@ say("chatHint","최근 12문답은 표시용 · Ctrl+Enter","Last 12 for display
 input.placeholder=tr("메시지 입력 · 암호나 인증정보는 제외하세요","Enter a message without passwords or credentials");
 input.setAttribute("aria-label",tr("메시지","Message"));
 const alerts={
- session:tr("현재 앱은 ‘원본 앱 대화’로 연결하세요. 다른 세션은 ID와 연결 상태를 확인하세요.","Use Current app session for this app. For another session, check its ID and connection."),
+ session:tr("원본 앱에서 같은 프로젝트의 대화를 다시 연결하세요. Claude Code는 대화를 시작한 폴더에서 연결해야 합니다.","Reconnect the same project conversation in the app. For Claude Code, use the folder where the conversation started."),
  overflow:tr("누적 답변이 16,000자를 넘어 다음 전송을 중지했습니다.","Stopped because the combined reply exceeded 16,000 characters."),
  link:tr("로컬 실행기로 다시 여세요. 이 프로젝트에서는 kanban.cmd start --open 또는 ./kanban.sh start --open을 실행하세요.","Reopen locally with kanban.cmd start --open or ./kanban.sh start --open."),
  missing:tr("공식 프로그램을 찾지 못했습니다. 설치 경로를 확인하세요.","Official CLI not found. Check its installation."),
@@ -972,6 +972,7 @@ async function request(action,extra={}){
    if(fromApp()&&["stale","session"].includes(fresh.refused)){
     consent.checked=idle.checked=credits.checked=false;state=null;log.replaceChildren();
     showGuide("");
+    window.updateQuickOrigin?.(null);
     $("sessionStatus").textContent=tr("연결이 바뀌었습니다. 대화를 닫고 다시 여세요.","Session changed. Close and reopen chat.");
    }
    if(fresh.refused==="stale"&&(action==="cancel"||!state?.turn))state=null;
@@ -1066,6 +1067,7 @@ async function currentApp(){
  const link=info?.linked&&names.has(info.vendor)?info:null;
  if(token===guideRequest){
   unlinked=info?.unauthorized?alerts.link:info?.disabled?linkOff:info?.linked===false?startInApp:alerts.offline;
+  window.updateQuickOrigin?.(link);
   showGuide(link?initialGuide(link):
    info?.linked===false?unlinked+" "+isolatedHint:unlinked);
   if(box.open&&!app&&!link&&$("appHint").textContent!==unlinked)appHint();
@@ -1204,7 +1206,7 @@ $("compose").onsubmit=async e=>{
  }
  await request(relay.checked?"relay":"send",data);
 };
-window.connectBoardFlow=callback=>callback({post:body=>chatPost(body,body.action==="flow-upload"?"/board-attachment":"/board-flow"),linked:()=>!!proof,tr,names,readPlan});
+window.connectBoardFlow=callback=>callback({post:body=>chatPost(body,body.action==="flow-upload"?"/board-attachment":"/board-flow"),linked:()=>!!proof,tr,names,readPlan,defaultModel:id=>Object.keys(catalog[id])[0]});
 input.onkeydown=e=>{if(e.ctrlKey&&e.key==="Enter"&&!e.isComposing){e.preventDefault();$("compose").requestSubmit()}};
 })();
 </script>

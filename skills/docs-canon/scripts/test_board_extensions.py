@@ -329,7 +329,7 @@ class BoardExtensions(unittest.TestCase):
         self.assertEqual(route(cwd=str(a)),(a,False))
         with patch.object(Path,"cwd",return_value=a):
             bind = docs.current_app_binding(a,None,env)
-            self.assertEqual(bind,docs.current_app_binding(a,str(a.parent),env))
+            self.assertEqual(dict(bind,claudeCwd=str(a.parent)),docs.current_app_binding(a,str(a.parent),env))
             self.assertIsNone(docs.current_app_binding(a,str(b),env))
         self.chat.connect(bind,a)
         self.assertEqual(route(),(a,True))
@@ -346,6 +346,33 @@ class BoardExtensions(unittest.TestCase):
         with self.assertRaises(OSError):
             route()
         self.assertFalse(self.chat.current_origin(self.chat.origin))
+
+    def test_claude_resume_uses_original_folder_only_for_authenticated_link(self):
+        a,b,env,event=self.claude_projects()
+        ref=event["session_id"]
+        self.chat.connect(dict(vendor="claude",id=ref,explicit=True),a)
+        with self.assertRaisesRegex(chat.Refused,"session"):
+            self.chat.connect(dict(vendor="claude",id=ref,explicit=True,claudeCwd=str(a)),b)
+        self.assertEqual(docs.hook_project(event,env,"claude"),(a,True))
+        self.chat.connect(dict(vendor="claude",id=ref,explicit=True),a)
+        with self.assertRaisesRegex(chat.Refused,"session"):
+            self.chat.connect(dict(vendor="claude",id=ref,claudeCwd=str(b)),a)
+        self.chat.connect(dict(vendor="claude",id=ref,kind="UserPromptSubmit",text="hello",
+                               routed=True,claudeCwd=str(a.parent)),a)
+        self.chat.connect(dict(vendor="claude",id=ref,kind="Stop",text="done"),a)
+        turn=chat.Turn("claude")
+        self.chat.attach_origin(turn,self.chat.origin)
+        with patch.object(chat,"executable",return_value="mock"),patch.object(chat,"run_call") as run:
+            turn.run("task")
+            auth,send=run.call_args_list
+            self.assertNotEqual(auth.args[1],a.parent)
+            self.assertEqual(send.args[1],a.parent)
+            self.assertEqual(send.args[2][-2:],["--resume",ref])
+            self.assertIn("--strict-mcp-config",send.args[2])
+            isolated=chat.Turn("claude")
+            isolated.run("other")
+            self.assertNotEqual(run.call_args.args[1],a.parent)
+            self.assertNotIn("--resume",run.call_args.args[2])
 
     def test_claude_replacement_rejects_late_hooks_and_invalid_explicit_switch(self):
         a,b,env,event = self.claude_projects()

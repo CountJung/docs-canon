@@ -383,6 +383,79 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse((self.root/"outside.py").exists())
 
 
+    def test_active_worker_defers_codex_snapshot_but_still_verifies_before_send(self):
+        event=dict(vendor="codex",id="01234567-1234-1234-1234-0123456789ab")
+        with patch.object(chat,"codex_snapshot",return_value=([dict(user="earlier",reply="done")],True,None)) as read:
+            self.chat.connect(event,self.root)
+            link=self.chat.origin
+            link.checked=0
+            data=dict(vendor="codex",origin=link.key,action="state")
+            turn=chat.Turn("codex")
+            self.chat.attach_origin(turn,link)
+            read.reset_mock()
+            with patch.object(self.flow,"active",return_value=True):
+                self.chat.refresh_origin(data)
+                self.chat.connect(event,self.root)
+                read.assert_not_called()
+                turn.verify_origin(turn)
+                read.assert_called_once()
+            link.checked=0
+            self.chat.refresh_origin(data)
+            self.assertEqual(read.call_count,2)
+
+    def test_quick_child_bound_to_idle_app_and_same_preview(self):
+        ref="01234567-1234-1234-1234-0123456789ab"
+        event=dict(vendor="claude",id=ref)
+        spec=flow.builtin("solo")
+        spec["nodes"][0].update(vendor="claude",model="default")
+        self.card.update(quickRun=True,id="QA-4-01",parentId="QA-4")
+        self.chat.connect(event,self.root)
+        link=self.chat.origin
+        self.data.update(task="QA-4-01 Update case.py",files=[],quick=True,auto=True,config=spec,
+                         includedOnly=["claude"],origin=link.key,vendor="claude")
+        with self.assertRaisesRegex(chat.Refused,"not-idle"):
+            self.call("preview")
+        link.update([dict(user="earlier",reply="done")],True)
+        with self.assertRaisesRegex(chat.Refused,"scope"):
+            self.call("preview",quick=False)
+        with self.assertRaisesRegex(chat.Refused,"stale"):
+            self.call("preview",origin=ref)
+        key=self.call("preview")["key"]
+        with self.assertRaisesRegex(chat.Refused,"consent"):
+            self.call("start",key=key)
+        self.data["idleConfirmed"]=True
+        with self.assertRaisesRegex(chat.Refused,"consent"):
+            self.call("start",key=key,creditsOff=False)
+        self.chat.origin_enabled=lambda:False
+        with self.assertRaisesRegex(chat.Refused,"session"):
+            self.call("start",key=key)
+        self.chat.origin_enabled=lambda:True
+        link.update([dict(user="changed",reply="done")],True)
+        with self.assertRaisesRegex(chat.Refused,"stale"):
+            self.call("start",key=key)
+        self.assertFalse(self.calls)
+        answer=chat.Turn.run
+        def resume(turn,prompt):
+            self.assertEqual(turn.external,ref)
+            self.assertEqual(turn.resume_dir,self.root)
+            turn.verify_origin(turn)
+            turn.session_matched=True
+            answer(turn,prompt)
+            history,_=chat.ORIGIN["transcript"]([dict(items=[
+                dict(type="userMessage",content=[dict(type="text",text=prompt)]),
+                dict(type="agentMessage",phase="final_answer",text=turn.answer)])],chat.guarded_text)
+            self.assertEqual(history,[dict(user=self.data["task"],reply="updated")])
+        with patch.object(chat.Turn,"run",resume):
+            self.begin()
+            job=self.wait()
+        self.assertEqual(job["state"],"approval")
+        self.assertEqual(job["label"],"QA-4-01")
+        self.assertNotIn(ref,str(job))
+        self.assertNotIn(link.key,str(job))
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(link.turns[-1]["reply"],"updated")
+        self.assertIn(b"answer = 0",self.file.read_bytes())
+
     def test_quick_run_checks_card_and_runs_only_selected_worker(self):
         spec=flow.builtin("solo")
         spec["nodes"][0].update(vendor="claude",model="sonnet")

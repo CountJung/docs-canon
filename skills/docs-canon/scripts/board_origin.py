@@ -50,8 +50,15 @@ def transcript(rows, check):
         if not questions:
             continue
         message = "\n".join(questions)
-        # Unwrap only our text-only request, never re-execute it.
-        if message.startswith(("You are in an isolated Kanban text conversation.",
+        # A resumed worker packet includes source files. Only display its task and summary.
+        if message.startswith("Continue this Kanban card in the linked session.\n"):
+            try:
+                task = json.loads(message.splitlines()[-1]).get("task")
+                summary = json.loads(answer).get("summary") if answer else ""
+                message, answer = task, summary
+            except (AttributeError, ValueError, TypeError):
+                message, answer = "[…]", "[…]"
+        elif message.startswith(("You are in an isolated Kanban text conversation.",
                                "Continue this app session from Kanban.", "Default to ")):
             try:
                 envelope = json.loads(message.splitlines()[-1])

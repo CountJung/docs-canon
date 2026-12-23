@@ -468,7 +468,7 @@ def relay_and_archive(browser, url, locale, project):
     page.close()
 
 
-def linked_conversation(browser, url, locale, link, info, proof):
+def linked_conversation(browser, url, locale, link, info, proof, project):
     from urllib.request import build_opener, ProxyHandler
     origin = runpy.run_path(str(SCRIPTS / "board_origin.py"))
     opener = build_opener(ProxyHandler({}))
@@ -597,6 +597,7 @@ def linked_conversation(browser, url, locale, link, info, proof):
     expect(find("#message")).to_have_value("draft only")
     expect(find("#consent")).not_to_be_checked()
     find("#exitChat").click()
+    quick_child(page,project,ref)
     hook("UserPromptSubmit","New session","f"+ref[1:])
     find("#chatProject").click()
     expect(find("#chatLog .mine .messageText")).to_have_text("New session")
@@ -606,6 +607,69 @@ def linked_conversation(browser, url, locale, link, info, proof):
     expect(find("#chatLog .mine")).to_have_count(0)
     assert not errors, errors
     page.close()
+
+
+def quick_child(page,project,reference):
+    todo=project/"docs/TODO.md"
+    original=todo.read_bytes()
+    starts=[]
+    def intercept(route):
+        payload=route.request.post_data_json
+        if payload.get("action")=="flow-start":
+            starts.append(payload)
+            route.fulfill(json={"refused":"busy"})
+        else:
+            route.fallback()
+    page.route("**/board-flow",intercept)
+    try:
+        todo.write_text("""| Order | Status | ID | Task | Next | Acceptance |
+| --- | --- | --- | --- | --- | --- |
+| 1 | In progress | RUN-4 | Parent | Inspect | Tests pass |
+| ↳ 1.1 | In progress | RUN-4-1 | Branch | Inspect | Tests pass |
+| ↳ 1.1.1 | Ready | RUN-4-1-01 | Child | Inspect | Tests pass |
+| ↳ 1.1.2 | Waiting | RUN-4-1-02 | Waiting | Inspect | Tests pass |
+""",encoding="utf8")
+        page.evaluate("() => load(true)")
+        zone=page.locator("#cards-active .quick-task")
+        expect(zone).to_have_count(1)
+        page.locator('#cards-active .fold-toggle[id$="-RUN-4-1"]').click()
+        expect(zone.locator(".task-row")).to_contain_text("RUN-4-1-01")
+        picker=zone.locator("select")
+        option=picker.locator('option[value^="origin:"]')
+        expect(option).to_contain_text(reference[-8:])
+        picker.select_option(option.get_attribute("value"))
+        checks=zone.locator("input")
+        expect(checks).to_have_count(2)
+        run=zone.locator(".quick-line button")
+        checks.first.check()
+        expect(run).to_be_disabled()
+        checks.last.check()
+        expect(run).to_be_enabled()
+        other=page.locator("#cards-ready .quick-line select")
+        other.select_option("codex:default")
+        expect(run).to_be_disabled()
+        expect(checks).to_have_count(0)
+        picker.select_option(option.get_attribute("value"))
+        expect(other).to_have_value("")
+        expect(run).to_be_disabled()
+        checks.first.check()
+        checks.last.check()
+        expect(run).to_be_enabled()
+        assert not starts
+        page.set_viewport_size({"width":360,"height":820})
+        assert zone.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+        run.click()
+        expect(picker).to_have_value("")
+        payload,=starts
+        assert reference not in str(payload) and payload["origin"] and payload["vendor"]=="claude"
+        assert payload["creditsOff"] and payload["idleConfirmed"] and payload["quick"]
+        assert payload["card"]==zone.locator(".task-row").get_attribute("data-flow")
+        assert "RUN-4-1-01" in payload["task"] and payload["includedOnly"]==["claude"]
+    finally:
+        page.unroute("**/board-flow",intercept)
+        page.set_viewport_size({"width":1280,"height":900})
+        todo.write_bytes(original)
+        page.evaluate("() => load(true)")
 
 
 def language_controls(browser, url, locale):
@@ -1036,7 +1100,7 @@ def trial(engine, locale):
                     task_tree(browser,url,locale,project,isolated_env(home,root))
                     quota_footer(browser, url + "#chat=" + proof, locale)
                     relay_and_archive(browser, url + "#chat=" + proof, locale, project)
-                    linked_conversation(browser,url,locale,link,info,proof)
+                    linked_conversation(browser,url,locale,link,info,proof,project)
                     suggested_replies(browser, url + "#chat=" + proof, locale, project)
                     empty_board(browser,url,locale,project)
                     language_controls(browser,url,locale)

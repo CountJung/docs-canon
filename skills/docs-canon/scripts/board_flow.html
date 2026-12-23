@@ -3,12 +3,16 @@
 .quick-task+.card,.card+.quick-task,.quick-task+.quick-task{margin-top:10px}
 .quick-task>.card{border-color:transparent}
 .quick-line{display:flex;align-items:center;justify-content:flex-end;gap:6px;padding:0 10px;flex-wrap:wrap}
-.quick-line select{min-width:0;flex:1 1 125px;width:0;max-width:238px;font-size:14px}
+.quick-line select{min-width:0;flex:1 1 212px;width:0;max-width:100%;font-size:14px;padding-inline:7px}
 .quick-line button{flex:none}
 .quick-task>[role=status]:not(:empty),.quick-info:not(:empty){margin:8px 12px 0;font-size:13px;line-height:1.5}
 .quick-info summary{cursor:pointer;color:#155985}
 .quick-info pre{white-space:pre-wrap;max-height:14em;overflow:auto;overflow-wrap:anywhere}
 .quick-info input{width:auto;margin-right:6px}
+.quick-info label{display:block;margin:6px 0;overflow-wrap:anywhere}
+.quick-info,.quick-task>[role=status]{word-break:keep-all}
+.task-branch .quick-task{margin:5px 0}
+.task-branch .quick-line{padding:0 6px}
 #flow{width:min(1080px,96vw);max-height:94dvh;background:#f4f6f9;border:1px solid #ccd9e6;overflow:auto}
 #flow[open]{display:flex;flex-direction:column;overflow:hidden}
 #flow [hidden]{display:none!important}
@@ -151,7 +155,7 @@
  <div class="f-bottom"><div class="row" id="fFoot"><div id="fMsg" role="status"></div></div></div>
 </dialog>
 <script>
-window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
+window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan,defaultModel})=>{
  const box=$("flow"),body=$("fBody"),foot=$("fFoot"),msg=$("fMsg"),nav=$("fNav");
  const labels={plan:T("지시자","Planner"),work:T("작업자","Worker"),review:T("리뷰어","Reviewer"),verify:T("최종 검증","Verifier"),report:T("결과 정리","Reporter")};
  const scopes={personal:T("내 기본값","My default"),project:T("이 프로젝트","This project"),card:T("이 카드","This card")};
@@ -159,6 +163,8 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
  const templates={solo:T("단독 작업","Solo"),standard:T("일반 개발","Standard"),thorough:T("정밀 개발","Detailed"),multi:T("다중 검토","Multiple reviews")};
  const states={partial:T("부분 적용 · 복구 확인","Partial · check recovery"),running:T("진행 중","Running"),pausing:T("일시정지 중","Pausing"),paused:T("일시정지","Paused"),cancelling:T("중단 중","Stopping"),cancelled:T("중단됨","Stopped"),failed:T("중단됨","Failed"),approval:T("변경 적용 대기","Awaiting approval"),complete:T("응답 완료","Responses complete"),applied:T("파일 적용됨","Files applied")};
  const errors={
+  "not-idle":T("앱에서 첫 문답이나 진행 중인 작업을 마친 뒤 세션을 다시 선택하세요.","Finish the first exchange or current task in the app, then reselect the session."),
+  session:T("앱 세션을 확인할 수 없습니다. AI 대화에서 연결을 확인하고 다시 선택하세요.","Check the linked session in AI chat and select it again."),
   "needs-user":T("사용자 판단이 필요합니다. 실행 기록을 확인하고 지시를 보완하세요.","User decision needed. Read the run log and update your instructions."),
   restricted:T("검토 의견에 작업자에게 허용되지 않은 자료가 있어 재전송을 멈췄습니다.","Feedback may include restricted inputs. Rework was paused."),
   syntax:T("다른 단계의 파일에서 구문 오류가 발견되어 멈췄습니다.","Syntax failed in a file outside this step."),
@@ -526,7 +532,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
   });
  }
  const vendors=spec=>[...new Set(spec.nodes.map(n=>n.vendor))].sort();
- function consent(spec,p,button,derived=[]){
+ function consent(spec,p,button,derived=[],usesApp=false){
   const checks=[];
   const add=(title,id)=>{
    const c=el("input");c.type="checkbox";c.id=id;const l=el("label","","f-check");
@@ -537,6 +543,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
    };
   };
   add(vendors(spec).map(k=>names.get(k)).join(" · ")+T("의 기본 구독 한도와 공유 범위를 확인했습니다. 지정된 단계와 재작업 전송에 동의합니다."," · I verified my included allowances and approve sharing for these steps and rework."),"fConsent");
+  if(usesApp)add(T("같은 앱 세션에서 작업이 끝났으며 여기에 다시 요청합니다.","The same app session is idle. Send the task to it again."),"fIdle");
   if(vendors(spec).includes("claude"))add(T("Claude의 잔여량과 추가 크레딧 사용 중지를 확인했습니다.","I verified remaining Claude usage and disabled extra credits."),"fCredits");
   if(spec.nodes.some(n=>n.memory==="card"))add(T("이전 대화와 메모를 선택한 단계에서 활용하며 요약과 수정본에 반영될 수 있음을 확인했습니다.","Allow saved context on selected steps. Its contents may influence shared summaries and edits."),"fMemory");
   if(derived.length){
@@ -547,7 +554,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
    add(T("위 파일의 수정본에는 작업자 전용 자료에서 나온 내용이 포함될 수 있습니다. 해당 단계에 수정본 공유를 허용합니다.","Edits to these files may reflect the worker’s restricted inputs. I approve sharing the edits with these steps."),"fDerived");
   }
   button.disabled=true;
-  return ()=>({shareContext:!!$("fMemory")?.checked,allowDerived:!!$("fDerived")?.checked,confirmed:checks.every(x=>x.checked),creditsOff:!!$("fCredits")?.checked,includedOnly:vendors(spec)});
+  return ()=>({idleConfirmed:!!$("fIdle")?.checked,shareContext:!!$("fMemory")?.checked,allowDerived:!!$("fDerived")?.checked,confirmed:checks.every(x=>x.checked),creditsOff:!!$("fCredits")?.checked,includedOnly:vendors(spec)});
  }
  function previewPage(){
   const {request:q,view:v}=packet;
@@ -612,6 +619,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
   }
   const j=run;
   const p=panel(j.label+" · "+summary(j));
+  if(j.usesApp)p.append(el("p",T("연결된 앱 세션에서 실행","Run in linked app session"),"f-info"));
   const progress=el("progress");progress.max=j.spec.nodes.length;progress.value=j.index;
   progress.setAttribute("aria-label",T("단계 완료","Steps complete"));p.append(progress);
   if(j.error)p.append(el("p",explain(j.error),"f-info f-error"));
@@ -645,7 +653,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
   if(j.state==="running")foot.append(btn(T("일시정지","Pause"),()=>execute("pause"),"fPause"));
   if(j.state==="paused"){
    const resume=btn(T("재개","Resume"),()=>execute("resume",agree()),"fResume","primary");
-   const agree=consent(j.spec,p,resume,j.derived);foot.append(resume);
+   const agree=consent(j.spec,p,resume,j.derived,j.usesApp);foot.append(resume);
   }
   if(pending(j))foot.append(btn(j.state==="approval"?T("적용 안 함","Discard draft"):T("중단","Stop"),()=>execute("cancel"),"fCancel"));
   if(history.length){
@@ -671,14 +679,31 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
  let originalText="",firstTarget=null;
  // Keep selections in this tab only. A new card stamp always needs a new preview.
  const quickSelections=new Map();
- let launching=false;
+ let launching=false,quickOrigin=null;
+ function addOrigin(picker){
+  if(!quickOrigin)return;
+  const label=T("세션","Session")+" …"+quickOrigin.label+" · "+names.get(quickOrigin.vendor);
+  const option=new Option(label,"origin:"+quickOrigin.origin);
+  picker.add(option,1);
+ }
+ window.updateQuickOrigin=link=>{
+  if(quickOrigin?.origin===link?.origin)return;
+  quickOrigin=link;
+  for(const picker of document.querySelectorAll(".quick-line select")){
+   const selected=picker.value.startsWith("origin:");
+   picker.querySelector('option[value^="origin:"]')?.remove();
+   addOrigin(picker);
+   if(selected){picker.value="";picker.onchange()}
+  }
+ };
  window.quickTask=(c,content,root)=>{
-  if(!c.quickRun||c.group!=="ready"||c!==root&&c.group!==root.group)return content;
+  if(!c.quickRun||c.group!=="ready")return content;
   const wrap=el("div","","quick-task"),line=el("div","","quick-line"),info=el("div","","quick-info");
   const id="worker-"+root.chatKey+"-"+c.chatKey;
   const picker=$("cardModel").cloneNode(true);
-  picker.id=id;picker.value="";
-  picker.options[0].text=T("담당 에이전트","Assign agent");
+  picker.id=id;picker.value="";picker.dataset.worker=c.chatKey;
+  picker.options[0].text=T("실행 대상 선택","Select worker or session");
+  addOrigin(picker);
   picker.setAttribute("aria-label",picker.options[0].text+" · "+c.id);
   const start=btn(T("실행","Run"),null,id+"-run","primary");
   start.setAttribute("aria-label",start.textContent+" · "+c.id);
@@ -693,11 +718,20 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
    start.disabled=true;start.onclick=null;info.replaceChildren();note.className=note.textContent="";
    quickSelections.delete(c.chatKey);
    if(!picker.value)return;
+   // A ready child may also appear in another lane. Retire its other preview and consent.
+   for(const other of document.querySelectorAll(".quick-line select")){
+    if(other!==picker&&other.dataset.worker===c.chatKey&&other.value){
+     other.value="";other.onchange();
+    }
+   }
    if(!linked()){problem(Error("link"));return}
    if(!healthy){problem(Error("stale"));return}
-   quickSelections.set(c.chatKey,{value:picker.value,stamp:c.chatStamp});
+   quickSelections.set(c.chatKey,{value:picker.value,stamp:c.chatStamp,id});
    if(quickSelections.size>32)quickSelections.delete(quickSelections.keys().next().value);
-   const [vendor,model]=picker.value.split(":");
+   const [type,value]=picker.value.split(":");
+   const session=type==="origin";
+   if(session&&quickOrigin?.origin!==value){problem(Error("session"));return}
+   const vendor=session?quickOrigin.vendor:type,model=session?defaultModel(vendor):value;
    const request={quick:true,card:c.chatKey,stamp:c.chatStamp,task:instructionFor(c),auto:true,files:[]};
    note.textContent=T("공유 범위 확인 중…","Checking sharing scope…");
    try{
@@ -705,6 +739,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
     if(attempt!==version||!wrap.isConnected)return;
     Object.assign(config.nodes[0],{vendor,model});
     request.config=config;
+    if(session)Object.assign(request,{origin:value,vendor});
     const v=await api("preview",request);
     if(attempt!==version||!wrap.isConnected)return;
     info.append(el("strong",v.editable.length?T("수정안 · ","Draft edits · ")+v.editable.join(", "):
@@ -713,12 +748,17 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
     for(const [path,text] of Object.entries({...v.inputs,...v.guides}))detail(preview,path,text);
     note.textContent=names.get(vendor)+T("에 위 내용을 한 번 공유하고 남은 기본 구독량만 사용합니다. 실행하면 이에 동의합니다. 원본 적용은 별도 승인합니다.",
      " · Run approves sharing the above inputs once using remaining included usage only. Applying changes requires separate approval.");
-    let credits;
-    if(vendor==="claude"){
-     credits=el("input");credits.type="checkbox";
-     const label=el("label");label.append(credits,document.createTextNode(T("Claude 추가 크레딧 꺼짐 확인","Claude extra credits are off")));
-     info.append(label);credits.onchange=()=>{start.disabled=!credits.checked};
-    }else start.disabled=false;
+    const confirm=text=>{
+     const check=el("input");check.type="checkbox";
+     const label=el("label");label.append(check,document.createTextNode(text));
+     info.append(label);
+     check.onchange=()=>{start.disabled=checks.some(x=>!x.checked)};
+     return check;
+    };
+    const idle=session&&confirm(names.get(vendor)+" …"+quickOrigin.label+T(" 대화가 끝났으며 여기에 지시문과 자료를 추가합니다."," is idle. Add the task and inputs to this conversation."));
+    const credits=vendor==="claude"&&confirm(T("Claude 추가 크레딧 꺼짐 확인","Claude extra credits are off"));
+    const checks=[idle,credits].filter(Boolean);
+    start.disabled=checks.length>0;
     start.onclick=async()=>{
      if(start.disabled||launching||locked)return;
      if(box.open){raiseWindow(box,true);showMsg(T("협업 창을 닫고 다시 실행하세요.","Close the workflow window first."),true);return}
@@ -727,11 +767,11 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
      }
      launching=start.disabled=picker.disabled=true;
      start.onclick=null;
-     if(credits)credits.disabled=true;
+     for(const check of checks)check.disabled=true;
      quickSelections.delete(c.chatKey);
      note.textContent=T("작업 시작 중…","Starting…");
      try{
-      const result=await api("start",{...request,key:v.key,confirmed:true,includedOnly:[vendor],creditsOff:!!credits?.checked});
+      const result=await api("start",{...request,key:v.key,confirmed:true,includedOnly:[vendor],creditsOff:!!credits?.checked,idleConfirmed:!!idle?.checked});
       run=result.run;badges();picker.value="";info.replaceChildren();note.textContent="";
       await open("status");
      }catch(e){picker.value="";info.replaceChildren();problem(e)}
@@ -740,7 +780,7 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan})=>{
    }catch(e){if(attempt===version){quickSelections.delete(c.chatKey);picker.value="";problem(e)}}
   };
   const previous=quickSelections.get(c.chatKey);
-  if(previous?.stamp===c.chatStamp){picker.value=previous.value;queueMicrotask(picker.onchange)}
+  if(previous?.stamp===c.chatStamp&&previous.id===id){picker.value=previous.value;queueMicrotask(()=>{if(picker.isConnected&&picker.value)picker.onchange()})}
   return wrap;
  };
  async function open(which,selectedCard=null,target=null,text=""){
