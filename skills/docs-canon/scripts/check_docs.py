@@ -17,7 +17,8 @@ from urllib.parse import unquote
 # git 저장소면 .gitignore 도 따른다. packages·artifacts 는 모노레포 원본일 수 있어 넣지 않는다.
 SKIP_DIRS = {".git", "node_modules", "bin", "obj", ".vs", ".idea", "TestResults", "__pycache__",
              ".venv", "dist", "build", "target", ".next"}
-LINK = re.compile(r"(?<!\\)!?\[[^\]\n]*\]\(\s*(<[^>\n]+>|(?:\\.|[^\s()]+|\([^()\n]*\))+)(?:\s+['\"][^\n]*?['\"])?\s*\)")
+# Each repeated destination token has a distinct first character, even on incomplete links.
+LINK = re.compile(r"(?<!\\)!?\[[^\]\n]*\]\(\s*(<(?:\\.|[^<>\\\n])+>|(?:\\.|[^\s()\\]|\([^()\n]*\))+)(?:\s+['\"][^\n]*?['\"])?\s*\)")
 REF = re.compile(r"^ {0,3}\[([^\]]+)\]:\s*(<[^>\n]+>|\S+)", re.M)
 USE = re.compile(r"(?<!\\)!?\[([^\]\n]+)\](?:\[([^\]\n]*)\])?(?![\[(])")
 SEP = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
@@ -1390,9 +1391,18 @@ def language_settings(root, paths, browser="", override=""):
         source = "ko" if document_language().startswith("ko") else "en"
     if source is None:
         with paths["todo"].open("rb") as f:
-            sample = visible(f.read(8192).decode("utf-8", "ignore"))
-            prose = writing_checks()["LITERALS"].sub(" ", board_plain(sample))
-            source = "ko" if re.search("[가-힣]", prose) else "en"
+            limit = 8192
+            raw = f.read(limit + 1)
+        # Keep an unterminated final line at EOF, but never sample a partial line.
+        if len(raw) > limit:
+            if raw[limit:] in (b"\n", b"\r"):
+                raw = raw[:limit]
+            else:
+                end = max(raw.rfind(b"\n"), raw.rfind(b"\r"))
+                raw = raw[:end + 1]
+        sample = visible(raw.decode("utf-8", "ignore"))
+        prose = writing_checks()["LITERALS"].sub(" ", board_plain(sample))
+        source = "ko" if re.search("[가-힣]", prose) else "en"
     source = language(source)
     allowed = list(dict.fromkeys(language(v) for v in cfg.get("languages", [])))
     # An inferred source describes the file. It cannot expand the menu list

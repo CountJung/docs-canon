@@ -143,6 +143,44 @@ class CheckerTests(unittest.TestCase):
         self.addCleanup(local.stop)
         return paths
 
+    def test_unclosed_link_finishes_within_one_second(self):
+        # A regression in re can hold the GIL. Bound the child independently of its startup time.
+        probe = r"""
+import sys, time
+sys.path.insert(0, sys.argv[1])
+from check_docs import board_plain
+for link in ("[a](../"+"x"*60, "[a](../"+"\\"*60, "[a](../"+"x"*8192, "[a](<"*16000):
+    started = time.perf_counter()
+    assert board_plain(link) == link
+    assert time.perf_counter() - started < 1
+"""
+        subprocess.run([check.sys.executable, "-I", "-B", "-S", "-c", probe,
+                        str(Path(check.__file__).resolve().parent)], timeout=5, check=True)
+
+    def test_markdown_link_destination_tokens(self):
+        text = r'![icon](../logo(2).png "logo") [doc](a\ b\(1\).md#test) [more](<a b.md>)'
+        self.assertEqual(check.board_plain(text), "icon doc more")
+        self.assertEqual(check.destinations(self.write("docs/TODO.md",text)),
+                         ["../logo(2).png", r"a\ b\(1\).md#test", "a b.md"])
+
+    def test_language_sample_excludes_only_truncated_lines(self):
+        paths = self.language_fixture()
+        self.write("docs/kanban.json","{}")
+        partial = "[한글](../".encode() + b"x"*60
+        prefix = b"\n"*(8192-len(partial))
+        full = b"\n"*(8192-len("한글".encode())) + "한글".encode()
+        for raw, expected in (
+                (prefix + partial + b".md)\n", "en"),
+                (full, "ko"),
+                (full + b"\n", "ko"),
+                (full + b"\r\nMore", "ko"),
+                (b"# English\r\n" + "한글".encode()*3000, "en"),
+                ("# 한국어\n".encode() + b"x"*8192, "ko"),
+                ("한글".encode(), "ko")):
+            with self.subTest(size=len(raw), expected=expected):
+                paths["todo"].write_bytes(raw)
+                self.assertEqual(check.language_settings(self.root,paths)["source"],expected)
+
     def test_language_precedence_and_management(self):
         paths = self.language_fixture()
         with patch.object(check, "system_language", return_value=""):
