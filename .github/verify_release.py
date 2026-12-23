@@ -28,6 +28,8 @@ def isolated_env(home, temp):
                TEMP=str(temp), CI="true", GIT_CONFIG_NOSYSTEM="1",
                GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
     if os.name == "nt":
+        # The Windows release lane must exercise all four Git formats without skips.
+        env["DOCS_CANON_REQUIRE_GIT_FORMATS"] = "1"
         env.update(HOMEDRIVE=home.drive, HOMEPATH=str(home)[len(home.drive):],
                    APPDATA=str(home / "AppData/Roaming"), LOCALAPPDATA=str(home / "AppData/Local"),
                    POWERSHELL_TELEMETRY_OPTOUT="1")

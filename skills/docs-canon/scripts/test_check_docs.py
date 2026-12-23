@@ -1,6 +1,7 @@
 """형식 검사기의 오탐·누락 회귀 테스트."""
 import contextlib
 import io
+import os
 import re
 import shutil
 import subprocess
@@ -890,6 +891,88 @@ TBD
             run.return_value.stdout = b"# branch.oid " + b"b"*64 + b"\n# branch.head (detached)\n"
             self.assertEqual(check.board_git_state(self.root),("b"*12,"",False))
 
+    def test_git_sha1_files(self):
+        self.check_git_format("sha1", "files")
+
+    def test_git_sha1_reftable(self):
+        self.check_git_format("sha1", "reftable")
+
+    def test_git_sha256_files(self):
+        self.check_git_format("sha256", "files")
+
+    def test_git_sha256_reftable(self):
+        self.check_git_format("sha256", "reftable")
+
+    def check_git_format(self, algorithm, refs):
+        # Keep the calling repository, templates and hooks out of the temporary repository.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, LC_ALL="C")
+        with patch.dict(os.environ, env, clear=True):
+            required = os.environ.get("DOCS_CANON_REQUIRE_GIT_FORMATS") == "1"
+            if not shutil.which("git"):
+                if required:
+                    self.fail("Git is required")
+                self.skipTest("Git")
+            help_text = subprocess.run(["git", "init", "-h"], cwd=self.root, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT).stdout
+            self.assertIn(b"git init", help_text)
+            ref_flag = "--ref-storage-format" if b"ref-storage-format" in help_text else "--ref-format"
+            supports_refs = ref_flag[2:].encode() in help_text
+            if b"object-format" not in help_text or (refs == "reftable" and not supports_refs):
+                reason = f"Git lacks init options for {algorithm}/{refs}"
+                if required:
+                    self.fail(reason)
+                self.skipTest(reason)
+            flags = [f"{ref_flag}={refs}"] if supports_refs else []
+            self.git("init", "-q", "-b", "topic/docs", "--object-format=" + algorithm, *flags)
+            self.assertEqual(self.git("rev-parse", "--show-object-format"), algorithm)
+            if supports_refs:
+                self.assertEqual(self.git("rev-parse", "--show-" + ref_flag[2:]), refs)
+            self.assertEqual(check.board_git_state(self.root), ("", "topic/docs", True))
+
+            self.lifecycle(self.active)
+            self.git("add", ".")
+            self.assertIn(self.root/"docs/TODO.md", check.changed_paths(self.root))
+            self.git("commit", "-qm", "base")
+            oid = self.git("rev-parse", "HEAD")
+            self.assertEqual(len(oid), {"sha1": 40, "sha256": 64}[algorithm])
+            with check.board_git_reader(self.root) as state:
+                self.assertEqual(state(), (oid[:12], "topic/docs", False))
+                # A ref-only change must also invalidate the Windows board cache.
+                self.git("commit", "--allow-empty", "-qm", "advance")
+                head = self.git("rev-parse", "HEAD")
+                self.assertNotEqual(head, oid)
+                self.assertEqual(state(), (head[:12], "topic/docs", False))
+                self.git("checkout", "-q", "--detach", oid)
+                self.assertEqual(state(), (oid[:12], "", False))
+
+            self.write("docs/TODO.md", self.active.replace("검증 남음", "진행 중"))
+            self.assertEqual(check.changed_paths(self.root), {self.root/"docs/TODO.md"})
+            self.assertTrue(check.board_git_state(self.root)[2])
+            code, output = self.run_check("--changed", "--auto-ids")
+            self.assertEqual(code, 0, output)
+            self.assertIn("자동 감지한 갱신 ID: DOC-12", output)
+            self.lifecycle(history="### DOC-12\n\n- " + oid + "\n")
+            code, output = self.run_check("--changed", "--closed-id", "DOC-12", "--strict-warnings")
+            self.assertEqual(code, 0, output)
+
+    def test_commit_evidence_requires_a_complete_hex_token(self):
+        for size in (7, 12, 40, 48, 64):
+            line = "- " + "b"*size
+            self.assertEqual(check.evidence([line]), {line})
+            self.assertTrue(check.closure_evidence(line, "DOC-12"))
+        self.assertFalse(check.evidence(["b"*65]))
+        for value in ("a"*6, "b"*65, "z" + "a"*64, "a"*64 + "x", "미검증 " + "a"*64):
+            self.assertFalse(check.closure_evidence(value, "DOC-12"))
+
+    def test_artifact_checksums_do_not_close_tasks(self):
+        for label in ("ZIP SHA-256: ", "File SHA256=", "체크섬 ", "checksum: ", "sha256sum: "):
+            for size in (12, 40, 64):
+                line = "- " + label + "a"*size
+                self.assertFalse(check.closure_evidence(line, "DOC-12"), label)
+                self.assertTrue(check.closure_evidence(line + " · commit " + "b"*64, "DOC-12"))
+        self.assertTrue(check.closure_evidence("커밋 SHA-256: " + "c"*64, "DOC-12"))
+
     def test_session_child_has_no_console(self):
         import json, types
         data = json.dumps({"cwd":str(self.root)}).encode()
@@ -1634,8 +1717,9 @@ TBD
         self.assertEqual(self.run_check("--docs-dir","manual")[0],0)
 
     def git(self,*args):
-        subprocess.run(["git","-C",str(self.root),"-c","user.name=t","-c","user.email=t@t",
-                        "-c","commit.gpgsign=false",*args],check=True,capture_output=True)
+        result = subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t",
+                                 "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+        return result.stdout.decode("utf8").strip()
 
     def commit_all(self):
         self.git("init","-q")

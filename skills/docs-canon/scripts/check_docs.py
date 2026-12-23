@@ -526,9 +526,13 @@ def scope_keys(block):
             for m in re.finditer(r"(?:범위키|scope-key)\s*[:=]\s*([\w.-]+)", line, re.I)}
 
 
+# Written evidence may contain abbreviated IDs. Git status must report a full object ID.
+COMMIT_TOKEN = r"(?<![\w-])[0-9a-f]{7,64}(?!\w)"
+
+
 def evidence(block):
     return {s.strip() for s in block if re.search(
-        r"\d{4}-\d\d-\d\d|검증|통과|근거|시험|확인|테스트|취소|중단|PASS|FAIL|cancelled|[0-9a-f]{7,40}|\]\(", s, re.I)}
+        r"\d{4}-\d\d-\d\d|검증|통과|근거|시험|확인|테스트|취소|중단|PASS|FAIL|cancelled|\]\(|" + COMMIT_TOKEN, s, re.I)}
 
 
 def negative_evidence(line):
@@ -562,9 +566,13 @@ def closure_evidence(line, key, known=()):
         return False
     if negative_evidence(line):
         return False
+    # A release checksum can have exactly the same length as a commit ID.
+    line = re.sub(r"(?:\b(?:checksum|digest|sha-?(?:1|256)sum)|체크섬|"
+                  r"(?:\b(?:zip|file|archive|artifact)|파일|압축본)\s+sha-?(?:1|256))"
+                  r"[\s:=*`-]*" + COMMIT_TOKEN, "", line, flags=re.I)
     return bool(re.search(r"통과|성공|검증 완료|확인 완료|검증함|확인함|\bPASS(?:ED)?\b|"
                           r"취소(?!\s*(?:버튼|단추|동작|기능))|cancelled|canceled|"
-                          r"(?<![\w-])[0-9a-f]{7,40}(?!\w)|(?:근거|검증|시험|테스트).*\]\(", line, re.I))
+                          r"(?:근거|검증|시험|테스트).*\]\(|" + COMMIT_TOKEN, line, re.I))
 
 
 def transition_issues(root, todo, pending, histories, paths, updated, closed):
@@ -670,8 +678,8 @@ def transition_issues(root, todo, pending, histories, paths, updated, closed):
             parent = child_parent(parent)
     for key in sorted(ended):
         if not new_results(key):
-            report(key, cli("TODO·PENDING에서 빠졌으나 새 완료·취소 근거 없음. 복귀 또는 이관 확인 (근거로 읽는 것: 이 ID의 이력 줄 중 통과·확인함·취소 또는 커밋 해시 7자 이상이 있고 실패·보류·예정 같은 말이 없는 줄. 보지 못한 것은 다른 줄에)",
-                            "Removed from TODO or PENDING without new completion or cancellation evidence. Check return or transfer. Include a pass, verification, cancellation or commit hash of at least 7 characters on this ID's evidence line. Record failures or pending work separately."))
+            report(key, cli("TODO·PENDING에서 빠졌으나 새 완료·취소 근거 없음. 복귀 또는 이관 확인 (근거로 읽는 것: 이 ID의 이력 줄 중 통과·확인함·취소 또는 커밋 ID 7~64자이 있고 실패·보류·예정 같은 말이 없는 줄. 보지 못한 것은 다른 줄에)",
+                            "Removed from TODO or PENDING without new completion or cancellation evidence. Check return or transfer. Include a pass, verification, cancellation or commit ID of 7 to 64 hex digits on this ID's evidence line. Record failures or pending work separately."))
     for key in sorted(closing & (active | wait.keys())):
         errors.append(cli(f"{key} 종료 요청과 열린 작업이 겹침", f"Closing request overlaps an open task {key}"))
     for key in sorted(old_history.keys() - history.keys()):
@@ -742,7 +750,7 @@ def history_warnings(root, files, max_kb, extra=()):
         if status:
             found.append(cli(f"{label}: 이력 안 현재 상태 제목 {len(status)}곳 — STATUS·TODO 로",
                              f"{label}: {len(status)} current status headings in history — Move to STATUS or TODO"))
-        shapes = Counter(re.sub(r"\b[0-9a-f]{7,40}\b|\d+", "#", line.strip())
+        shapes = Counter(re.sub(COMMIT_TOKEN + r"|\d+", "#", line.strip(), flags=re.I)
                          for line in lines if len(line.strip()) > 40)
         same = [n for n in shapes.values() if n >= 3]
         if same:
