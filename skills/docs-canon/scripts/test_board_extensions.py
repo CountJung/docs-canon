@@ -434,6 +434,50 @@ class BoardExtensions(unittest.TestCase):
             self.assertNotEqual(run.call_args.args[1],a.parent)
             self.assertNotIn("--resume",run.call_args.args[2])
 
+    def test_claude_decision_rechecks_after_subscription_probe(self):
+        project, _, _, event = self.claude_projects()
+        for kind in ("UserPromptSubmit", "Stop"):
+            self.chat.connect(dict(vendor="claude", id=event["session_id"], kind=kind, text="hello"), project)
+        link = self.chat.origin
+        req = dict(card="board", session="1"*32, vendor="claude", mode="origin", origin=link.key,
+                   proposalCard="b"*64, stamp="original", action="send", rev=link.rev,
+                   confirmed=True, idleConfirmed=True, creditsOff=True, includedOnly="claude", message="ASK-7 answer")
+        with patch.object(chat, "executable", return_value="mock"), patch.object(chat, "run_call") as run:
+            states = iter([True, False])
+            self.chat.handle(req, lambda *_: next(states))
+            self.chat.worker.join(4)
+            self.assertEqual(run.call_count, 1)  # login check only
+            self.assertEqual(self.chat.job.error, "stale")
+            self.assertIsNone(self.chat.job.proposal_current)
+            self.assertEqual(len(link.turns), 1)
+
+    def test_claude_decision_requires_current_card_and_idle_session(self):
+        project, _, _, event = self.claude_projects()
+        ref = event["session_id"]
+        for kind in ("UserPromptSubmit", "Stop"):
+            self.chat.connect(dict(vendor="claude", id=ref, kind=kind, text="hello"), project)
+        link = self.chat.origin
+        req = dict(card="board", session="1"*32, vendor="claude", mode="origin", origin=link.key,
+                   proposalCard="b"*64, stamp="original", action="send", rev=link.rev,
+                   confirmed=True, idleConfirmed=True, creditsOff=True, includedOnly="claude", message="ASK-7 answer")
+        def current(key, stamp):
+            return (key, stamp) == ("b"*64, "original")
+        def respond(turn, prompt):
+            self.assertEqual(turn.external, ref)
+            self.assertIn("ASK-7 answer", prompt)
+            turn.session_matched = True
+            turn.answer = "noted"
+        with patch.object(chat.Turn, "run", respond):
+            for reason, change in (("stale", dict(stamp="changed")), ("invalid", dict(proposalCard="board")),
+                                   ("consent", dict(creditsOff=False)), ("consent", dict(idleConfirmed=False)),
+                                   ("stale", dict(rev="old")), ("stale", dict(origin="other"))):
+                with self.assertRaisesRegex(chat.Refused, reason):
+                    self.chat.handle(dict(req, **change), current)
+            self.chat.handle(req, current)
+            self.chat.worker.join(3)
+        self.assertEqual(link.turns[-1]["reply"], "noted")
+        self.assertEqual(len(link.turns), 2)
+
     def test_claude_replacement_rejects_late_hooks_and_invalid_explicit_switch(self):
         a,b,env,event = self.claude_projects()
         first = dict(vendor="claude", id=event["session_id"], explicit=True)

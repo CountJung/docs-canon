@@ -3755,7 +3755,8 @@ function render(){
    else if(running.has(child))b.classList.add("has-running");
    b.append(head,node("span",child.title));b.onclick=()=>show(child,b);
    window.boardFlowBadge?.(b,child.chatKey);
-   item.append(window.quickTask?.(child,b,root) || b);
+   const row=child.group==="decision"?window.cardProposals?.(child,b)||b:b;
+   item.append(window.quickTask?.(child,row,root) || row);
    if(children.has(child))item.append(branch(child,root));
    list.append(item);
   }

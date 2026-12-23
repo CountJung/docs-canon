@@ -437,6 +437,7 @@ class Turn:
         self.position = 0
         self.external = ""
         self.verify_origin = None
+        self.proposal_current = None
         self.resume_dir = None
         self.context = None
         self.seed_only = False
@@ -833,6 +834,8 @@ class BoardChat:
                     raise Refused("stale")
                 root = self.origin_root
             snapshot = codex_snapshot(link.reference, root) if link.vendor == "codex" else None
+            if job.proposal_current and not job.proposal_current():
+                raise Refused("stale")
             with self.lock:
                 job.check()
                 if self.closed or self.origin is not link or link.rev != job.origin_rev:
@@ -933,6 +936,8 @@ class BoardChat:
                     child.error = job.error
                     job.checks[child.vendor] = self.usage_state(child)
                 job.answer = ""
+        finally:
+            job.proposal_current = None
 
     def busy(self):
         return (self.translator and self.translator.running()) or (self.job and self.job.phase in ("checking", "waiting"))
@@ -1028,6 +1033,13 @@ class BoardChat:
                 raise Refused("consent")
             if card != "board" or action not in ("state", "send", "cancel") or "reference" in data:
                 raise Refused("invalid")
+            if "proposalCard" in data:
+                source = data["proposalCard"]
+                if action != "send" or not isinstance(source, str) or not re.fullmatch("[0-9a-f]{64}", source):
+                    raise Refused("invalid")
+                stamp = data.get("stamp")
+                if not current(source, stamp):
+                    raise Refused("stale")
             self.refresh_origin(data)
         if mode not in ("isolated", "saved", "desktop", "origin"):
             raise Refused("invalid")
@@ -1115,6 +1127,8 @@ class BoardChat:
                     self.job.external = reference
                     if mode == "origin":
                         self.attach_origin(self.job, link)
+                        if "proposalCard" in data:
+                            self.job.proposal_current = lambda: current(source, stamp)
                     elif mode == "desktop" and vendor == "claude" and self.flow:
                         self.job.resume_dir = self.flow.root
                     self.job.writing = self.writing

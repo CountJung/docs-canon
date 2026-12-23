@@ -553,6 +553,7 @@ def linked_conversation(browser, url, locale, link, info, proof, project):
     find("#message").fill("draft only")
     expect(find("#sendReason")).to_contain_text(first)
     hook("UserPromptSubmit","Message from the app")
+    find("#retryOrigin").click()
     expect(find("#chatLog .mine .messageText")).to_have_text("Message from the app",timeout=20000)
     expect(find("#appGuide")).to_be_hidden()
     expect(find("#sendReason")).not_to_contain_text(first)
@@ -572,20 +573,33 @@ def linked_conversation(browser, url, locale, link, info, proof, project):
         find("#chatProject").click()
     expect(find("#chatLog .answer")).to_contain_text("Answer from the app")
     expect(find("#message")).to_have_value("draft only")
-    find("#idleConfirmed").check()
+    expect(find("#send")).to_be_enabled()
+    dialogs=[]
+    def decline(dialog):
+        dialogs.append(dialog.message)
+        dialog.dismiss()
+    page.once("dialog",decline)
+    find("#send").click()
+    assert len(dialogs)==1 and "Claude" in dialogs[0] and ref[-8:] in dialogs[0]
+    expect(find("#message")).to_have_value("draft only")
     find("#creditsOff").check()
     find("#consent").check()
+    find("#idleConfirmed").check()
+    expect(find("#consent")).to_be_checked()
     expect(find("#send")).to_be_enabled()
     find("#message").fill("draft only")
     expect(find("#consent")).not_to_be_checked()
     expect(find("#creditsOff")).not_to_be_checked()
-    find("#creditsOff").check()
-    find("#consent").check()
+    expect(find("#send")).to_be_enabled()
+    page.once("dialog", lambda dialog:dialog.accept())
     # Simulate a rejected preflight locally. No send request leaves the browser.
     reply=ready.value.json()
     rejected=[]
     def reject_send(route):
         if route.request.post_data_json.get("action")=="send":
+            payload=route.request.post_data_json
+            assert payload["idleConfirmed"] and payload["creditsOff"] and payload["confirmed"]
+            assert payload["mode"]=="origin" and payload["vendor"]=="claude" and payload["origin"]
             rejected.append(True)
             route.fulfill(json=dict(reply,rev="changed",phase="error",error="stale",originIdle=False))
         else:
@@ -604,6 +618,7 @@ def linked_conversation(browser, url, locale, link, info, proof, project):
     expect(find("#consent")).not_to_be_checked()
     find("#talkMode").select_option("isolated")
     expect(find("#chatLog .mine")).to_have_count(0)
+    hook("Stop","Ready for answers","f"+ref[1:])
     assert not errors, errors
     page.close()
 
@@ -796,15 +811,87 @@ def suggested_replies(browser, url, locale, project):
     find = page.locator
     choice = find("#lanes .card-proposals button").filter(has_text="제목만 표시")
     expect(choice).to_be_visible()
-    choice.click()
+    page.set_viewport_size({"width":360,"height":800})
+    run=choice.locator(".answer-run")
+    expect(run).to_have_text("실행" if locale=="ko-KR" else "Run")
+    assert run.evaluate("el=>el.getBoundingClientRect().left>=el.previousElementSibling.getBoundingClientRect().right && el.getBoundingClientRect().right<=innerWidth")
+    run.click()
     expect(find("#chatModel")).to_be_enabled()
     expect(find("#chatHeading")).to_have_text("제안 메시지 확인" if locale=="ko-KR" else "Review suggestion")
     draft = find("#message")
     text = draft.input_value()
     assert "ASK-7" in text and "제목만 표시" in text and "전체 표시" not in text
-    expect(find("#send")).to_be_disabled()
+    expect(find("#talkMode")).to_be_visible()
+    expect(find("#talkMode")).to_have_value("origin")
+    expect(find("#vendor")).to_have_value("claude")
+    expect(find("#send")).to_be_enabled()
+    find("#talkMode").select_option("isolated")
+    expect(draft).to_have_value(text)
+    find("#talkMode").select_option("origin")
+    expect(draft).to_have_value(text)
+    expect(find("#send")).to_be_enabled()
+    page.once("dialog",lambda dialog:dialog.dismiss())
+    find("#send").click()
     find("#exitChat").click()
     assert not sent
+    page.set_viewport_size({"width":1366,"height":860})
+    find(".card").filter(has_text="ASK-7").click()
+    with page.expect_response(lambda r:r.url.endswith("/board-chat") and
+                              r.request.post_data_json.get("action")=="state" and
+                              r.request.post_data_json.get("mode")=="origin") as app_state:
+        find("#proposalChoices .answer-run").first.click()
+    connected=app_state.value.json()
+    expect(draft).to_be_visible()
+    expect(draft).to_have_value(re.compile("전체 표시"))
+    expect(find("#talkMode")).to_have_value("origin")
+    expect(find("#send")).to_be_enabled()
+    deliveries=[]
+    def capture_answer(route):
+        payload=route.request.post_data_json
+        if payload.get("action")=="send":
+            deliveries.append(payload)
+            if len(deliveries)==1:
+                route.fulfill(json=dict(connected, busy=True, phase="checking"))
+            else:
+                route.fulfill(json={"refused":"session"})
+        elif len(deliveries)==1 and payload.get("action")=="state":
+            route.fulfill(json={"refused":"stale"})
+        else:
+            route.fallback()
+    page.route("**/board-chat",capture_answer)
+    draft.fill(draft.input_value()+" OK")
+    page.once("dialog",lambda dialog:dialog.accept())
+    find("#send").click()
+    expect(find("#sessionStatus")).to_contain_text("바뀌" if locale=="ko-KR" else "changed")
+    expect(find("#send")).to_be_disabled()
+    assert len(deliveries)==1
+    answer=deliveries[0]
+    assert answer["mode"]=="origin" and answer["card"]=="board" and answer["proposalCard"] and answer["stamp"]
+    assert answer["vendor"]=="claude" and answer["origin"] and answer["idleConfirmed"] and answer["creditsOff"]
+    assert "전체 표시" in answer["message"] and "제목만 표시" not in answer["message"]
+    expect(draft).to_have_value(answer["message"])
+    page.unroute("**/board-chat",capture_answer)
+    find("#exitChat").click()
+    find("#proposalChoices .answer-run").last.click()
+    expect(find("#previousProposal")).to_be_visible()
+    expect(find("#previousProposal pre")).to_have_text(answer["message"])
+    expect(draft).to_have_value(re.compile("제목만 표시"))
+    assert " OK" not in draft.input_value()
+    expect(find("#send")).to_be_enabled()
+    page.route("**/board-chat",capture_answer)
+    draft.fill(draft.input_value()+" Second draft")
+    page.once("dialog",lambda dialog:dialog.accept())
+    find("#send").click()
+    expect(find("#sessionStatus")).to_contain_text("바뀌" if locale=="ko-KR" else "changed")
+    assert len(deliveries)==2
+    page.unroute("**/board-chat",capture_answer)
+    find("#exitChat").click()
+    find("#proposalChoices .answer-run").first.click()
+    expect(find("#previousProposal pre")).to_have_text(deliveries[1]["message"])
+    expect(draft).to_have_value(re.compile("전체 표시"))
+    assert "Second draft" not in draft.input_value()
+    find("#exitChat").click()
+    find("#close").click()
     find(".card").filter(has_text="UI-1").click()
     find("#chatCard").click()
     find("#chatModel").select_option("gpt-6.2-sol")
