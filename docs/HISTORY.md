@@ -2,6 +2,12 @@
 
 ## 다음 버전
 
+### SKILL-3 — 살아 있는 스킬 원칙 명시 · 2026-12-24 (완료)
+
+- 담당 · Claude
+- 변경 · [스킬 본문](../skills/docs-canon/SKILL.md) 앞부분에 작업에서 배운 것으로 도구·훅·규칙을 개선한다는 원칙을 적고 [자체 개선 절차](../skills/docs-canon/references/rules.md#docs-canon-자체-개선)에 연결했다. 훅은 만들고 시험하는 데까지만 스스로 하고 켤 때는 사용자 승인을 받는다.
+- 검증 · 기존 [훅 규칙](../skills/docs-canon/references/verification-policy.md#실제-검사)과 대조해 어긋나지 않음을 확인했다. Windows Python 3.13.5에서 전체 회귀 시험 372건과 문서 검사가 통과했다.
+
 ### QA-6 — 앱 안정성과 도구 활용 원칙 · 2026-12-24 (완료)
 
 - 담당 · Claude
