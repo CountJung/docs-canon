@@ -1,8 +1,8 @@
-# Version history
+# 변경 이력
 
-## Unreleased
+## 다음 버전
 
-[View open work](TODO.md)
+[남은 작업 보기](TODO.md) · [한국어 정리 전 이력 원문](https://github.com/CountJung/docs-canon/blob/07a467fd92cfc6411a9e71a4df12cb72154d5019/docs/HISTORY.md)
 
 ### SEC-3 — 받은 스킬의 악성 여부 검수 · 2026-12-23 (완료)
 
@@ -70,21 +70,21 @@
 
 ## v1.6.1
 
-Search community directories for ideas and install from the original publisher. For your own published skills on the two named SkillBooks, [verify a specific download](../skills/docs-canon/references/office.md#skillbook-게시본-확인) before reviewing the package. The [installation rules](../skills/docs-canon/SKILL.md#환경-구축과-설치-보안) cover script review, supplied checksums and signatures, and credential recovery.
+커뮤니티에서 후보를 찾고 원저작자의 공식 배포처에서 설치한다. 지정한 두 SkillBook에 직접 게시한 스킬은 [해당 버전의 내려받기 파일](../skills/docs-canon/references/office.md#skillbook-게시본-확인)을 확인한 뒤 검토한다. 외부 스크립트 검토, 제공된 체크섬과 서명 검증, 인증정보 복구는 [설치 규칙](../skills/docs-canon/SKILL.md#환경-구축과-설치-보안)을 따른다.
 
-### SEC-1 — Installation sources and package review · 2026-12-22 (Done)
+### SEC-1 — 설치 출처와 패키지 검토 · 2026-12-22 (완료)
 
-| ID | Verified by Codex |
+| ID | Codex 검증 결과 |
 | --- | --- |
-| SEC-1-1 | All 14 intake tests passed. Community results cannot be linked. The two published 1.3.8 downloads matched their respective catalog records. |
-| SEC-1-2 | Both the source and the shared installation passed 280 tests each. Korean and English board output matched across the four entry points. |
-| SEC-1-3 | Checked the package file list and version against the distribution source. Publication and download checks follow separately. |
+| SEC-1-1 | 외부 스킬 검토 시험 14건을 통과했다. 커뮤니티 검색 결과는 직접 연결할 수 없다. 두 게시처에서 받은 1.3.8 파일은 각각의 카탈로그 기록과 일치했다. |
+| SEC-1-2 | 저장소와 공용 설치본에서 각각 280건을 통과했다. 네 진입점의 한국어·영어 보드 출력이 언어별로 일치했다. |
+| SEC-1-3 | 배포 원본과 패키지 파일 목록 및 버전을 대조했다. 게시와 다운로드 확인은 별도 절차로 진행한다. |
 
 ## v1.6.0
 
-Keep conversations with each card, pass replies between agents and reconnect to a verified project session. Use the board for office work, choose a writing language separately from the display language and keep established project filenames.
+카드마다 대화를 보관하고 에이전트 간 응답을 전달하며 확인된 프로젝트 세션에 다시 연결할 수 있다. 사무 업무에도 칸반을 쓸 수 있다. 화면과 문서 작성 언어를 따로 선택하며 기존 프로젝트 파일 이름을 유지한다.
 
-[Release and hosted verification](https://github.com/CountJung/docs-canon/releases/tag/v1.6.0) · [Manual](../skills/docs-canon/README.md#160-달라진-점)
+[릴리즈와 GitHub 검증](https://github.com/CountJung/docs-canon/releases/tag/v1.6.0) · [사용법](../skills/docs-canon/README.md#160-달라진-점)
 
 ### REL-16 — 1.6.0 배포 준비 · 2026-12-22 (완료)
 
@@ -266,182 +266,182 @@ Keep conversations with each card, pass replies between agents and reconnect to 
 | 담당 | Codex |
 | 근거 | 기본 독립 대화와 선택한 저장 대화를 분리했다. 프로젝트·서비스·카드별 조회 범위, 이전 메모를 바꾼 뒤 재승인, 단계별 요약 전송을 검사했다. |
 
-### RELAY-1 — Ordered chat · 2026-12-22 (Done)
+### RELAY-1 — 순차 대화 · 2026-12-22 (완료)
 
-[Ordered relay](../skills/docs-canon/README.md#순차-자동-전달) collects text from 2–8 steps. The first reply went only to Claude. The final three greetings included one reported model ID and two explicitly requested IDs.
+[순차 자동 전달](../skills/docs-canon/README.md#순차-자동-전달)은 2~8단계의 응답을 누적한다. 첫 응답은 Claude에만 전달했다. 마지막 인사 세 건에는 모델이 보고한 ID 한 개와 직접 지정한 ID 두 개를 포함했다.
 
-| Field | Result |
+| 항목 | 결과 |
 | --- | --- |
-| Owner | Codex |
-| Evidence | Passed one live submission with four replies in order from Codex → Claude Code → Antigravity → Codex. Offline tests passed for cancellation, partial results, consent, sensitive text, model attribution and redraws. |
+| 담당 | Codex |
+| 근거 | 한 번의 실제 지시로 Codex → Claude Code → Antigravity → Codex 순서로 네 번 응답했다. 취소, 부분 결과, 동의, 민감한 문구, 모델 표시와 화면 갱신은 오프라인 시험을 통과했다. |
 
-### ARCHIVE-1 — Earlier completions and holds · 2026-12-22 (Done)
+### ARCHIVE-1 — 이전 완료와 장기 보류 · 2026-12-22 (완료)
 
-[Older cards](../skills/docs-canon/README.md#오래된-카드-찾기) stay searchable in separate sections for earlier completions and long-term holds. Dates and workflow states stay in the original documents.
+[오래된 카드](../skills/docs-canon/README.md#오래된-카드-찾기)는 이전 완료와 장기 보류로 구분해 검색할 수 있다. 날짜와 작업 상태는 원문에 유지한다.
 
-| Field | Result |
+| 항목 | 결과 |
 | --- | --- |
-| Owner | Codex |
-| Evidence | English and Korean Chromium checks passed for totals, expansion, search and opening a card. Regression tests passed for date boundaries and unknown dates. |
+| 담당 | Codex |
+| 근거 | 한국어와 영어 Chromium에서 합계, 펼치기, 검색과 카드 열기를 확인했다. 날짜 경계와 날짜 미상 사례도 회귀 시험을 통과했다. |
 
-### OFFICE-1 (Done)
+### OFFICE-1 — 사무 업무 시작 (완료)
 
-Start an [office workflow](../skills/docs-canon/references/office.md) in a document folder without Git. Accounting, reporting, legal, medical and general office work each start with four cards. The owner decides whether to approve the result. Tests cover all five workflows, existing files, translated views and unfinished prerequisites.
+Git이 없는 문서 폴더에서도 [사무 업무](../skills/docs-canon/references/office.md)를 시작한다. 회계, 보고, 법률, 의료, 일반 사무 모두 카드 네 개로 시작하며 담당자가 결과 승인 여부를 결정한다. 다섯 업무 유형과 기존 파일, 번역 보기, 미완료 선행 항목을 시험했다.
 
-### OFFICE-2 (Done)
+### OFFICE-2 — 사무 스킬 탐색과 연결 (완료)
 
-Find installed skills first. For missing capabilities, compare public directories locally. Review a standalone guide and its license before adding it to one project. A trial import of a public meeting guide found the same files on a second run and left them unchanged.
+설치된 스킬을 먼저 찾고 부족한 기능은 공개 목록에서 찾아 로컬에서 대조한다. 프로젝트에 추가하기 전에 독립 안내서와 라이선스를 검토한다. 공개 회의 안내서를 두 번 가져와 두 번째에는 같은 파일이 변경되지 않음을 확인했다.
 
-### OFFICE-3 (Done)
+### OFFICE-3 — 문서 작성 보조 (완료)
 
-Humanize is on by default for document prose. The board adds editing guidance to worker and report steps, leaving the selected task skill in place. A local Chromium check switched editing off and back on for an accounting card and a project card. No messages went to AI providers.
+문서 작성에 Humanize를 기본으로 사용한다. 선택한 업무 스킬을 유지하면서 작업과 보고 단계에 편집 지침을 더한다. 로컬 Chromium에서 회계 카드와 프로젝트 카드의 편집을 끄고 다시 켰다. AI 제공자에게 메시지를 보내지 않았다.
 
 ## v1.5.0
 
-Run a batch from the board or the command line. Review its scope, pause at a safe boundary or interrupt the current process, then inspect the checkpoint before resuming. The local journal upgrades separately from the skill. A new change request reopens the board without restarting paused work. At task intake, agents look for a relevant procedure and create a focused project skill if needed.
+보드와 명령줄에서 일괄 작업을 실행한다. 범위를 확인한 뒤 안전한 시점에 일시 중지하거나 현재 프로세스를 중단하고, 저장된 상태를 확인한 후 재개한다. 로컬 실행 이력은 스킬과 별도로 갱신한다. 새 변경 요청은 보드만 다시 열고 일시 중지한 작업은 그대로 둔다. 에이전트는 착수할 때 관련 절차를 찾아보고 필요하면 프로젝트 전용 스킬을 만든다.
 
-[Release and hosted verification](https://github.com/CountJung/docs-canon/releases/tag/v1.5.0) · [Usage and recovery](../skills/docs-canon/README.md#150-일괄-실행)
+[릴리즈와 GitHub 검증](https://github.com/CountJung/docs-canon/releases/tag/v1.5.0) · [사용법과 복구 절차](../skills/docs-canon/README.md#150-일괄-실행)
 
-The Windows package passed 211 regression tests with no skips. Browser checks ran on Chromium, Firefox and WebKit. Local project checks ran on the working board. Provider replies and limits were simulated. No subscription messages were sent.
+Windows 패키지 회귀 시험 211건을 생략 없이 통과했다. Chromium, Firefox, WebKit에서 브라우저 시험을 실행했고 실제 프로젝트 보드에서도 확인했다. 제공자 응답과 한도는 모의 시험했으며 구독 메시지를 보내지 않았다.
 
-### BATCH-1 — Select and order batches (Done)
+### BATCH-1 — 일괄 작업 선택과 순서 지정 (완료)
 
-- Owner: Maintainer
-- Evidence: Passed range, selection, custom task, duplicate ID, dependency and stale plan tests.
+- 담당 · 유지관리자
+- 근거 · 범위, 선택, 사용자 지정 작업, ID 중복, 선행 조건과 오래된 계획을 시험했다.
 
-### BATCH-2 — Pause and resume workflows (Done)
+### BATCH-2 — 협업 일시 중지와 재개 (완료)
 
-- Owner: Maintainer
-- Evidence: The local board paused after one of seven cards. Reload and explicit approval resumed the run to seven of seven. Child process interruption and stop passed in temporary projects.
+- 담당 · 유지관리자
+- 근거 · 로컬 보드에서 카드 7개 중 1개를 마친 뒤 일시 중지했다. 다시 불러와 명시적으로 승인한 후 7개를 모두 마쳤다. 임시 프로젝트에서 하위 프로세스 중단과 정지를 시험했다.
 
-### BATCH-3 — Preserve checkpoints across upgrades (Done)
+### BATCH-3 — 업그레이드 시 실행 상태 보존 (완료)
 
-- Owner: Maintainer
-- Evidence: Passed migration of a paused run, backup, rollback, incompatible database, stale writer and interrupted run tests.
+- 담당 · 유지관리자
+- 근거 · 일시 중지한 실행의 이전, 백업, 복원, 호환되지 않는 DB, 오래된 쓰기 요청과 실행 도중 중단을 시험했다.
 
-### BATCH-4 — Reuse collaboration steps (Done)
+### BATCH-4 — 협업 단계 재사용 (완료)
 
-- Owner: Maintainer
-- Evidence: Simulated plan, edit, review, rework, verification and approval produced the expected file. Project skill discovery passed.
+- 담당 · 유지관리자
+- 근거 · 계획, 편집, 검토, 재작업, 검증과 승인을 모의 실행해 예상 파일을 얻었다. 프로젝트 스킬도 찾을 수 있었다.
 
-### BATCH-5 — Check the project and preserve results (Done)
+### BATCH-5 — 프로젝트 확인과 결과 보존 (완료)
 
-- Owner: Maintainer
-- Evidence: Real local commands passed. A failed check, a changed output and uncertain finalization each prevented automatic continuation.
+- 담당 · 유지관리자
+- 근거 · 실제 로컬 명령이 통과했다. 확인 실패, 출력 변경, 최종 처리 결과가 불분명한 경우에는 자동 진행을 중단했다.
 
-### BATCH-6 — Enforce workflow limits (Done)
+### BATCH-6 — 실행 한도 적용 (완료)
 
-- Owner: Maintainer
-- Evidence: Call limits, simulated quota exhaustion, review stops, changed scope and independent work past a blocked card passed.
+- 담당 · 유지관리자
+- 근거 · 호출 한도, 모의 사용량 소진, 검토 중지, 범위 변경과 차단된 카드 뒤의 독립 작업을 시험했다.
 
-### BATCH-7 — Restore the board and verify the release path (Done)
+### BATCH-7 — 보드 복구와 배포 경로 확인 (완료)
 
-- Owner: Maintainer
-- Evidence: Browser restart, wide desktop layouts and CLI recovery passed. Clean profile checks now run the queue, restart and read the same run on each hosted OS.
+- 담당 · 유지관리자
+- 근거 · 브라우저 재시작, 넓은 데스크톱 화면과 명령줄 복구를 확인했다. 각 운영체제의 깨끗한 프로필에서 대기열을 실행하고 재시작한 뒤 같은 실행 기록을 읽는다.
 
 ## v1.4.7
 
-Choose a model on the card, then prepare a message or assign a workflow. Review the proposed files and recipients before execution. Switch between open windows without losing drafts. Dashboard counts follow the active filters. The skill now explains when to update an existing procedure or create a project skill.
+카드에서 모델을 선택해 메시지를 보내거나 협업을 지시한다. 실행 전에 대상 파일과 수신자를 확인하며 초안을 유지한 채 창을 전환한다. 현황판 합계에 현재 필터를 적용한다. 기존 절차를 갱신하거나 프로젝트 스킬을 새로 만드는 기준을 추가했다.
 
-[Release and verification results](https://github.com/CountJung/docs-canon/releases/tag/v1.4.7)
+[릴리즈와 검증 결과](https://github.com/CountJung/docs-canon/releases/tag/v1.4.7)
 
-The Windows package checks passed 186 tests. Local Chromium, Firefox and WebKit checks covered desktop and mobile widths, with English and Korean across the suite. Workflow replies were simulated. No subscription messages were sent.
+Windows 패키지 시험 186건을 통과했다. 로컬 Chromium, Firefox, WebKit에서 데스크톱과 모바일 너비, 영어와 한국어를 시험했다. 협업 응답은 모의 시험했고 구독 메시지를 보내지 않았다.
 
-### BOARD-4 — Route a card to the selected agent and model (Done)
+### BOARD-4 — 선택한 에이전트와 모델에 카드 전달 (완료)
 
-- Owner: Maintainer
-- Evidence: Card and model routing passed in both languages. A repeated handoff preserved the user’s notes and the workflow kept its first model after a template change.
+- 담당 · 유지관리자
+- 근거 · 두 언어에서 카드와 모델 전달을 확인했다. 반복 전달 후에도 사용자 메모를 보존했고 양식을 변경한 뒤에도 첫 모델을 유지했다.
 
-### FLOW-3 — Review the sharing scope before running a workflow (Done)
+### FLOW-3 — 실행 전 공유 범위 확인 (완료)
 
-- Owner: Maintainer
-- Evidence: Sharing checks passed. The execution button stayed disabled until all relevant confirmations were checked. Changing the scope invalidated approval. Stopping a tab during discovery prevented a late start.
+- 담당 · 유지관리자
+- 근거 · 공유 범위 확인을 통과했다. 필요한 항목을 모두 확인하기 전까지 실행 버튼을 비활성화했다. 범위를 바꾸면 승인이 무효가 되고 탐색 중 탭을 중지하면 뒤늦게 실행되지 않았다.
 
-### FLOW-4 — Make reference and editable files optional (Done)
+### FLOW-4 — 참고 파일과 수정 파일의 선택 허용 (완료)
 
-- Owner: Maintainer
-- Evidence: File scope tests passed. Local selection preserved explicit read access. Tests covered ignored or sensitive files, no match, a proposed new path, preview changes and reviewed edits before applying.
+- 담당 · 유지관리자
+- 근거 · 로컬에서 선택한 명시적 읽기 권한을 유지했다. 무시 대상과 민감한 파일, 일치 항목 없음, 새 경로 제안, 미리보기 변경, 적용 전 편집 검토를 시험했다.
 
-### BOARD-5 — Move and switch between open board windows (Done)
+### BOARD-5 — 열린 보드 창 이동과 전환 (완료)
 
-- Owner: Maintainer
-- Evidence: Pointer and keyboard movement, focus switching, minimization, Escape and isolated drafts passed. The narrow screen keeps model selection above the two actions.
-- Firefox initially pushed the actions below the viewport on tall cards. Scrolling inside the window kept both buttons fully visible in all three local browsers.
+- 담당 · 유지관리자
+- 근거 · 포인터와 키보드 이동, 포커스 전환, 최소화, Escape와 창별 초안을 확인했다. 좁은 화면에서는 두 동작 위에 모델 선택을 배치했다.
+- Firefox에서 긴 카드의 버튼이 화면 아래로 밀렸다. 창 내부 스크롤을 적용한 뒤 로컬 브라우저 세 종류에서 두 버튼이 모두 보였다.
 
-### SKILL-1 — Preserve reusable fixes in relevant skills (Done)
+### SKILL-1 — 반복해서 쓸 해결책을 관련 스킬에 반영 (완료)
 
-- Owner: Maintainer
-- Evidence: The document checks passed. The entry point and task checklist link to the existing skill update and new project skill procedure. Reviewed first discovery, duplicate, permission and repeat cases.
+- 담당 · 유지관리자
+- 근거 · 문서 검사를 통과했다. 진입점과 작업 확인 목록을 기존 스킬 갱신 및 프로젝트 스킬 생성 절차에 연결했다. 최초 발견, 중복, 권한과 반복 사례를 검토했다.
 
-### BOARD-6 — Match dashboard totals with the current lanes (Done)
+### BOARD-6 — 현재 열과 현황판 합계 일치 (완료)
 
-- Owner: Maintainer
-- Evidence: Browser count checks passed. The working project displayed 16 cards across two populated lanes during verification. Search, filtering, zero results and folded columns matched the dashboard.
+- 담당 · 유지관리자
+- 근거 · 브라우저에서 합계를 확인했다. 검증 당시 프로젝트에서 두 열에 카드 16개가 표시됐다. 검색, 필터, 결과 없음과 접은 열의 수치가 현황판과 일치했다.
 
-### REL-2 — Prepare the 1.4.7 release (Done)
+### REL-2 — 1.4.7 배포 준비 (완료)
 
-- Owner: Maintainer
-- Evidence: The Windows checkout and installed package each passed 186 tests. Codex, Claude Code and Antigravity started and reused the 1.4.7 board. After restarting the project board, Firefox kept the title and both actions in view when a long card scrolled to the bottom. Both actions kept the selected model. Execution remained disabled before sharing confirmation.
+- 담당 · 유지관리자
+- 근거 · Windows 저장소와 설치본이 각각 186건을 통과했다. Codex, Claude Code, Antigravity에서 1.4.7 보드를 시작하고 재사용했다. 보드를 재시작하고 Firefox에서 긴 카드의 끝까지 내려도 제목과 두 버튼이 보였다. 두 동작 모두 선택한 모델을 유지했고 공유 확인 전까지 실행 버튼은 비활성 상태였다.
 
 ## v1.4.6
 
-[Hosted verification](https://github.com/CountJung/docs-canon/actions/runs/50748196252) ran against package commit `296b933`. Chromium, Firefox and WebKit passed the browser checks. Provider replies were simulated. No subscription messages were sent.
+패키지 커밋 `296b933`으로 [GitHub 검증](https://github.com/CountJung/docs-canon/actions/runs/50748196252)을 실행했다. Chromium, Firefox, WebKit에서 통과했다. 제공자 응답은 모의 시험했고 구독 메시지를 보내지 않았다.
 
-### CI-1 — Test the release on GitHub Actions (Done)
+### CI-1 — GitHub Actions에서 배포 시험 (완료)
 
-- Owner: Maintainer
-- Evidence: All six jobs passed. Windows ran 180 tests twice. Both macOS and both Ubuntu jobs passed 177 tests per installation and skipped three Windows-only checks.
+- 담당 · 유지관리자
+- 근거 · 여섯 작업이 모두 통과했다. Windows는 180건을 두 번 실행했다. macOS 두 환경과 Ubuntu 두 환경은 설치마다 177건을 통과했고 Windows 전용 3건을 생략했다.
 
-### FLOW-1 — Stop a plan that needs user input (Done)
+### FLOW-1 — 사용자 판단이 필요한 계획 중지 (완료)
 
-- Owner: Maintainer
-- Evidence: Planner checks passed. The built-in docs-canon guidance stays in the assigned role. A blocked plan or a user decision stops execution before the worker runs.
+- 담당 · 유지관리자
+- 근거 · 계획 검사를 통과했다. 내장 docs-canon 지침을 지정한 역할에만 적용한다. 계획이 차단되거나 사용자 결정이 필요하면 작업자가 시작하기 전에 멈춘다.
 
-### FLOW-2 — Limit each step to its assigned materials (Done)
+### FLOW-2 — 단계별로 지정된 자료만 사용 (완료)
 
-- Owner: Maintainer
-- Evidence: Scope tests passed for read and edit access, review diffs and targeted rework. The preview freezes the selected recipients and attachments until you edit the plan.
+- 담당 · 유지관리자
+- 근거 · 읽기와 편집 권한, 검토용 변경 내역과 지정한 재작업 범위를 시험했다. 미리보기에서 확인한 수신자와 첨부 파일은 계획을 편집할 때까지 고정한다.
 
-### BOARD-1 — Select project files in the side panel (Done)
+### BOARD-1 — 오른쪽 패널에서 프로젝트 파일 선택 (완료)
 
-- Owner: Maintainer
-- Evidence: Tree, search, file preview and assignment checks passed. The browser excludes ignored files, sensitive paths and links that could lead outside the project.
+- 담당 · 유지관리자
+- 근거 · 트리, 검색, 파일 미리보기와 지정을 시험했다. 무시 대상, 민감한 경로와 프로젝트 밖을 가리킬 수 있는 링크는 브라우저에서 제외한다.
 
-### BOARD-2 — Review screenshots before sharing (Done)
+### BOARD-2 — 공유 전 스크린샷 검토 (완료)
 
-- Owner: Maintainer
-- Evidence: Paste, preview, redaction and recipient checks passed. Codex and Claude Code accept images. Antigravity uses text. The system screen picker requires manual permission.
+- 담당 · 유지관리자
+- 근거 · 붙여넣기, 미리보기, 가리기와 수신자 확인을 시험했다. Codex와 Claude Code는 이미지, Antigravity는 텍스트를 받는다. 시스템 화면 선택기는 직접 권한을 허용해야 한다.
 
-### BOARD-3 — Fold long card lists and workflow steps (Done)
+### BOARD-3 — 긴 카드 목록과 협업 단계 접기 (완료)
 
-- Owner: Maintainer
-- Evidence: Lane, checklist and middle-step controls passed browser checks. The local project board fit widths of 375, 768, 1280 and 1920 pixels.
+- 담당 · 유지관리자
+- 근거 · 열, 확인 목록과 중간 단계 조작을 시험했다. 로컬 프로젝트 보드는 375, 768, 1280, 1920픽셀 너비에 맞게 표시됐다.
 
-### QA-1 — Install and restart on macOS (Done)
+### QA-1 — macOS 설치와 재시작 (완료)
 
-- Owner: Maintainer
-- Evidence: Apple silicon and Intel jobs passed clean installation, unchanged reinstallation, shared skill links and board startup, reuse and shutdown. Multiline rules now use the environment in awk. The local server skips reverse DNS.
+- 담당 · 유지관리자
+- 근거 · Apple silicon과 Intel에서 최초 설치, 변경 없는 재설치, 공용 스킬 링크와 보드 시작·재사용·종료를 확인했다. awk는 환경변수로 여러 줄의 규칙을 읽는다. 로컬 서버는 역방향 DNS 조회를 생략한다.
 
-### QA-2 — Install and restart on Linux (Done)
+### QA-2 — Linux 설치와 재시작 (완료)
 
-- Owner: Maintainer
-- Evidence: Ubuntu 22.04 with Python 3.9 and Ubuntu 24.04 with Python 3.13 passed installation, reinstallation, shared skill links and the board lifecycle.
+- 담당 · 유지관리자
+- 근거 · Ubuntu 22.04와 Python 3.9, Ubuntu 24.04와 Python 3.13 두 조합에서 설치, 재설치, 공용 스킬 링크와 보드 동작을 확인했다.
 
-### REL-1 — Prepare the 1.4.6 release (Done)
+### REL-1 — 1.4.6 배포 준비 (완료)
 
-- Owner: Maintainer
-- Evidence: All 45 package files passed Git comparison. Local checks passed through the Codex, Claude Code and Antigravity entries. See the [release ZIP and checksum](https://github.com/CountJung/docs-canon/releases/tag/v1.4.6).
+- 담당 · 유지관리자
+- 근거 · 패키지 파일 45개가 Git과 일치했다. Codex, Claude Code, Antigravity 진입점의 로컬 검사를 통과했다. [배포 ZIP과 체크섬](https://github.com/CountJung/docs-canon/releases/tag/v1.4.6)에서 확인할 수 있다.
 
 ## v1.4.5
 
-The first GitHub release packages the existing docs-canon skill, checker and local board. Earlier feature notes are in the [skill manual](../skills/docs-canon/README.md).
+첫 GitHub 릴리즈는 기존 docs-canon 스킬, 검사기와 로컬 보드를 묶었다. 이전 기능 설명은 [스킬 사용법](../skills/docs-canon/README.md)에 있다.
 
-- Customize per-card planning, implementation, review, bounded rework and verification. Review the file diff before applying it.
-- Start from existing Markdown or initialize missing task documents. Keep task IDs across handoffs and translated documents.
-- Use English or Korean menus and request additional document languages.
+- 카드별 계획, 구현, 검토, 횟수를 제한한 재작업과 검증을 설정하고 적용 전에 파일 변경을 확인한다.
+- 기존 Markdown에서 시작하거나 없는 작업 문서를 초기화한다. 인계와 번역 과정에서 작업 ID를 유지한다.
+- 한국어와 영어 메뉴를 선택하고 추가 문서 언어를 요청한다.
 
-### PUB-1 — Public package validation (Done)
+### PUB-1 — 공개 패키지 검증 (완료)
 
-Packaging checks passed on Windows. A clean installation ran 158 tests without skips. A separate simulated English locale passed 99 checker and initialization tests. No live subscription messages were sent in these checks.
+Windows 패키지 검사를 통과했다. 깨끗한 환경에서 158건을 생략 없이 통과했다. 영어 로케일을 별도로 모의한 검사기 및 초기화 시험 99건을 통과했다. 실제 구독 메시지를 보내지 않았다.
 
-[GitHub releases and checksums](https://github.com/CountJung/docs-canon/releases) · [Release procedure](RELEASING.md)
+[GitHub 릴리즈와 체크섬](https://github.com/CountJung/docs-canon/releases) · [배포 절차](RELEASING.md)
