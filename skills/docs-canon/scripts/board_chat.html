@@ -984,6 +984,7 @@ async function request(action,extra={}){
    $("savedPreview").textContent=(fresh.prior||[]).map(t=>t.question+"\n"+t.answer).join("\n\n")||tr("전달할 이전 대화 없음","No prior turns to send");
   }
   if(fromApp()){
+   if(!fresh.error)window.updateQuickOrigin?.({...app,rev:fresh.rev,needsFirst:!fresh.turns.length&&!fresh.originIdle});
    if(action==="state"&&state&&state.rev===fresh.rev&&state.originIdle===fresh.originIdle&&!fresh.busy&&!state.busy&&state.phase===fresh.phase&&!fresh.error){
     timer=setTimeout(pollOrigin,12000);return
    }

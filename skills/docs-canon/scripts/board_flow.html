@@ -680,31 +680,48 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan,defaultModel})=>{
  // Keep selections in this tab only. A new card stamp always needs a new preview.
  const quickSelections=new Map();
  let launching=false,quickOrigin=null;
- function addOrigin(picker){
-  if(!quickOrigin)return;
-  const label=T("세션","Session")+" …"+quickOrigin.label+" · "+names.get(quickOrigin.vendor);
-  const option=new Option(label,"origin:"+quickOrigin.origin);
-  picker.add(option,1);
+ function targets(picker,task,models=false){
+  picker.replaceChildren();
+  if(quickOrigin&&!models){
+   const name=names.get(quickOrigin.vendor);
+   picker.append(new Option(name+T(" 세션 선택"," · Select session"),""),
+    new Option(name+" · …"+quickOrigin.label,"origin:"+quickOrigin.origin),
+    new Option(T("새 대화 · 모델 선택","New chat · Choose model"),"models"));
+  }else{
+   picker.append(new Option(T("모델 선택","Select model"),""));
+   if(quickOrigin)picker.append(new Option(T("연결된 세션으로 돌아가기","Back to linked session"),"sessions"));
+   for(const group of $("cardModel").querySelectorAll("optgroup"))picker.append(group.cloneNode(true));
+  }
+  picker.setAttribute("aria-label",picker.options[0].text+" · "+task);
  }
  window.updateQuickOrigin=link=>{
-  if(quickOrigin?.origin===link?.origin)return;
+  const same=quickOrigin?.origin===link?.origin;
+  if(same&&quickOrigin?.rev===link?.rev)return;
   quickOrigin=link;
+  if(!same){
+   for(const [key,item] of quickSelections)if(item.value.startsWith("origin:"))quickSelections.delete(key);
+  }
   for(const picker of document.querySelectorAll(".quick-line select")){
-   const selected=picker.value.startsWith("origin:");
-   picker.querySelector('option[value^="origin:"]')?.remove();
-   addOrigin(picker);
-   if(selected){picker.value="";picker.onchange()}
+   if(!same){
+    const model=picker.value&&!picker.value.startsWith("origin:")?picker.value:"";
+    targets(picker,picker.dataset.task,!!model);
+    if(model)picker.value=model;
+    else picker.onchange();
+   }else if(!picker.disabled&&picker.value.startsWith("origin:")){
+    // Renew only the selected preview. Previous confirmations never carry over.
+    picker.onchange();
+   }
   }
  };
  window.quickTask=(c,content,root)=>{
   if(!c.quickRun||c.group!=="ready")return content;
   const wrap=el("div","","quick-task"),line=el("div","","quick-line"),info=el("div","","quick-info");
   const id="worker-"+root.chatKey+"-"+c.chatKey;
-  const picker=$("cardModel").cloneNode(true);
-  picker.id=id;picker.value="";picker.dataset.worker=c.chatKey;
-  picker.options[0].text=T("실행 대상 선택","Select worker or session");
-  addOrigin(picker);
-  picker.setAttribute("aria-label",picker.options[0].text+" · "+c.id);
+  const picker=el("select");
+  picker.id=id;picker.dataset.worker=c.chatKey;picker.dataset.task=c.id;
+  const previous=quickSelections.get(c.chatKey);
+  const restore=previous?.stamp===c.chatStamp&&previous.id===id;
+  targets(picker,c.id,restore&&!previous.value.startsWith("origin:"));
   const start=btn(T("실행","Run"),null,id+"-run","primary");
   start.setAttribute("aria-label",start.textContent+" · "+c.id);
   const note=el("div");note.id=id+"-note";note.setAttribute("role","status");
@@ -716,7 +733,11 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan,defaultModel})=>{
   picker.onchange=async()=>{
    const attempt=++version;
    start.disabled=true;start.onclick=null;info.replaceChildren();note.className=note.textContent="";
-   quickSelections.delete(c.chatKey);
+   if(quickSelections.get(c.chatKey)?.id===id)quickSelections.delete(c.chatKey);
+   if(picker.value==="models"||picker.value==="sessions"){
+    targets(picker,c.id,picker.value==="models");
+    return;
+   }
    if(!picker.value)return;
    // A ready child may also appear in another lane. Retire its other preview and consent.
    for(const other of document.querySelectorAll(".quick-line select")){
@@ -774,13 +795,26 @@ window.connectBoardFlow?.(({post,linked,tr:T,names,readPlan,defaultModel})=>{
       const result=await api("start",{...request,key:v.key,confirmed:true,includedOnly:[vendor],creditsOff:!!credits?.checked,idleConfirmed:!!idle?.checked});
       run=result.run;badges();picker.value="";info.replaceChildren();note.textContent="";
       await open("status");
-     }catch(e){picker.value="";info.replaceChildren();problem(e)}
+     }catch(e){
+      if(attempt!==version||!wrap.isConnected)return;
+      if(session&&e.message==="not-idle"){picker.onchange();return}
+      picker.value="";info.replaceChildren();problem(e);
+     }
      finally{start.disabled=true;launching=picker.disabled=false;if(pending(run))poll()}
     };
-   }catch(e){if(attempt===version){quickSelections.delete(c.chatKey);picker.value="";problem(e)}}
+   }catch(e){
+    if(attempt!==version||!wrap.isConnected)return;
+    if(session&&e.message==="not-idle"){
+     note.textContent=quickOrigin.needsFirst?
+      T("앱에서 첫 메시지를 보내고 답변을 기다리세요.","Send a first message in the app and wait for the reply."):
+      T("앱의 답변을 기다리고 있습니다.","Waiting for the app reply.");
+     note.append(" ",btn(T("다시 확인","Check again"),()=>picker.onchange()));
+     return;
+    }
+    quickSelections.delete(c.chatKey);picker.value="";problem(e);
+   }
   };
-  const previous=quickSelections.get(c.chatKey);
-  if(previous?.stamp===c.chatStamp&&previous.id===id){picker.value=previous.value;queueMicrotask(()=>{if(picker.isConnected&&picker.value)picker.onchange()})}
+  if(restore){picker.value=previous.value;queueMicrotask(()=>{if(picker.isConnected&&picker.value)picker.onchange()})}
   return wrap;
  };
  async function open(which,selectedCard=null,target=null,text=""){

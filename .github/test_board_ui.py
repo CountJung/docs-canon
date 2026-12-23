@@ -597,8 +597,7 @@ def linked_conversation(browser, url, locale, link, info, proof, project):
     expect(find("#message")).to_have_value("draft only")
     expect(find("#consent")).not_to_be_checked()
     find("#exitChat").click()
-    quick_child(page,project,ref)
-    hook("UserPromptSubmit","New session","f"+ref[1:])
+    quick_child(page,project,ref,hook)
     find("#chatProject").click()
     expect(find("#chatLog .mine .messageText")).to_have_text("New session")
     expect(find("#message")).to_have_value("")
@@ -609,7 +608,7 @@ def linked_conversation(browser, url, locale, link, info, proof, project):
     page.close()
 
 
-def quick_child(page,project,reference):
+def quick_child(page,project,reference,hook):
     todo=project/"docs/TODO.md"
     original=todo.read_bytes()
     starts=[]
@@ -617,7 +616,8 @@ def quick_child(page,project,reference):
         payload=route.request.post_data_json
         if payload.get("action")=="flow-start":
             starts.append(payload)
-            route.fulfill(json={"refused":"busy"})
+            hook("UserPromptSubmit","Active just before starting")
+            route.fulfill(json={"refused":"not-idle"})
         else:
             route.fallback()
     page.route("**/board-flow",intercept)
@@ -628,6 +628,7 @@ def quick_child(page,project,reference):
 | ↳ 1.1 | In progress | RUN-4-1 | Branch | Inspect | Tests pass |
 | ↳ 1.1.1 | Ready | RUN-4-1-01 | Child | Inspect | Tests pass |
 | ↳ 1.1.2 | Waiting | RUN-4-1-02 | Waiting | Inspect | Tests pass |
+| 2 | Ready | RUN-5 | Independent | Inspect | Tests pass |
 """,encoding="utf8")
         page.evaluate("() => load(true)")
         zone=page.locator("#cards-active .quick-task")
@@ -637,19 +638,37 @@ def quick_child(page,project,reference):
         picker=zone.locator("select")
         option=picker.locator('option[value^="origin:"]')
         expect(option).to_contain_text(reference[-8:])
-        picker.select_option(option.get_attribute("value"))
+        expect(picker.locator("optgroup")).to_have_count(0)
+        expect(picker.locator("option").first).to_contain_text("Claude Code")
+        session=option.get_attribute("value")
         checks=zone.locator("input")
-        expect(checks).to_have_count(2)
         run=zone.locator(".quick-line button")
+        hook("UserPromptSubmit","Working in the app")
+        picker.select_option(session)
+        expect(zone.locator('[role="status"]')).to_contain_text(
+            re.compile("기다리고|Waiting for"),timeout=12000)
+        expect(picker).to_have_value(session)
+        expect(run).to_be_disabled()
+        expect(checks).to_have_count(0)
+        expect(zone.locator('[role="status"] button')).to_be_visible()
+        hook("Stop","Ready again")
+        page.evaluate("window.syncRoom()")
+        expect(checks).to_have_count(2,timeout=12000)
+        expect(picker).to_have_value(session)
         checks.first.check()
         expect(run).to_be_disabled()
         checks.last.check()
         expect(run).to_be_enabled()
-        other=page.locator("#cards-ready .quick-line select")
+        ready=page.locator("#cards-ready .quick-task")
+        other=ready.filter(has_text="RUN-4-1-01").locator(".quick-line select")
+        other.select_option("models")
         other.select_option("codex:default")
         expect(run).to_be_disabled()
         expect(checks).to_have_count(0)
-        picker.select_option(option.get_attribute("value"))
+        other.select_option("sessions")
+        expect(other.locator("optgroup")).to_have_count(0)
+        other.select_option(session)
+        picker.select_option(session)
         expect(other).to_have_value("")
         expect(run).to_be_disabled()
         checks.first.check()
@@ -659,12 +678,39 @@ def quick_child(page,project,reference):
         page.set_viewport_size({"width":360,"height":820})
         assert zone.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
         run.click()
-        expect(picker).to_have_value("")
+        expect(zone.locator('[role="status"] button')).to_be_visible(timeout=12000)
+        expect(picker).to_have_value(session)
+        expect(run).to_be_disabled()
+        expect(checks).to_have_count(0)
         payload,=starts
         assert reference not in str(payload) and payload["origin"] and payload["vendor"]=="claude"
         assert payload["creditsOff"] and payload["idleConfirmed"] and payload["quick"]
         assert payload["card"]==zone.locator(".task-row").get_attribute("data-flow")
         assert "RUN-4-1-01" in payload["task"] and payload["includedOnly"]==["claude"]
+        assert payload["config"]["nodes"][0]["model"]=="default"
+        zone.locator('[role="status"] button').click()
+        expect(zone.locator('[role="status"] button')).to_be_visible(timeout=12000)
+        hook("Stop","Ready after starting")
+        page.evaluate("window.syncRoom()")
+        expect(checks).to_have_count(2,timeout=12000)
+        expect(checks.first).not_to_be_checked()
+        expect(checks.last).not_to_be_checked()
+        another=ready.filter(has_text="RUN-5")
+        independent=another.locator(".quick-line select")
+        independent.select_option("models")
+        independent.select_option("claude:sonnet")
+        another.locator(".quick-info input").check()
+        checks.first.check()
+        checks.last.check()
+        expect(run).to_be_enabled()
+        hook("UserPromptSubmit","New session","f"+reference[1:])
+        page.evaluate("window.syncRoom()")
+        expect(picker).to_have_value("",timeout=12000)
+        expect(independent).to_have_value("claude:sonnet")
+        expect(another.locator(".quick-info input")).to_be_checked()
+        expect(checks).to_have_count(0)
+        expect(run).to_be_disabled()
+        assert len(starts)==1
     finally:
         page.unroute("**/board-flow",intercept)
         page.set_viewport_size({"width":1280,"height":900})
