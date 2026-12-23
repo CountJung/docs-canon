@@ -111,7 +111,7 @@ def resolve(root, args, api, *, files=None, control=False, report=None, warnings
         if len(paths)>1 and (not active or active(*paths)):
             issue = f"{key}: " + ", ".join(p.relative_to(root).as_posix() for p in paths)
             if report is not None:
-                report.append("같은 역할의 문서가 여러 개입니다. "+issue)
+                report.append(api["cli"]("같은 역할의 문서가 여러 개입니다. ", "Duplicate document roles. ")+issue)
             elif key in BOARD:
                 raise ValueError(f"Multiple {key} documents. Select --{key} explicitly. "+issue)
         path = paths[0] if paths else directory/names[0]
@@ -120,11 +120,11 @@ def resolve(root, args, api, *, files=None, control=False, report=None, warnings
         result[key] = path
         if (paths and warnings is not None and (not active or active(path)) and (key,path) not in declared
                 and path.name.casefold()==names[0].casefold() and path.name!=names[0]):
-            warnings.append(f"{path.relative_to(root)} → {names[0]} (대소문자 확인)")
+            warnings.append(f"{path.relative_to(root)} → {names[0]} " + api["cli"]("(대소문자 확인)", "(check case)"))
     return result
 
 
-def diagnostics(root, directory, files, active):
+def diagnostics(root, directory, files, active, cli):
     """Report nonstandard task names, respecting a project's declared task pattern."""
     issues = []
     tasks = directory/"tasks"
@@ -134,7 +134,7 @@ def diagnostics(root, directory, files, active):
         if p.parent == tasks and p.name not in ("README.md","TASK_TEMPLATE.md"):
             pattern = r"TASK-[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*-.+" if local else r"[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*"
             if (not re.fullmatch(pattern, p.stem) or not re.search(r"\d",p.stem)) and active(p):
-                issues.append(f"{p.relative_to(root)}: 작업 ID 파일명 확인")
+                issues.append(f"{p.relative_to(root)}: " + cli("작업 ID 파일명 확인", "Check the task ID in the filename"))
     return issues
 
 

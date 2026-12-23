@@ -34,6 +34,18 @@ class DoctorTests(unittest.TestCase):
                     doctor.check_package(self.root)
                 self.write(name)
 
+    def test_batch_reports_failure_and_skips(self):
+        def fail():
+            self.fail("expected failure")
+
+        def skip():
+            self.skipTest("expected skip")
+
+        count, skipped, passed, output = doctor.run_batch(
+            [unittest.FunctionTestCase(test) for test in (fail, skip)])
+        self.assertEqual((count, skipped, passed), (2, 1, False))
+        self.assertIn("expected failure", output)
+
     def test_no_tests_is_not_success(self):
         with contextlib.redirect_stdout(StringIO()), self.assertRaises(ValueError):
             doctor.run_tests(self.root)
@@ -74,7 +86,7 @@ class DoctorTests(unittest.TestCase):
     def test_optional_skills_do_not_run_project_commands(self):
         self.write(".agents/skills/graphify/SKILL.md")
         self.write("package.json", '{"scripts":{"test":"exit 1"}}')
-        with contextlib.redirect_stdout(StringIO()) as output:
+        with patch("check_docs.korean_console", return_value=True), contextlib.redirect_stdout(StringIO()) as output:
             doctor.optional_tools(self.root, self.root)
         self.assertIn("graphify — 스킬 파일 확인", output.getvalue())
         self.assertIn("unslop-anything — 미발견", output.getvalue())

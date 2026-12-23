@@ -10,8 +10,33 @@ from unittest.mock import patch
 from pathlib import Path
 import check_docs as check
 
+class ConsoleTests(unittest.TestCase):
+    def test_console_follows_system_display_language(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "docs").mkdir()
+            (root / "docs/TODO.md").write_text("# TODO", encoding="utf8")
+            (root / "AGENTS.md").write_text("[tasks](docs/TODO.md)", encoding="utf8")
+            self.addCleanup(check.korean_console.cache_clear)
+            for tag, summary, detail, notice in (
+                    ("ko-KR", "문서 형식", "새 완료", "자동 시작"),
+                    ("en-US", "Document format", "new completion", "Automatic start"),
+                    ("fr-FR", "Document format", "new completion", "Automatic start")):
+                check.korean_console.cache_clear()
+                with self.subTest(tag=tag), patch.object(check, "system_language", return_value=tag), \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(check.main([folder, "--closed-id", "DOC-7"]), 1)
+                    with patch.object(check, "board_option", return_value=True):
+                        self.assertEqual(check.main([folder, "--board", "ensure"]), 0)
+                    for expected in (summary, detail, notice, "DOC-7"):
+                        self.assertIn(expected, output.getvalue())
+
+
 class CheckerTests(unittest.TestCase):
     def setUp(self):
+        console = patch.object(check, "korean_console", return_value=True)
+        console.start()
+        self.addCleanup(console.stop)
         self.temp=tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name).resolve()
@@ -974,6 +999,131 @@ class CheckerTests(unittest.TestCase):
                 warning = "CARD-102: '낯선 상태'" if lang == "ko-KR" else "does not indicate readiness"
                 self.assertIn(warning,md)
                 self.assertIn(prefix + ": CARD-101",data["cards"][0]["instruction"])
+
+    def test_board_legacy_work_index(self):
+        self.kanban_fixture("| 진행 중 | DEV-7 | |\n| Ready | DEV-7-2 | |\n",
+                            """| 날짜 | 작업과 이유 | 확인 방법·결과 | 상세 정본 |
+|---|---|---|---|
+| 2024-01-03 | [DEV-7-1](#details) 저장 | 취소 확인 · DEV-99 | details |
+| 2024-01-02 | DEV-7-1 과거 | 통과 | details |
+| 2024-01-01 | DEV-7-2 재작업 | 통과 | details |
+| 2024-01-01 | DEV-7-3 검증 | 통과 | details |
+| 2024-01-01 | DEV-7-4 미완료 | 통과 | details |
+| 2024-01-01 | DEV-7-5 근거 없음 | — | details |
+| 2024-01-01 | DEV-7-6 취소 | 취소 | details |
+| 2024-02-30 | DEV-7-7 날짜 오류 | 통과 | details |
+| 2024-01-01 | 참고 DEV-7-8 | 통과 | details |
+| 2024-01-01 | DEV-7-9 | 보류 | details |
+| 2024-01-01 | DEV-7-12 | 실패 | details |
+| 2024-01-01 | DEV-7-13 | Failed | details |
+| 2024-01-01 | DEV-7-10/DEV-7-11 | 통과 | details |
+
+| ID | Codex 검증 결과 |
+|---|---|
+| DEV-88 | Pass |
+""", "| ID | 상태 |\n|---|---|\n| DEV-7-3 | 대기 |\n")
+        cards = {c["id"]:c for c in self.board_data()["cards"]}
+        self.assertEqual(set(cards), {"DEV-7", "DEV-7-1", "DEV-7-2", "DEV-7-3"})
+        self.assertEqual(cards["DEV-7-1"]["anchor"], "line-3")
+        self.assertEqual(cards["DEV-7-1"]["update"], "2024-01-03")
+        self.assertIn("취소 확인", cards["DEV-7-1"]["evidence"])
+        self.assertEqual(cards["DEV-7"]["childDone"], 1)
+        self.assertEqual(cards["DEV-7-3"]["source"], "pending")
+
+    def test_reopened_index_blocks_old_prerequisite_until_fresh_proof(self):
+        for columns, row in (("상태 | 날짜", "진행 중 | 2025-01-02"),
+                             ("Status | Date", "Reopened | 2025-01-02"),
+                             ("닫은 날 · 근거", "2025-01-02 · 재개"),
+                             ("닫은 날 · 근거", "2025-01-02 · 취소 · 사유 기록")):
+            with self.subTest(row=row):
+                sep = "|---" * (2 + columns.count("|")) + "|"
+                history = ("### A-1 first (Done)\n- 2025-01-01 · 통과\n\n"
+                           f"| ID | {columns} |\n{sep}\n| A-1 | {row} |\n")
+                self.kanban_fixture("| Ready | A-2 | A-1 |\n", history)
+                board = self.board_data()
+                self.assertEqual(board["verifiedDependencies"], [])
+                self.assertEqual([(c["id"], c["group"]) for c in board["cards"]], [("A-2", "waiting")])
+                self.write("docs/JOURNAL.md", history + "\n### 2025-01-03 — A-1 (Done)\n- 2025-01-03 · 통과\n")
+                self.assertEqual(self.board_data()["verifiedDependencies"], ["A-1"])
+
+    def test_history_reopening_and_combined_evidence(self):
+        self.kanban_fixture("", """### 2025-01-01 — A-1 first (Done)
+### 2025-01-01 — A-2 first (Done)
+### 2025-01-01 — A-3 first (Done)
+
+| ID | Status | Date |
+|---|---|---|
+| A-1 | 진행 중 | 2025-01-02 |
+| A-2 | Reopened | 2025-01-02 |
+
+| ID | 닫은 날 · 근거 |
+|---|---|
+| A-3 | 2025-01-02 · 취소 |
+| A-4 | 2025-01-02 |
+| A-5 | 2025-01-02 · 검증 실패 |
+| A-6 | 2025-01-02 · 미검증 |
+| A-7 | 2025-01-02 · 실패 0건, 통과 |
+""")
+        self.assertEqual([c["id"] for c in self.board_data()["cards"]], ["A-7"])
+
+    def test_dependency_flags_are_independent_of_console(self):
+        self.kanban_fixture("| Ready | T-1 | |\n| Ready | T-2 | T-1 |\n"
+                            "| Ready | T-3 | T-4 |\n| Ready | T-4 | T-3 |\n")
+        for ko in (False, True):
+            with patch.object(check, "korean_console", return_value=ko):
+                cards = {c["id"]: c for c in self.board_data()["cards"]}
+                self.assertTrue(cards["T-2"]["dependencyOnly"])
+                self.assertEqual(cards["T-3"]["group"], "waiting")
+                self.assertIn("선행 순환" if ko else "Cycle or dependency", self.run_check("--kanban")[1])
+                self.write("docs/STATUS.md", "x"*1100)
+                self.assertIn("현재 요약" if ko else "current summary", self.run_check("--status-kb","1")[1])
+
+    def test_board_index_section_dates(self):
+        history = """## 2025-12-01
+
+| 작업 및 검증 근거 | 결과 | 커밋 |
+|---|---|---|
+| [ABC-1](task.md) | Passed | 1234567 |
+
+## 2025-12-31 ~ 2026-01-04
+
+| 날짜 | 작업 및 검증 근거 | 결과 |
+|---|---|---|
+| 01-02 | ABC-2 | Passed |
+| 12-30 | ABC-3 | Passed |
+
+## Notes
+
+| 날짜 | 작업 및 검증 근거 | 결과 |
+|---|---|---|
+| 01-02 | ABC-4 | Passed |
+"""
+        self.assertEqual([(key, date) for key, date, *_ in check.history_table_entries(history.splitlines())],
+                         [("ABC-1", "2025-12-01"), ("ABC-2", "2026-01-02")])
+
+    def test_board_terminal_table_and_heading_precedence(self):
+        history = """| ID | Status | Title | Date |
+|---|---|---|---|
+| A-1 | Done | Duplicate | 2026-01-02 |
+| A-2 | Cancelled | Withdrawn | 2026-01-02 |
+| A-3 | ✅ | Delivered | 2026-01-02 |
+| A-4 | Completed | Task | 2026-01-02 |
+| A-5 | Active | Open | 2026-01-02 |
+| A-6 | Done | Task | 2026-01-02 |
+
+### 2026-01-02 — A-1 detail (Done)
+### 2026-01-01 — A-2 detail (Done)
+### 2026-01-01 — A-3 detail (Cancelled)
+### A-4 detail (Cancelled)
+### 2026-01-02 — A-6 detail (Cancelled)
+"""
+        self.kanban_fixture("", history)
+        cards = {c["id"]:c for c in self.board_data()["cards"]}
+        self.assertEqual(set(cards), {"A-1","A-3"})
+        self.assertIn("detail", cards["A-1"]["title"])
+        self.assertEqual(cards["A-3"]["title"], "Delivered")
+        self.assertNotEqual(check.task_signature(history,"history"),
+                            check.task_signature(history.replace("A-3 | ✅","A-3 | Active"),"history"))
 
     def test_board_tree_history_and_markdown(self):
         self.write("docs/TODO.md", """| 순서 | 상태 | ID | 할 일 |

@@ -8,21 +8,26 @@ param(
     [string]$ProfileRoot = [Environment]::GetFolderPath('UserProfile')
 )
 $ErrorActionPreference = 'Stop'
+$useKorean = (Get-UICulture).TwoLetterISOLanguageName -eq 'ko'
+function Get-InstallMessage([string]$Korean, [string]$English) {
+    if ($useKorean) { return $Korean }
+    return $English
+}
 
 $source = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 if ($Doctor -and ($InstallTools -or $EnableGlobalRules)) {
-    throw '-Doctor는 설치나 지침 변경과 함께 사용할 수 없습니다.'
+    throw (Get-InstallMessage '-Doctor는 설치나 지침 변경과 함께 사용할 수 없습니다.' '-Doctor cannot be combined with installation or global rule changes.')
 }
 foreach ($name in 'SKILL.md', 'scripts\doctor.py', 'scripts\check_docs.py', 'scripts\board_chat.py', 'scripts\claude_statusline.py', 'scripts\board_chat.html', 'scripts\test_board_chat.py', 'scripts\init_project.py', 'scripts\test_init_project.py', 'scripts\board_flow.py', 'scripts\board_flow.html', 'scripts\test_board_flow.py', 'scripts\board_queue.py', 'scripts\queue_cli.py', 'scripts\queue_store.py', 'scripts\board_queue.html', 'scripts\test_board_queue.py', 'scripts\skill_intake.py', 'scripts\test_skill_intake.py', 'scripts\skill_review.py', 'scripts\test_skill_review.py', 'references\office.md', 'references\office\office-accounting.md', 'references\office\office-general.md', 'references\office\office-legal.md', 'references\office\office-medical.md', 'references\office\office-reporting.md') {
     $file = Get-Item -LiteralPath (Join-Path $source $name) -ErrorAction SilentlyContinue
     if (-not $file -or $file.PSIsContainer -or -not $file.Length) {
-        throw "스킬 패키지가 불완전합니다. 누락 파일 — $name"
+        throw (Get-InstallMessage "스킬 패키지가 불완전합니다. 누락 파일 — $name" "Incomplete skill package. Missing file — $name")
     }
 }
 
 $profilePath = [IO.Path]::GetFullPath($ProfileRoot).TrimEnd('\')
 if (-not (Test-Path -LiteralPath $profilePath -PathType Container)) {
-    throw "사용자 프로필 폴더가 없습니다: $profilePath"
+    throw (Get-InstallMessage "사용자 프로필 폴더가 없습니다: $profilePath" "Profile folder not found — $profilePath")
 }
 $target = Join-Path $profilePath '.claude\skills\docs-canon'
 $codex = Join-Path $profilePath '.agents\skills\docs-canon'
@@ -79,13 +84,13 @@ function Invoke-DocsDoctor([string]$folder, [string[]]$options) {
     }
     $output | ForEach-Object { Write-Host $_ }
     if ($code -ne 0 -or -not $output.Count -or -not $output[-1].StartsWith($mark)) {
-        throw 'docs-canon 검증 실패 또는 완료 신호 누락. 패키지와 위의 오류를 확인하세요.'
+        throw (Get-InstallMessage 'docs-canon 검증 실패 또는 완료 신호 누락. 패키지와 위의 오류를 확인하세요.' 'Verification failed or the completion marker is missing. Check the package and errors above.')
     }
 }
 
 $projectArgs = @()
 if ($Project) {
-    if (-not (Test-Path -LiteralPath $Project -PathType Container)) { throw '프로젝트 폴더가 없습니다.' }
+    if (-not (Test-Path -LiteralPath $Project -PathType Container)) { throw (Get-InstallMessage '프로젝트 폴더가 없습니다.' 'Project folder not found.') }
     $projectArgs = @('--project', (Resolve-Path -LiteralPath $Project).Path)
 }
 $python = Find-DocsPython
@@ -93,25 +98,25 @@ $missing = @()
 if (-not $python) { $missing += 'Python.Python.3.13' }
 if (-not (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue)) { $missing += 'Git.Git' }
 if ($missing.Count) {
-    Write-Host 'Python 3.9 이상과 Git이 필요합니다. 아래에서 누락된 도구를 설치하고 새 터미널에서 재실행하세요.'
+    Write-Host (Get-InstallMessage 'Python 3.9 이상과 Git이 필요합니다. 아래에서 누락된 도구를 설치하고 새 터미널에서 재실행하세요.' 'Python 3.9+ and Git are required. Install the missing tools below and retry in a new terminal.')
     foreach ($id in $missing) { Write-Host "winget install --exact --id $id --source winget" }
     if ($InstallTools) {
         if (-not (Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue)) {
-            throw 'WinGet이 없습니다. python.org 또는 git-scm.com의 설치본을 사용하세요.'
+            throw (Get-InstallMessage 'WinGet이 없습니다. python.org 또는 git-scm.com의 설치본을 사용하세요.' 'WinGet is unavailable. Use the installer from python.org or git-scm.com.')
         }
         foreach ($id in $missing) {
             & winget.exe install --exact --id $id --source winget
-            if ($LASTEXITCODE -ne 0) { throw "$id 설치가 완료되지 않았습니다." }
+            if ($LASTEXITCODE -ne 0) { throw (Get-InstallMessage "$id 설치가 완료되지 않았습니다." "Installation of $id did not finish.") }
         }
         $python = Find-DocsPython
     } elseif (-not $Doctor) {
-        throw '도구 설치를 원하면 -InstallTools를 지정하세요. 스킬 설치를 중단합니다.'
+        throw (Get-InstallMessage '도구 설치를 원하면 -InstallTools를 지정하세요. 스킬 설치를 중단합니다.' 'Specify -InstallTools to install missing tools. Skill installation stopped.')
     }
     if (-not $python -or ($InstallTools -and -not (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue))) {
-        throw '도구 설치와 PATH를 확인하고 새 터미널에서 다시 실행하세요.'
+        throw (Get-InstallMessage '도구 설치와 PATH를 확인하고 새 터미널에서 다시 실행하세요.' 'Check the tools and PATH, then retry in a new terminal.')
     }
 }
-Write-Host "선택한 Python — $($python.Path) $($python.Prefix)"
+Write-Host (Get-InstallMessage "선택한 Python — $($python.Path) $($python.Prefix)" "Selected Python — $($python.Path) $($python.Prefix)")
 if ($Doctor) {
     $options = @()
     if ($source -ieq $target) { $options = @('--adapter', $codex) }
@@ -123,7 +128,7 @@ Invoke-DocsDoctor $source @('--preflight')
 function New-BackupPath([string]$path) {
     $resolvedPath = [IO.Path]::GetFullPath($path)
     if (-not $resolvedPath.StartsWith($profilePath + '\', [StringComparison]::OrdinalIgnoreCase)) {
-        throw "프로필 밖의 항목은 이동하지 않습니다: $resolvedPath"
+        throw (Get-InstallMessage "프로필 밖의 항목은 이동하지 않습니다: $resolvedPath" "Cannot move items outside the profile — $resolvedPath")
     }
     $relativePath = $resolvedPath.Substring($profilePath.Length + 1)
     $backup = Join-Path $backupRoot $relativePath
@@ -142,7 +147,7 @@ function Exists-Path([string]$path) {
 function Backup-Existing([string]$path) {
     $backup = New-BackupPath $path
     Move-Item -LiteralPath $path -Destination $backup -ErrorAction Stop
-    Write-Host "기존 항목 보존: $backup"
+    Write-Host (Get-InstallMessage "기존 항목 보존: $backup" "Previous item saved at $backup")
 }
 function Ensure-Parent([string]$path) {
     $parent = Split-Path -Parent $path
@@ -180,7 +185,7 @@ Ensure-Parent $codex
 
 if ($source.TrimEnd('\') -ine $target.TrimEnd('\')) {
     if ((Exists-Path $target) -and (Same-Directory $source $target)) {
-        Write-Host "스킬 원본과 설치본 일치 (재설치 생략): $target"
+        Write-Host (Get-InstallMessage "스킬 원본과 설치본 일치 (재설치 생략): $target" "Skill already up to date — $target")
     } else {
         if (Exists-Path $target) { Backup-Existing $target }
         foreach ($file in (Get-SkillFiles $source)) {
@@ -188,10 +193,10 @@ if ($source.TrimEnd('\') -ine $target.TrimEnd('\')) {
             Ensure-Parent $destination
             Copy-Item -LiteralPath $file.FullName -Destination $destination -ErrorAction Stop
         }
-        Write-Host "스킬 전역 설치: $target"
+        Write-Host (Get-InstallMessage "스킬 전역 설치: $target" "Skill installed globally at $target")
     }
 } else {
-    Write-Host "이미 전역 원본에서 실행 중: $target"
+    Write-Host (Get-InstallMessage "이미 전역 원본에서 실행 중: $target" "Already running from the global installation at $target")
 }
 
 $adapterSkill = @"
@@ -228,12 +233,12 @@ if ($matchesAdapter) {
     }
 }
 if ($matchesAdapter) {
-    Write-Host "Codex 어댑터 변경 없음: $codex"
+    Write-Host (Get-InstallMessage "Codex 어댑터 변경 없음: $codex" "Codex adapter unchanged — $codex")
 } else {
     if (Exists-Path $codex) {
         $adapterBackup = New-BackupPath $codex
         Move-Item -LiteralPath $codex -Destination $adapterBackup -ErrorAction Stop
-        Write-Host "기존 어댑터 보존: $adapterBackup"
+        Write-Host (Get-InstallMessage "기존 어댑터 보존: $adapterBackup" "Previous adapter saved at $adapterBackup")
         # 정본을 가리키는 기존 정션만 새 어댑터에 그대로 옮긴다.
         if (($existingAdapter.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
             foreach ($part in 'references', 'assets') {
@@ -252,10 +257,10 @@ if ($matchesAdapter) {
         Ensure-Parent $adapterPath
         [IO.File]::WriteAllText($adapterPath, $adapterFiles[$name], [Text.UTF8Encoding]::new($false))
     }
-    Write-Host "Codex 어댑터 설치: $codex -> $target"
+    Write-Host (Get-InstallMessage "Codex 어댑터 설치: $codex -> $target" "Codex adapter installed — $codex -> $target")
 }
 
-Write-Host '스킬 파일 배치 완료. 설치한 문서 검사기와 회귀 시험을 확인합니다.'
+Write-Host (Get-InstallMessage '스킬 파일 배치 완료. 설치한 문서 검사기와 회귀 시험을 확인합니다.' 'Skill files installed. Checking the document checker and running regression tests.')
 Invoke-DocsDoctor $target @('--adapter', $codex)
 
 if ($EnableGlobalRules) {
@@ -282,7 +287,7 @@ if ($EnableGlobalRules) {
         if ((($a -ge 0) -xor ($b -ge 0)) -or ($a -ge 0 -and $b -lt $a) -or
             $old.LastIndexOf($start, [StringComparison]::Ordinal) -ne $a -or
             $old.LastIndexOf($end, [StringComparison]::Ordinal) -ne $b) {
-            throw "전역 지침 마커가 불완전하여 수정하지 않습니다: $path"
+            throw (Get-InstallMessage "전역 지침 마커가 불완전하여 수정하지 않습니다: $path" "Incomplete global rule markers. File unchanged — $path")
         }
         if ($a -ge 0) {
             $updated = $old.Substring(0, $a) + $block + $old.Substring($b + $end.Length)
@@ -292,16 +297,16 @@ if ($EnableGlobalRules) {
             $updated = $old.TrimEnd("`r", "`n") + $line + $line + $block + $line
         }
         if ($old -ceq $updated) {
-            Write-Host "전역 지침 변경 없음: $path"
+            Write-Host (Get-InstallMessage "전역 지침 변경 없음: $path" "Global rules unchanged — $path")
             return
         }
         if (Test-Path -LiteralPath $path -PathType Leaf) {
             $backup = New-BackupPath $path
             Copy-Item -LiteralPath $path -Destination $backup -ErrorAction Stop
-            Write-Host "전역 지침 백업: $backup"
+            Write-Host (Get-InstallMessage "전역 지침 백업: $backup" "Global rules backed up at $backup")
         }
         [IO.File]::WriteAllText($path, $updated, [Text.UTF8Encoding]::new($false))
-        Write-Host "전역 지침 적용: $path"
+        Write-Host (Get-InstallMessage "전역 지침 적용: $path" "Global rules updated — $path")
     }
 
     Set-RuleBlock (Join-Path $profilePath '.claude\CLAUDE.md')
@@ -309,4 +314,4 @@ if ($EnableGlobalRules) {
     Set-RuleBlock (Join-Path $profilePath '.gemini\GEMINI.md')
 }
 
-Write-Host '설치 완료. 새 Claude Code / Codex / Gemini 세션에서 docs-canon 스킬을 확인하세요.'
+Write-Host (Get-InstallMessage '설치 완료. 새 Claude Code / Codex / Gemini 세션에서 docs-canon 스킬을 확인하세요.' 'Installation complete. Check docs-canon in a new Claude Code, Codex or Gemini session.')

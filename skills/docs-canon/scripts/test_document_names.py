@@ -67,8 +67,8 @@ class CanonicalNames(unittest.TestCase):
         self.check("--init")
         self.assertIn("](status.md)",docs.read(self.root/"docs/TODO.md"))
         report = self.check("--names",status=1)
-        self.assertIn("대소문자", report)
-        self.assertIn("작업 ID", report)
+        self.assertIn(docs.cli("대소문자", "check case"), report)
+        self.assertIn(docs.cli("작업 ID", "task ID"), report)
         self.assertIn("JOURNAL.md",report)
 
     def paths(self, control=False):

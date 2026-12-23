@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from datetime import date as calendar_date
 from functools import lru_cache
 from itertools import islice
 from pathlib import Path
@@ -172,7 +173,7 @@ def link_errors(files):
             if not p.exists():
                 found.append((f,d,p))
             elif actual := case_mismatch(f,d):
-                found.append((f,f"{d} (대소문자 불일치, 실제 {actual})",p))
+                found.append((f,cli(f"{d} (대소문자 불일치, 실제 {actual})", f"{d} (case mismatch, actual path {actual})"),p))
     return found
 
 def slug(text):
@@ -249,10 +250,15 @@ def kanban_issues(root, todo, pending, histories, verified=None):
         others = {}
         collect_cards("pending", read(pending), others, [])
         waiting = set(waiting) | {c["id"] for c in others.values()}
-    history = {}
+    history, withdrawals = {}, {}
     for path in histories:
         if path.is_file():
-            for key, block in records(read(path), history=True, keep_closure_headings=True).items():
+            text = read(path)
+            # A reopened task can block a dependency. Display-only rows cannot release it.
+            for key, stamp, state, *_ in history_table_entries(visible(text).splitlines()):
+                if state != "done":
+                    withdrawals.setdefault(key, []).append((stamp, False))
+            for key, block in records(text, history=True, keep_closure_headings=True).items():
                 history.setdefault(key, []).extend(["", *block])
     for card in todo_cards.values():
         key = card["id"]
@@ -272,7 +278,7 @@ def kanban_issues(root, todo, pending, histories, verified=None):
         r"(?:^|[·|])\s*(?:[-*]\s*)?(?:상태\s*[:=]\s*)?(?:취소|cancell?ed)\s*(?:$|[·|:])", re.I)
     known = set(history) | set(waiting) | set(graph)
     def has_closure(block, key):
-        outcomes = []
+        outcomes = list(withdrawals.get(key, ()))
         date = ""
         for line in block:
             if not line:
@@ -342,12 +348,12 @@ def priority_ranks(lines, rows):
 
 def updated_todo_issues(root, path, expected_ids, *, waiting=False):
     if not path.is_file():
-        return [f"TODO 파일 없음: {path}"]
+        return [cli(f"TODO 파일 없음: {path}", f"TODO file missing: {path}")]
     label = rel(path, root)
     lines = visible(read(path)).splitlines()
     rows, end = work_table(lines)
     if not rows:
-        return [f"{label}: ID 열이 있는 상단 작업 표 없음"]
+        return [cli(f"{label}: ID 열이 있는 상단 작업 표 없음", f"{label}: No task table with an ID column")]
     locations = anchor_locations(lines)
     issues, expected = [], []
     for name in expected_ids:
@@ -362,12 +368,13 @@ def updated_todo_issues(root, path, expected_ids, *, waiting=False):
     if waiting:
         for key, count in Counter(k for _, k, _ in rows if k).items():
             if count > 1 and key in expected:
-                issues.append(f"{label}: 대기 ID 중복 {key}")
+                issues.append(cli(f"{label}: 대기 ID 중복 {key}", f"{label}: Duplicate waiting ID {key}"))
     ranks = {} if waiting else priority_ranks(lines, rows)
     if ranks:
         order = [ranks[key] for _, key, _ in rows]
         if order != sorted(order):
-            issues.append(f"{label}: 상위 작업의 우선순위 순서 확인 (P0 → P1 → P2 → P3 → 미지정)")
+            issues.append(cli(f"{label}: 상위 작업의 우선순위 순서 확인 (P0 → P1 → P2 → P3 → 미지정)",
+                              f"{label}: Check parent priority order (P0 → P1 → P2 → P3 → unspecified)"))
         # Check the head of each touched priority, retaining unchanged sibling blocks.
         wanted = Counter(ranks.get(key) for key in expected)
         checked = []
@@ -391,7 +398,8 @@ def updated_todo_issues(root, path, expected_ids, *, waiting=False):
             if len(targets) == 1 and targets[0] >= end and pattern.search(lines[targets[0]]):
                 break
         else:
-            issues.append(f"{label}:{pos + 1}: {key} 갱신 행과 같은 ID의 하단 상세 링크 확인")
+            issues.append(cli(f"{label}:{pos + 1}: {key} 갱신 행과 같은 ID의 하단 상세 링크 확인",
+                              f"{label}:{pos + 1}: {key} Check the detail link for this ID"))
     return issues
 
 
@@ -522,6 +530,12 @@ def evidence(block):
         r"\d{4}-\d\d-\d\d|검증|통과|근거|시험|확인|테스트|취소|중단|PASS|FAIL|cancelled|[0-9a-f]{7,40}|\]\(", s, re.I)}
 
 
+def negative_evidence(line):
+    line = re.sub(r"(?:실패|FAIL(?:ED)?)\s*[:=]?\s*0(?!\d)\s*건?|(?<!\d)0\s*건?\s*실패", "", line, flags=re.I)
+    return bool(re.search(r"미\s*(?:통과|검증|확인|실행|완료)|실패|불합격|예정|보류|대기|"
+                 r"통과하지\s*(?:못|않)|\bFAIL(?:ED)?\b|NOT\s+(?:RUN|PASS)|취소\s*(?:요청|검토)", line, re.I))
+
+
 def closure_evidence(line, key, known=()):
     # 다른 업무의 링크와 미실시·미통과 문구는 현재 ID의 검증 결과가 아니다.
     def mark_reference(match):
@@ -545,9 +559,7 @@ def closure_evidence(line, key, known=()):
                    if valid_dependency(token))
     if ids and key not in ids:
         return False
-    line = re.sub(r"(?:실패|FAIL(?:ED)?)\s*[:=]?\s*0(?!\d)\s*건?|(?<!\d)0\s*건?\s*실패", "", line, flags=re.I)
-    if re.search(r"미\s*(?:통과|검증|확인|실행|완료)|실패|불합격|예정|보류|대기|"
-                 r"통과하지\s*(?:못|않)|\bFAIL(?:ED)?\b|NOT\s+(?:RUN|PASS)|취소\s*(?:요청|검토)", line, re.I):
+    if negative_evidence(line):
         return False
     return bool(re.search(r"통과|성공|검증 완료|확인 완료|검증함|확인함|\bPASS(?:ED)?\b|"
                           r"취소(?!\s*(?:버튼|단추|동작|기능))|cancelled|canceled|"
@@ -589,16 +601,18 @@ def transition_issues(root, todo, pending, histories, paths, updated, closed):
                 ancestors.pop()
             if checking_todo or key in focus:
                 if key in seen:
-                    errors.append(f"{rel(todo,root)}:{pos+1} 열린 ID 중복 {key}")
+                    errors.append(cli(f"{rel(todo,root)}:{pos+1} 열린 ID 중복 {key}",
+                                      f"{rel(todo,root)}:{pos+1} Duplicate open ID {key}"))
                 if parent and not ancestors:
-                    report(key, f"부모 {parent} 바로 아래에 하위 행 배치 확인")
+                    report(key, cli(f"부모 {parent} 바로 아래에 하위 행 배치 확인", f"Place the child immediately under {parent}"))
             seen.add(key)
             ancestors.append(key)
 
     if paths is not None and not (focus or closing or paths.intersection([todo, pending, *histories])):
         return errors, warnings
     if closing and not base:
-        warnings.append("HEAD가 없어 이전 회차와 대조하지 못함. 새 근거를 수동 확인")
+        warnings.append(cli("HEAD가 없어 이전 회차와 대조하지 못함. 새 근거를 수동 확인",
+                            "No HEAD to compare. Verify new evidence manually."))
     old_text = previous(todo)
     before = {k for _, k, _ in work_table(visible(old_text).splitlines())[0] if k}
     wait, old_wait = records(current(pending)), records(previous(pending))
@@ -612,22 +626,25 @@ def transition_issues(root, todo, pending, histories, paths, updated, closed):
 
     for path in histories:
         if not path.is_file() and (paths is None or path in paths) and previous(path):
-            warnings.append(f"{rel(path,root)} 이력 파일 삭제. 이전 ID·근거 이관 확인")
+            warnings.append(cli(f"{rel(path,root)} 이력 파일 삭제. 이전 ID·근거 이관 확인",
+                                f"History file removed — {rel(path,root)}. Check ID and evidence transfers."))
     for key in sorted(active & wait.keys()):
         if paths is not None and not checking_todo and pending not in paths and key not in focus:
             continue
         left, right = scope_keys(current_all.get(key, [])), scope_keys(wait[key])
         if not left or not right or left & right:
-            report(key, "TODO와 PENDING 중복 확인. 분리된 범위는 서로 다른 범위키로 표시")
+            report(key, cli("TODO와 PENDING 중복 확인. 분리된 범위는 서로 다른 범위키로 표시",
+                            "Duplicate in TODO and PENDING. Give separate scopes distinct keys."))
     for key in sorted((active - before) | (focus - before)):
         if key not in old_history and key not in old_wait:
             continue
         body = details.get(key, [])
         if not any(re.search(r"재개|복귀|재점검|재검증|재작업|reopen|resume", s, re.I) for s in body):
-            report(key, "재개 사유·다음 행동·담당·완료 조건을 상세에서 확인")
+            report(key, cli("재개 사유·다음 행동·담당·완료 조건을 상세에서 확인",
+                            "Check the reason for reopening, next action, owner and completion criteria"))
     for key in sorted((before | closing) - active):
         if key in details:
-            report(key, "상단에서 제거한 TODO의 하단 상세가 남아 있음")
+            report(key, cli("상단에서 제거한 TODO의 하단 상세가 남아 있음", "Removed TODO row still has a detail section"))
     known = active | before | wait.keys() | old_wait.keys() | history.keys() | old_history.keys()
     def new_results(key):
         added = evidence(history.get(key, [])) - evidence(old_history.get(key, []))
@@ -640,25 +657,30 @@ def transition_issues(root, todo, pending, histories, paths, updated, closed):
         if past - now:
             missing = past - now - scope_keys(new_results(key))
             if missing:
-                report(key, f"이관·복귀 또는 새 근거가 없는 범위키 {', '.join(sorted(missing))}")
+                report(key, cli(f"이관·복귀 또는 새 근거가 없는 범위키 {', '.join(sorted(missing))}",
+                                f"Missing transfer, return or new evidence for scope keys {', '.join(sorted(missing))}"))
     ended = (before | old_wait.keys() | closing) - opened
     for sub in sorted(opened):
         parent = child_parent(sub)
         while parent:
             if parent in ended:
-                report(parent, f"열린 하위 작업 {sub}의 완료·대기 상태 확인")
+                report(parent, cli(f"열린 하위 작업 {sub}의 완료·대기 상태 확인",
+                                   f"Check completion or waiting status for open child {sub}"))
             parent = child_parent(parent)
     for key in sorted(ended):
         if not new_results(key):
-            report(key, "TODO·PENDING에서 빠졌으나 새 완료·취소 근거 없음. 복귀 또는 이관 확인 (근거로 읽는 것: 이 ID의 이력 줄 중 통과·확인함·취소 또는 커밋 해시 7자 이상이 있고 실패·보류·예정 같은 말이 없는 줄. 보지 못한 것은 다른 줄에)")
+            report(key, cli("TODO·PENDING에서 빠졌으나 새 완료·취소 근거 없음. 복귀 또는 이관 확인 (근거로 읽는 것: 이 ID의 이력 줄 중 통과·확인함·취소 또는 커밋 해시 7자 이상이 있고 실패·보류·예정 같은 말이 없는 줄. 보지 못한 것은 다른 줄에)",
+                            "Removed from TODO or PENDING without new completion or cancellation evidence. Check return or transfer. Include a pass, verification, cancellation or commit hash of at least 7 characters on this ID's evidence line. Record failures or pending work separately."))
     for key in sorted(closing & (active | wait.keys())):
-        errors.append(f"{key} 종료 요청과 열린 작업이 겹침")
+        errors.append(cli(f"{key} 종료 요청과 열린 작업이 겹침", f"Closing request overlaps an open task {key}"))
     for key in sorted(old_history.keys() - history.keys()):
-        report(key, "이전 이력 항목 소실. 다른 업무 본문의 ID 참조와 구분하여 이관 확인")
+        report(key, cli("이전 이력 항목 소실. 다른 업무 본문의 ID 참조와 구분하여 이관 확인",
+                        "Previous entry missing. Verify transfer separately from references in other tasks."))
     for key in sorted(old_history.keys() & history.keys()):
         lost = evidence(old_history[key]) - evidence(history[key])
         if lost:
-            report(key, f"이전 근거 {len(lost)}줄 변경·소실. 회차 보존 또는 이관 위치 확인")
+            report(key, cli(f"이전 근거 {len(lost)}줄 변경·소실. 회차 보존 또는 이관 위치 확인",
+                            f"Previous evidence changed or missing ({len(lost)} lines). Check the archive or transfer."))
     return errors, warnings
 
 
@@ -671,10 +693,12 @@ def status_warnings(root, files, max_kb, max_ids=10):
         label, text = rel(path, root), read(path)
         size = len(text.encode("utf-8"))
         if size > max_kb * 1024:
-            found.append(f"{label}: {size // 1024}KB > {max_kb}KB — 현재 요약만 남기고 이력은 이력 문서로")
+            found.append(cli(f"{label}: {size // 1024}KB > {max_kb}KB — 현재 요약만 남기고 이력은 이력 문서로",
+                             f"{label}: {size // 1024}KB > {max_kb}KB — Move history out of the current summary"))
         heads = {i for m in map(HEADING.match, visible(text).splitlines()) if m for i in task_ids(m[1])}
         if len(heads) >= max_ids:
-            found.append(f"{label}: ID 제목 {len(heads)}개 — 완료 기록이 쌓였으면 이력 문서로 옮길 후보")
+            found.append(cli(f"{label}: ID 제목 {len(heads)}개 — 완료 기록이 쌓였으면 이력 문서로 옮길 후보",
+                             f"{label}: {len(heads)} ID headings — Consider moving completed work to history"))
     return found
 
 
@@ -711,21 +735,25 @@ def history_warnings(root, files, max_kb, extra=()):
         counts = Counter(i for h in heads for i in set(task_ids(h)))
         repeated = [f"{i}×{n}" for i, n in counts.most_common() if n >= 3]
         if repeated:
-            found.append(f"{label}: 같은 ID 제목 3곳 이상 {', '.join(repeated[:8])} — 끝난 ID 는 한 항목으로")
+            found.append(cli(f"{label}: 같은 ID 제목 3곳 이상 {', '.join(repeated[:8])} — 끝난 ID 는 한 항목으로",
+                             f"{label}: IDs in three or more headings {', '.join(repeated[:8])} — Consolidate closed IDs"))
         status = [h for h in heads if re.search(r"현재\s*상태|current\s+status", h, re.I)]
         if status:
-            found.append(f"{label}: 이력 안 현재 상태 제목 {len(status)}곳 — STATUS·TODO 로")
+            found.append(cli(f"{label}: 이력 안 현재 상태 제목 {len(status)}곳 — STATUS·TODO 로",
+                             f"{label}: {len(status)} current status headings in history — Move to STATUS or TODO"))
         shapes = Counter(re.sub(r"\b[0-9a-f]{7,40}\b|\d+", "#", line.strip())
                          for line in lines if len(line.strip()) > 40)
         same = [n for n in shapes.values() if n >= 3]
         if same:
-            found.append(f"{label}: 같은 꼴 줄 {len(same)}종 {sum(same)}줄 — 표준 검증 정본 링크와 차이만")
+            found.append(cli(f"{label}: 같은 꼴 줄 {len(same)}종 {sum(same)}줄 — 표준 검증 정본 링크와 차이만",
+                             f"{label}: {sum(same)} repeated lines in {len(same)} patterns — Link shared checks and keep differences"))
         old = git_lines(root, "show", f"HEAD:./{label}")
         if old is not None:
             lost = sorted(set(task_ids("\n".join(old))) - set(task_ids(text)))
             if lost:
-                found.append(f"{label}: HEAD 대비 사라진 ID {len(lost)}개 {', '.join(lost[:10])}"
-                             " — 압축해도 색인 줄에 남길 것")
+                found.append(cli(f"{label}: HEAD 대비 사라진 ID {len(lost)}개 {', '.join(lost[:10])}"
+                             " — 압축해도 색인 줄에 남길 것",
+                                 f"{label}: {len(lost)} IDs missing since HEAD {', '.join(lost[:10])} — Keep them in the index"))
     return found
 
 def broken_links(root, files):
@@ -754,12 +782,14 @@ def table_issues(root, files):
             width, j = cells(lines[i]), i+1
             while j < len(lines) and "|" in lines[j] and lines[j].strip():
                 if cells(lines[j]) != width:
-                    mismatches.append(f"{rel(f,root)}:{j+1} 칸 {cells(lines[j])} / 헤더 {width}")
+                    mismatches.append(cli(f"{rel(f,root)}:{j+1} 칸 {cells(lines[j])} / 헤더 {width}",
+                                          f"{rel(f,root)}:{j+1} cells {cells(lines[j])} / header {width}"))
                 j += 1
             if j+1 < len(lines) and not lines[j].strip() and lines[j+1].lstrip().startswith("|"):
                 after = lines[j+2] if j+2 < len(lines) else ""
                 if not SEP.match(after):
-                    breaks.append(f"{rel(f,root)}:{j+1} 빈 줄 뒤 표 행")
+                    breaks.append(cli(f"{rel(f,root)}:{j+1} 빈 줄 뒤 표 행",
+                                      f"{rel(f,root)}:{j+1} Table row after blank line"))
             i = max(j,i+1)
     return mismatches, breaks
 
@@ -799,15 +829,15 @@ def long_lines(root,files,limit,touched):
     found=[]
     for f in files:
         keep=touched.get(f)
-        found.extend(f"{rel(f,root)}:{n} {len(line)}자" for n,line in enumerate(read(f).splitlines(),1)
+        found.extend(cli(f"{rel(f,root)}:{n} {len(line)}자", f"{rel(f,root)}:{n} {len(line)} characters") for n,line in enumerate(read(f).splitlines(),1)
                      if len(line)>limit and (keep is None or n in keep))
     return found
 
 def unregistered(root,registry,docs_dir,files=None):
     if not registry.is_file():
-        return [f"등록부 없음: {rel(registry,root)}"]
+        return [cli(f"등록부 없음: {rel(registry,root)}", f"Registry not found: {rel(registry,root)}")]
     if not docs_dir.is_dir():
-        return [f"문서 폴더 없음: {rel(docs_dir,root)}"]
+        return [cli(f"문서 폴더 없음: {rel(docs_dir,root)}", f"Document folder not found: {rel(docs_dir,root)}")]
     files=markdown_files(root) if files is None else files
     allowed=set(files)|{registry.resolve()}
     reached,pending=set(),[registry.resolve()]
@@ -1248,6 +1278,15 @@ def document_language():
         return "en"
 
 
+@lru_cache(maxsize=1)
+def korean_console():
+    return document_language().split("-")[0] == "ko"
+
+
+def cli(korean, english):
+    return korean if korean_console() else english
+
+
 def localized_file(path):
     # Treat a translation of a task ledger as a view even after deletion of its original.
     match = re.fullmatch(r"(.+?)[.-](" + TAG + ")", path.stem)
@@ -1421,6 +1460,7 @@ def task_signature(text, source):
                            c["owner"], c["deps"], c["priority"], c["update"],
                            [s["done"] for s in c["steps"]], tuple(bool(c[k]) for k in ("gate", "evidence", "accept", "next", "choice", "impact"))))
     elif source == "history":
+        result.append([(key, date, state) for key, date, state, *_ in history_table_entries(visible(text).splitlines())])
         result.append([BOARD_STATUS[v.lower()] for v in re.findall(
             r"^#+ .*\((Done|완료|Cancelled|취소)\)\s*$", text, re.I | re.M)])
     return result
@@ -1637,7 +1677,7 @@ def board_tree(cards, warnings):
             warnings.append(c["id"] + ": ↳ 중복 ID의 부모 관계를 확인하세요.")
             del c["parentId"]
         if c["source"] == "history":
-            # Only terminal headings, never incidental mentions in the journal.
+            # Only history entries selected by snapshot_cards can become children.
             parent = child_parent(c["id"])
             while parent and parent not in counts:
                 parent = child_parent(parent)
@@ -1650,6 +1690,108 @@ def board_tree(cards, warnings):
             parent["childCount"] = parent.get("childCount", 0) + 1
             parent["childDone"] = parent.get("childDone", 0) + int(c["group"] == "done")
             parent = unique.get(parent.get("parentId"))
+
+
+def history_table_entries(lines):
+    """Read status changes and dated work indexes, never IDs from notes or evidence."""
+    dates = ("날짜", "날짜 (회차)", "완료일", "완료 날짜", "닫은 날 · 근거", "date", "completed on", "closed on")
+    work = ("작업 및 검증 근거", "작업과 이유", "무엇을 했나", "한 일", "work", "work and reason", *BOARD_FIELDS["title"])
+    checks = ("확인 방법·결과", "무엇으로 확인했나", "확인", "결과", "닫은 날 · 근거",
+              "result", "results", "validation", "checks", *BOARD_FIELDS["evidence"])
+    period = []
+    for i, line in enumerate(lines[:-1]):
+        if heading := HEADING.match(line):
+            period = re.findall(r"\b\d{4}-\d{2}-\d{2}\b", heading[1])
+            continue
+        if "|" not in line or not SEP.match(lines[i+1]):
+            continue
+        names = table_values(line)
+        col = id_column(names)
+        def column(aliases):
+            return next((n for n,name in enumerate(names) if name in aliases), None)
+        date, title, status = column(dates), column(work), column(BOARD_FIELDS["status"])
+        evidence = [n for n,name in enumerate(names) if name in checks]
+        # Only a dated work index may take an ID from its first title token.
+        section_date = (date is None and len(period) == 1 and title is not None
+                        and names[title] == "작업 및 검증 근거")
+        if col is None and title is None:
+            continue
+        if date is None and not section_date and (col is None or status is None):
+            continue
+        if status is None and not evidence:
+            continue
+        for idx in range(i+2, len(lines)):
+            row = lines[idx]
+            if "|" not in row or SEP.match(row) or HEADING.match(row):
+                break
+            cells = [board_text(cell) for cell in board_cells(row)]
+            if len(cells) != len(names):
+                continue
+            label = cells[title] if title is not None else ""
+            if col is not None:
+                raw = cells[col].lstrip("↳ ").strip().upper()
+                key = raw if valid_dependency(raw) else ""
+            else:
+                label = label.lstrip("↳ ")
+                key = board_id(label)
+                if key and not re.match(r"^[\s:·—(]|$", label[len(key):]):
+                    continue
+            if not key:
+                continue
+            value = cells[status] if status is not None else ""
+            raw_date = cells[date] if date is not None else value
+            match = re.search(r"\b\d{4}-\d{2}-\d{2}\b", raw_date)
+            stamp = match[0] if match else ""
+            if section_date and not stamp:
+                stamp = period[0]
+            elif date is not None and re.fullmatch(r"\d{2}-\d{2}", raw_date) and len(period) == 2:
+                # A year boundary could give two plausible dates. Never use the current year.
+                dates_in_range = {d[:4]+"-"+raw_date for d in period
+                                  if period[0] <= d[:4]+"-"+raw_date <= period[1]}
+                if len(dates_in_range) == 1:
+                    stamp = dates_in_range.pop()
+            if stamp:
+                try:
+                    calendar_date.fromisoformat(stamp)
+                except ValueError:
+                    continue
+            if col is None:
+                label = label[len(key):].lstrip(" ·—:")
+            details = []
+            for n in evidence:
+                part = cells[n]
+                if n == date and stamp:
+                    part = part.replace(stamp, "", 1).strip(" ·—:-")
+                if part not in ("", "-", "—"):
+                    details.append(part)
+            proof = " · ".join(details)
+            if status is not None:
+                tag = status_tag(value)
+                state = BOARD_STATUS.get(tag)
+                if tag in ("재개", "reopened", "open"):
+                    state = "active"
+                if state is None:
+                    continue
+            else:
+                if not stamp or not proof:
+                    continue
+                # A button named Cancel is not a verdict about the task.
+                verdict = re.split(r"\s*[·:]\s*", proof, maxsplit=1)[0].casefold()
+                if verdict in ("취소", "cancelled", "canceled") or re.search(
+                        r"\((?:취소|cancelled|canceled)\)$", label, re.I):
+                    state = "cancelled"
+                elif verdict in ("재개", "reopened", "open"):
+                    state = "active"
+                elif BOARD_STATUS.get(status_tag(verdict)) not in (None, "done"):
+                    state = BOARD_STATUS[status_tag(verdict)]
+                elif negative_evidence(proof) or re.search(
+                        r"미완료|부분 완료|진행 중|보류|재개|후속 예정|검증 남음|대기 중|"
+                        r"\b(?:in progress|pending|blocked|partial|reopened|deferred|not done|not complete|not verified|todo)\b",
+                        label+" "+proof, re.I):
+                    continue
+                else:
+                    state = "done"
+            yield key, stamp, state, idx, label or proof or key, proof
 
 
 def snapshot_cards(docs, issues):
@@ -1667,10 +1809,21 @@ def snapshot_cards(docs, issues):
             if c["group"]=="ready" or c.get("scope","").startswith("office-"):
                 c["group"] = "waiting"
                 c["status"] += " · 선행 또는 범위 확인 필요"
-    # Only explicit terminal headings, not mentions inside old results.
+    # A heading and an index entry can describe the same completion.
     history_lines = visible(docs["history"]).splitlines()
     heading_status = re.compile(r"\((Done|완료|Cancelled|취소)\)\s*$", re.I)
     latest = {}
+
+    def record(key, date, state, idx, title, proof=None):
+        if key in cards:
+            return
+        # Tied or undated withdrawals and reopenings take precedence over completion.
+        rank = (not date and state != "done", date, state != "done", proof is None, -idx)
+        if key not in latest or rank > latest[key][0]:
+            latest[key] = (rank, idx, title, state, proof)
+
+    for entry in history_table_entries(history_lines):
+        record(*entry)
     for idx, line in enumerate(history_lines):
         m = HEADING.match(line)
         if not m or not (stage := heading_status.search(m[1])):
@@ -1684,14 +1837,14 @@ def snapshot_cards(docs, issues):
             state = "done"
         elif state == "취소":
             state = "cancelled"
-        sort_key = (date[0] if date else "", state != "done", -idx)
-        current = latest.get(ids[0])
-        if current is None or sort_key > current[0]:
-            latest[ids[0]] = (sort_key, idx, m[1], state)
-    for key, (sort_key, idx, title, state) in latest.items():
+        record(ids[0], date[0] if date else "", state, idx, m[1])
+    for key, (sort_key, idx, title, state, proof) in latest.items():
         if state == "done":
             finished = append_board_card(cards, warnings, key, "history", "done", "완료",
-                              title, "", "", "", sort_key[0], f"line-{idx + 1}")
+                              title, "", "", "", sort_key[1], f"line-{idx + 1}")
+            if proof is not None:
+                board_enrich(finished, [history_lines[idx]], {"evidence":proof})
+                continue
             body = []
             for row in history_lines[idx+1:]:
                 if HEADING.match(row):
@@ -1930,7 +2083,7 @@ def write_board_document(root, paths):
             os.replace(name, path)
         finally:
             name.unlink(missing_ok=True)
-    print(("칸반 문서 변경 없음: " if current == text else "칸반 문서 갱신: ") + rel(path, root))
+    print((cli("칸반 문서 변경 없음: ", "Board file unchanged: ") if current == text else cli("칸반 문서 갱신: ", "Board file updated: ")) + rel(path, root))
 
 
 def board_identity(root, paths):
@@ -2065,11 +2218,13 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
     from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
     if not 1 <= port <= 65535:
-        raise ValueError("--board ensure에는 1~65535의 포트가 필요합니다.")
+        raise ValueError(cli("--board ensure에는 1~65535의 포트가 필요합니다.",
+                             "--board ensure requires a port from 1 to 65535."))
     identity = board_identity(root, paths)
 
     if action=="ensure" and show and not force and board_option(identity,"no-auto"):
-        print("자동 시작·갱신 꺼짐 · --board ensure --open")
+        print(cli("자동 시작·갱신 꺼짐 · --board ensure --open",
+                  "Automatic start and updates disabled · --board ensure --open"))
         return 0
     # Reading the macOS display and format locales can launch a process.
     build = board_build()
@@ -2108,17 +2263,19 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
                 module = chat_module()
                 if (module["ORIGIN"]["notify"](opener, url, identity, state["chatNonce"], module["link_key"], event)
                         and event.get("vendor")):
-                    print("프로젝트 대화 연결 · "+event["vendor"])
+                    print(cli("프로젝트 대화 연결 · ", "Project chat linked · ")+event["vendor"])
                     return
         except (ValueError, OSError, KeyError, ImportError, RuntimeError):
             pass  # An unavailable session must not prevent opening the board.
         if app_source or (not app_event and os.environ.get("CODEX_THREAD_ID")):
-            print("현재 앱 대화 미연결 · 앱의 시작 폴더와 칸반 프로젝트를 확인하세요.")
+            print(cli("현재 앱 대화 미연결 · 앱의 시작 폴더와 칸반 프로젝트를 확인하세요.",
+                      "App chat disconnected. Check the app starting folder and board project."))
 
     def announce(url, state, label):
         link_app(url,state)
         if state.get("version") != BOARD_VERSION and state.get("build")!=build:
-            print(f"기존 보드 버전이 다릅니다. 작성한 답변을 보관한 뒤 --board stop, --board ensure 순으로 실행하세요. {url}")
+            print(cli(f"기존 보드 버전이 다릅니다. 작성한 답변을 보관한 뒤 --board stop, --board ensure 순으로 실행하세요. {url}",
+                      f"Board version mismatch. Save your draft, then run --board stop followed by --board ensure. {url}"))
             return 0
         if show and (state.get("suspended") or not state.get("tab")):
             try:
@@ -2133,14 +2290,15 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
                         except (ValueError, OSError):
                             pass
                     open_browser(address)
-                    label += " · 브라우저 열기 요청"
+                    label += cli(" · 브라우저 열기 요청", " · requested browser launch")
                 else:
-                    label += " · 기존 탭 재시작 요청" if state.get("suspended") else " · 열기 요청 진행 중"
+                    label += cli(" · 기존 탭 재시작 요청", " · requested tab restart") if state.get("suspended") else cli(" · 열기 요청 진행 중", " · opening")
             except (OSError, ValueError):
-                label += " · 자동 열기 실패, 주소를 직접 열거나 --board markdown으로 텍스트 칸반을 보세요"
+                label += cli(" · 자동 열기 실패, 주소를 직접 열거나 --board markdown으로 텍스트 칸반을 보세요",
+                             " · open the address manually or run --board markdown for the text board")
         elif show:
-            label += " · 열린 탭 유지"
-        print(f"Docs Canon 칸반 {label}: {url}")
+            label += cli(" · 열린 탭 유지", " · keeping the current tab")
+        print(cli(f"Docs Canon 칸반 {label}: {url}", f"Docs Canon board {label}: {url}"))
         return 0
 
     ports = [port]
@@ -2173,7 +2331,8 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
         for candidate, state in found:
             # Repeat while the old tab stays open. The session hook discards the first output.
             if state.get("version") and not state.get("build") and state.get("tab"):
-                print(f"이전 버전({state['version']}) 보드 탭이 아직 열려 있습니다. 작성한 답변을 보관한 뒤 닫고 새 주소를 쓰세요: {address(candidate)}")
+                print(cli(f"이전 버전({state['version']}) 보드 탭이 아직 열려 있습니다. 작성한 답변을 보관한 뒤 닫고 새 주소를 쓰세요: {address(candidate)}",
+                          f"An older board tab ({state['version']}) is open. Save your draft and close the old tab before using {address(candidate)}"))
     antigravity = bool(os.environ.get("ANTIGRAVITY_AGENT") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID"))
     handover = None
     daemon_port = None
@@ -2193,18 +2352,21 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
             ports.remove(candidate)
             continue
         if stale and not state.get("build"):
-            return announce(url,state,"기존 보드")
+            return announce(url,state,cli("기존 보드", "existing board"))
         if action == "ensure" and state.get("reconnecting") and not state.get("tab"):
             # Keep the old heartbeat proof until that browser checks in or expires.
             if not stale:
                 link_app(url, state)
-            print(f"Docs Canon 칸반 · 기존 탭 재연결 대기 {url}")
+            print(cli(f"Docs Canon 칸반 · 기존 탭 재연결 대기 {url}",
+                      f"Docs Canon board · waiting for the tab to reconnect {url}"))
             return 0
         if stale and state.get("busy"):
-            print(f"진행 중인 작업 보호 · 다음 작업에서 자동 갱신 {url}")
+            print(cli(f"진행 중인 작업 보호 · 다음 작업에서 자동 갱신 {url}",
+                      f"Active work protected · update scheduled for the next task {url}"))
             return 0
         if antigravity and action == "ensure" and stale and state.get("build"):
-            print(f"기존 보드 판본({state['build']})이 다릅니다. 기존 데몬을 종료(manage_task kill 또는 --board stop)한 뒤 아래 명령을 IsDaemon: true 로 다시 실행하세요(이전 탭의 대화 연결은 새로 생성됩니다): {url}")
+            print(cli(f"기존 보드 판본({state['build']})이 다릅니다. 기존 데몬을 종료(manage_task kill 또는 --board stop)한 뒤 아래 명령을 IsDaemon: true 로 다시 실행하세요(이전 탭의 대화 연결은 새로 생성됩니다): {url}",
+                      f"Different board build ({state['build']}). Stop the daemon with manage_task kill or --board stop. Run again with IsDaemon: true to reconnect chat. {url}"))
             # This port is still held by the identified board until the owner stops it.
             daemon_port = candidate
             break
@@ -2237,13 +2399,14 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
             if handover:
                 break
             raise ValueError("Board shutdown timed out.")
-        return announce(url, state, "재사용")
+        return announce(url, state, cli("재사용", "reused"))
     if action in ("status", "stop"):
         print(f"Not running · {root.name}")
         return 0
     if action == "ensure":
         for old_port, old_version in legacy_closed:
-            print(f"이전 버전({old_version}) 보드(탭 닫힘)가 남아 있습니다. 구판 데몬을 종료한 뒤 교체하세요: {address(old_port)}")
+            print(cli(f"이전 버전({old_version}) 보드(탭 닫힘)가 남아 있습니다. 구판 데몬을 종료한 뒤 교체하세요: {address(old_port)}",
+                      f"Older board ({old_version}) still running without a tab. Stop the daemon before replacing it. {address(old_port)}"))
     board_snapshot(root, paths)
     def serve_command(candidate):
         return [sys.executable, "-I", "-B", "-S", "-X", "utf8", str(Path(__file__).resolve()), str(root),
@@ -2262,13 +2425,15 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
                 except OSError:
                     continue
         if target_port is None:
-            raise ValueError("이 프로젝트 보드를 열 수 없습니다. 다른 서비스는 그대로 두고 --port로 빈 포트를 지정하세요.")
+            raise ValueError(cli("이 프로젝트 보드를 열 수 없습니다. 다른 서비스는 그대로 두고 --port로 빈 포트를 지정하세요.",
+                                 "Cannot open this board. Choose a free port with --port and leave other services running."))
         followup = "--board ensure" + (" --open" if force else " --no-open" if not show else "")
         if port != 8765:
             followup += f" --port {port}"
         cmd_text = board_command_text(serve_command(target_port), os.name == "nt")
-        print("Antigravity 일반 명령은 종료 시 분리된 보드 프로세스를 함께 정리합니다. "
-              f"IsDaemon: true 로 아래 명령을 실행한 뒤 {followup} 으로 확인하세요({address(target_port)}): {cmd_text}")
+        print(cli("Antigravity 일반 명령은 종료 시 분리된 보드 프로세스를 함께 정리합니다. "
+              f"IsDaemon: true 로 아래 명령을 실행한 뒤 {followup} 으로 확인하세요({address(target_port)}): {cmd_text}",
+                  f"Antigravity cleans up detached processes. Run with IsDaemon: true and verify with {followup} ({address(target_port)}): {cmd_text}"))
         return 0
     for candidate in ports:
         url = f"http://127.0.0.1:{candidate}/"
@@ -2295,16 +2460,18 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
                     continue
                 if handover and handover.get("tab"):
                     link_app(url,state)
-                    print(f"Docs Canon 칸반 갱신 · 열린 탭 유지 {url}")
+                    print(cli(f"Docs Canon 칸반 갱신 · 열린 탭 유지 {url}",
+                              f"Docs Canon board updated · keeping the current tab {url}"))
                     return 0
-                return announce(url, state, "준비")
+                return announce(url, state, cli("준비", "ready"))
             if child.poll() is not None:
                 break
             time.sleep(.12)
         if child.poll() is None:
             child.terminate()
             child.wait(timeout=3)
-    raise ValueError("이 프로젝트 보드를 열 수 없습니다. 다른 서비스는 그대로 두고 --port로 빈 포트를 지정하세요.")
+    raise ValueError(cli("이 프로젝트 보드를 열 수 없습니다. 다른 서비스는 그대로 두고 --port로 빈 포트를 지정하세요.",
+                         "Cannot open this board. Choose a free port with --port and leave other services running."))
 
 
 ENGLISH = {
@@ -2912,7 +3079,8 @@ def serve_board(root, paths, port):
 
     with board_git_reader(root) as read_git, LoopbackServer(("127.0.0.1", port), BoardHandler) as server:
         board_snapshot(root, paths, read_git())
-        print(f"Docs Canon 칸반: http://127.0.0.1:{server.server_port}/", flush=True)
+        print(cli(f"Docs Canon 칸반: http://127.0.0.1:{server.server_port}/",
+                  f"Docs Canon board: http://127.0.0.1:{server.server_port}/"), flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -3956,7 +4124,7 @@ def main(argv=None):
                 for key, path in roles.items():
                     print(key, rel(path, root), "(existing)" if path.is_file() else "(new)",
                           "·", names["NAMES"][key][0])
-                issues += names["diagnostics"](root,root/(a.docs_dir or "docs"),files,lambda p:True)
+                issues += names["diagnostics"](root,root/(a.docs_dir or "docs"),files,lambda p:True,cli)
                 for issue in issues:
                     print(issue)
                 return int(bool(issues))
@@ -4010,7 +4178,8 @@ def main(argv=None):
                         raise ValueError("Run this option directly from the trusted docs-canon checkout.")
                     board_option(identity,"development",True)
                 if not a.init and not a.no_open and not a.open and board_option(identity,"no-auto"):
-                    print("자동 시작·갱신 꺼짐 · --board ensure --open")
+                    print(cli("자동 시작·갱신 꺼짐 · --board ensure --open",
+                              "Automatic start and updates disabled · --board ensure --open"))
                     return 0
                 if (board_option(identity,"development") and local.is_file() and local.resolve()==local
                         and local!=Path(__file__).resolve()):
@@ -4045,9 +4214,10 @@ def main(argv=None):
                         raise
                     # Invalid documents still fail here. A blocked server leaves the same cards as text.
                     text = board_markdown(board_snapshot(root, paths), paths)
-                    print(f"보드 화면을 열지 못해 텍스트 칸반을 표시합니다. 포트와 사용자 홈 쓰기 권한을 확인하세요. {exc}", file=sys.stderr)
+                    print(cli(f"보드 화면을 열지 못해 텍스트 칸반을 표시합니다. 포트와 사용자 홈 쓰기 권한을 확인하세요. {exc}",
+                              f"Cannot open the board. Showing Markdown. Check the port and home directory permissions. {exc}"), file=sys.stderr)
                     print(text)
-                    print("문서로 계속 관리하려면 --board file로 KANBAN.md를 만드세요.", file=sys.stderr)
+                    print(cli("문서로 계속 관리하려면 --board file로 KANBAN.md를 만드세요.", "Run --board file to save KANBAN.md."), file=sys.stderr)
                     return 1
             if a.board == "file":
                 write_board_document(root, paths)
@@ -4074,20 +4244,22 @@ def main(argv=None):
         except (ValueError, OSError) as e:
             ap.error(str(e))
     if a.todo and not (a.updated_id or a.closed_id or a.auto_ids or a.kanban):
-        ap.error("--todo에는 --updated-id, --auto-ids, --closed-id 또는 --kanban이 필요합니다.")
+        ap.error(cli("--todo에는 --updated-id, --auto-ids, --closed-id 또는 --kanban이 필요합니다.",
+                     "--todo requires --updated-id, --auto-ids, --closed-id or --kanban."))
     every=markdown_files(root)
     docs_dir=root/(a.docs_dir or "docs")
     paths=changed_paths(root) if a.changed else None
     if a.changed and paths is None:
-        print("변경 범위 조회 불가: 전체 Markdown 형식 검사로 전환합니다.")
+        print(cli("변경 범위 조회 불가: 전체 Markdown 형식 검사로 전환합니다.",
+                  "Cannot determine changes. Checking all Markdown files."))
     def related(*ps):
         # --changed 에서는 이번 변경과 닿은 오류만 종료 코드에 넣는다. 기존 오류는 개수만.
         return paths is None or any(p in paths for p in ps)
     scoped=[f for f in every if related(f)]
     mismatch,breaks=table_issues(root,scoped)
     links=link_errors(every)
-    sections={"깨진 상대 링크":[f"{rel(f,root)}: {d}" for f,d,p in links if related(f,p)],
-              "표 열 수":mismatch,"끊긴 표":breaks}
+    sections={cli("깨진 상대 링크", "Broken relative links"):[f"{rel(f,root)}: {d}" for f,d,p in links if related(f,p)],
+              cli("표 열 수", "Table column counts"):mismatch,cli("끊긴 표", "Interrupted tables"):breaks}
     names = naming()
     issues, name_notes = [], []
     try:
@@ -4100,43 +4272,50 @@ def main(argv=None):
             todo = names["resolve"](root, main_args, globals(), files=every)["todo"].resolve()
     except (ValueError,OSError) as exc:
         ap.error(str(exc))
-    sections["문서 역할 중복"] = issues
-    name_notes += names["diagnostics"](root,docs_dir,every,related)
+    sections[cli("문서 역할 중복", "Duplicate document roles")] = issues
+    name_notes += names["diagnostics"](root,docs_dir,every,related,cli)
     histories = {roles["history"].resolve()}
     histories.update(p for p in (paths or ()) if not p.exists() and p.suffix.lower()==".md"
                      and p.name.casefold().startswith(HISTORY_NAMES) and p.is_relative_to(docs_dir.resolve())
                      and not localized_file(p))
     for name in [*a.history, *([a.pending] if a.pending else [])]:
         if not (root/name).is_file():
-            ap.error(f"지정한 문서 없음 {name}")
+            ap.error(cli(f"지정한 문서 없음 {name}", f"Document not found — {name}"))
     histories.update((root/name).resolve() for name in a.history)
     notes=[]
     if a.auto_ids and not a.updated_id:
         if paths is None:
-            notes.append("--auto-ids는 --changed와 Git 변경 범위가 있어야 동작합니다. 갱신 ID 자동 감지를 건너뜀")
+            notes.append(cli("--auto-ids는 --changed와 Git 변경 범위가 있어야 동작합니다. 갱신 ID 자동 감지를 건너뜀",
+                             "--auto-ids requires --changed and Git changes. Skipping automatic ID detection."))
         else:
             a.updated_id = changed_todo_ids(root, selected, paths)
             if a.updated_id:
-                notes.append("자동 감지한 갱신 ID: " + ", ".join(a.updated_id))
+                notes.append(cli("자동 감지한 갱신 ID: ", "Detected updated IDs: ") + ", ".join(a.updated_id))
     if a.updated_id:
-        sections["갱신 업무 상단 배치·하단 링크"] = updated_todo_issues(root, selected, a.updated_id, waiting=waiting)
+        sections[cli("갱신 업무 상단 배치·하단 링크", "Updated task order and detail links")] = updated_todo_issues(root, selected, a.updated_id, waiting=waiting)
     structural, transfers = transition_issues(root, todo, pending, sorted(histories), paths, [] if waiting else a.updated_id, a.closed_id)
-    sections["작업 ID 구조"] = structural
+    sections[cli("작업 ID 구조", "Task ID structure")] = structural
     if a.kanban:
-        sections["칸반 선행 조건"] = kanban_issues(root, todo, pending, sorted(histories))
+        # Board scheduling consumes the canonical diagnostics. Translate only CLI output.
+        issues = kanban_issues(root, todo, pending, sorted(histories))
+        tr = translator({"ui":cli("ko", "en")})
+        sections[cli("칸반 선행 조건", "Board prerequisites")] = [tr(issue) for issue in issues]
     legacy=sum(not related(f,p) for f,_,p in links)
     if not a.updated_id and paths is not None and todo.resolve() in paths and todo.is_file():
-        notes.append("TODO 변경 감지. 열린 업무를 갱신했다면 --auto-ids(또는 --updated-id를 표 순서로)로 상단 배치와 상세 링크를 검사하세요.")
+        notes.append(cli("TODO 변경 감지. 열린 업무를 갱신했다면 --auto-ids(또는 --updated-id를 표 순서로)로 상단 배치와 상세 링크를 검사하세요.",
+                         "TODO changed. Use --auto-ids or --updated-id in table order to verify task order and detail links."))
     if a.docs_dir is None and a.registry is None and not docs_dir.is_dir():
-        notes.append("등록부 도달성: docs 폴더가 없어 건너뜀 (다른 폴더면 --docs-dir)")
+        notes.append(cli("등록부 도달성: docs 폴더가 없어 건너뜀 (다른 폴더면 --docs-dir)",
+                         "Registry check skipped. No docs folder. Use --docs-dir for a different folder."))
     else:
         registry=root/a.registry if a.registry else find_registry(root,every,docs_dir)
         orphans=unregistered(root,registry,docs_dir,[p for p in every if not localized_file(p) and not board_view(p)])
         config=not registry.is_file() or not docs_dir.is_dir()
         kept=[o for o in orphans if config or related((root/o).resolve(),registry.resolve())]
         legacy+=len(orphans)-len(kept)
-        sections[f"등록부 도달성 ({rel(registry,root)})"]=kept
-    print(f"문서 형식과 작성 언어 검사: .md {len(every)}개 · 표/긴 줄 {len(scoped)}개")
+        sections[cli(f"등록부 도달성 ({rel(registry,root)})", f"Registry reachability ({rel(registry,root)})")]=kept
+    print(cli(f"문서 형식과 작성 언어 검사: .md {len(every)}개 · 표/긴 줄 {len(scoped)}개",
+              f"Document format and writing language: .md {len(every)} files · tables and long lines in {len(scoped)} files"))
     errors=0
     for title,items in sections.items():
         errors+=len(items)
@@ -4144,11 +4323,12 @@ def main(argv=None):
         for item in items[:40]:
             print(f"    {item}")
         if len(items)>40:
-            print(f"    ... 외 {len(items)-40}")
+            print(cli(f"    ... 외 {len(items)-40}", f"    ... {len(items)-40} more"))
     for note in notes:
         print(f"- {note}")
     if legacy:
-        print(f"- 이번 변경과 무관한 기존 오류: {legacy} (종료 코드 미반영, 목록은 --changed 없이 실행)")
+        print(cli(f"- 이번 변경과 무관한 기존 오류: {legacy} (종료 코드 미반영, 목록은 --changed 없이 실행)",
+                  f"- Unrelated existing errors: {legacy} (excluded from exit code, omit --changed to list)"))
     view_notes=[]
     view=next((p for p in every if p.parent==todo.parent and board_view(p)),None)
     if view and todo.is_file() and related(view,todo,pending,*histories):
@@ -4158,7 +4338,8 @@ def main(argv=None):
             choices=dict.fromkeys([default,*((root/name).resolve() for name in a.history)])
             drafts=(board_document(root,{"todo":todo,"pending":pending,"history":p}) for p in choices)
             if all(current!=expected for _,current,expected in drafts):
-                view_notes.append(f"{rel(view,root)}: 작업 문서와 다름. --board file로 갱신")
+                view_notes.append(cli(f"{rel(view,root)}: 작업 문서와 다름. --board file로 갱신",
+                                      f"{rel(view,root)}: Task files differ. Refresh with --board file."))
         except (ValueError,OSError) as exc:
             view_notes.append(str(exc))
     changed = paths if a.changed else changed_paths(root)
@@ -4170,25 +4351,26 @@ def main(argv=None):
         try:
             tag = initial_language(root, dict(roles, todo=todo))
             if tag.split("-")[0] not in ("ko", "en"):
-                print(f"- {tag} 작성 언어는 직접 확인하세요.")
+                print(cli(f"- {tag} 작성 언어는 직접 확인하세요.", f"- Verify the writing language {tag} manually."))
             language_notes = writing_checks()["warnings"](
                 root, candidates, {} if a.check_language else touched, tag, globals())
         except (ValueError, OSError) as exc:
             ap.error(str(exc))
-    warns={"작성 언어 확인":language_notes, "문서 이름 확인":name_notes,"칸반 문서 갱신":view_notes,
-           f"긴 줄 경고 (>{a.max_line}자)":long_lines(root,scoped,a.max_line,touched if a.changed else {}),
-           "앵커 미일치 경고 (GitHub 제목 규칙)":anchor_warnings(root,every,related),
-           "TODO 완료 항목 경고 (이력으로 옮길 것)":done_items(root, scoped, todo),
-           "재개·이관 확인":transfers,
-           "이력 압축 후보 (rules.md 「이력 압축」)":history_warnings(root,scoped,a.history_kb,histories),
-           "STATUS 요약 크기 (rules.md 「이력 압축」)":status_warnings(root,scoped,a.status_kb)}
+    warns={cli("작성 언어 확인", "Writing language"):language_notes, cli("문서 이름 확인", "Document names"):name_notes,cli("칸반 문서 갱신", "Board file updates"):view_notes,
+           cli(f"긴 줄 경고 (>{a.max_line}자)", f"Long lines (>{a.max_line} characters)"):long_lines(root,scoped,a.max_line,touched if a.changed else {}),
+           cli("앵커 미일치 경고 (GitHub 제목 규칙)", "Anchor mismatch (GitHub headings)"):anchor_warnings(root,every,related),
+           cli("TODO 완료 항목 경고 (이력으로 옮길 것)", "Completed TODO items to move to history"):done_items(root, scoped, todo),
+           cli("재개·이관 확인", "Reopened or transferred tasks"):transfers,
+           cli("이력 압축 후보 (rules.md 「이력 압축」)", "History size (rules.md)"):history_warnings(root,scoped,a.history_kb,histories),
+           cli("STATUS 요약 크기 (rules.md 「이력 압축」)", "STATUS summary size (rules.md)"):status_warnings(root,scoped,a.status_kb)}
     for title,items in warns.items():
         print(f"- {title}: {len(items)}")
         for item in items[:10]:
             print(f"    {item}")
         if len(items)>10:
-            print(f"    ... 외 {len(items)-10}")
-    print("별도 내용 검토: 변경 ID 누락·갱신일, 범위별 상태·다음 주체, PENDING 복귀 조건, 실제 검증 근거.")
+            print(cli(f"    ... 외 {len(items)-10}", f"    ... {len(items)-10} more"))
+    print(cli("별도 내용 검토: 변경 ID 누락·갱신일, 범위별 상태·다음 주체, PENDING 복귀 조건, 실제 검증 근거.",
+              "Also review changed IDs, dates, status and next owner by scope, PENDING return conditions and verification evidence."))
     warnings=sum(map(len,warns.values()))
     return 1 if errors or (a.strict_warnings and warnings) else 0
 

@@ -742,7 +742,7 @@ def task_tree(browser, url, locale, project, env):
 | ↳ 1.2 | Ready | EMS-W70-51 | Ready sibling |
 | ↳ 1.2.1 | Ready | EMS-W70-51-01 | UniqueNeedleVeryLongTaskNameWithoutSpacesForWrapping |
 """,encoding="utf8")
-    journal.write_text("### 2000-01-01 — EMS-W70-48 earlier (Done)\n",encoding="utf8")
+    journal.write_text("| 날짜 | 작업과 이유 | 확인 방법·결과 |\n|---|---|---|\n| 2000-01-01 | EMS-W70-48 earlier | Passed |\n",encoding="utf8")
     page=browser.new_page(locale=locale,viewport={"width":1280,"height":820})
     errors=[]
     page.on("pageerror",lambda error: errors.append(str(error)))
@@ -789,6 +789,14 @@ def task_tree(browser, url, locale, project, env):
         path.click()
         expect(find('#cards-active .task-row[id$="-EMS-W70-50"]')).to_be_focused()
         find("#lane-earlier-done").click()
+        find("#earlier .card").click()
+        with page.expect_popup() as opened:
+            find("#original").click()
+        source = opened.value
+        expect(source.locator(":target")).to_contain_text("EMS-W70-48 earlier")
+        assert source.evaluate("location.hash") == "#line-3"
+        source.close()
+        find("#close").click()
         find("#earlier .parent-path").click()
         expect(find("#cards-active .card")).to_be_focused()
         other.click()

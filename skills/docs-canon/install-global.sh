@@ -2,6 +2,18 @@
 # 전역 docs-canon 설치. 기존 스킬은 백업하고 명시한 경우에만 도구나 지침을 변경한다.
 set -euo pipefail
 
+display=${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}
+if [[ "$OSTYPE" == darwin* ]]; then
+  preferred=$(defaults read -g AppleLanguages 2>/dev/null || true)
+  if [[ $preferred =~ ([a-z][a-z]) ]]; then display=${BASH_REMATCH[1]}; fi
+fi
+message() {
+  case "$display" in
+    ko|ko[-_.]*) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "$2" ;;
+  esac
+}
+
 fail() { echo "$*" >&2; exit 1; }
 WITH_RULES=0
 DOCTOR=0
@@ -12,20 +24,20 @@ while (( $# )); do
     --with-rules) WITH_RULES=1 ;;
     --doctor) DOCTOR=1 ;;
     --install-tools) INSTALL_TOOLS=1 ;;
-    --project) [[ $# -ge 2 && -d "$2" ]] || fail "프로젝트 폴더가 없습니다."
+    --project) [[ $# -ge 2 && -d "$2" ]] || fail "$(message "프로젝트 폴더가 없습니다." "Project folder not found.")"
                PROJECT="$(cd "$2" && pwd -P)"; shift ;;
-    *) fail "사용법 — bash install-global.sh [--doctor | --install-tools] [--with-rules] [--project 경로]" ;;
+    *) fail "$(message "사용법 — bash install-global.sh [--doctor | --install-tools] [--with-rules] [--project 경로]" "Usage — bash install-global.sh [--doctor | --install-tools] [--with-rules] [--project path]")" ;;
   esac
   shift
 done
 if (( DOCTOR && (WITH_RULES || INSTALL_TOOLS) )); then
-  fail "--doctor는 설치나 지침 변경과 함께 사용할 수 없습니다."
+  fail "$(message "--doctor는 설치나 지침 변경과 함께 사용할 수 없습니다." "--doctor cannot be combined with installation or global rule changes.")"
 fi
 
-command -v dirname >/dev/null || fail "dirname이 필요합니다. 시스템 기본 유틸리티를 확인하세요."
+command -v dirname >/dev/null || fail "$(message "dirname이 필요합니다. 시스템 기본 유틸리티를 확인하세요." "Missing dirname. Check the system utilities.")"
 SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 for file in SKILL.md scripts/doctor.py scripts/check_docs.py scripts/board_chat.py scripts/claude_statusline.py scripts/board_chat.html scripts/test_board_chat.py scripts/init_project.py scripts/test_init_project.py scripts/board_flow.py scripts/board_flow.html scripts/test_board_flow.py scripts/board_queue.py scripts/queue_cli.py scripts/queue_store.py scripts/board_queue.html scripts/test_board_queue.py scripts/skill_intake.py scripts/test_skill_intake.py scripts/skill_review.py scripts/test_skill_review.py references/office.md references/office/office-accounting.md references/office/office-general.md references/office/office-legal.md references/office/office-medical.md references/office/office-reporting.md; do
-  [[ -s "$SOURCE/$file" ]] || fail "스킬 패키지가 불완전합니다. 누락 파일 — $file"
+  [[ -s "$SOURCE/$file" ]] || fail "$(message "스킬 패키지가 불완전합니다. 누락 파일 — $file" "Incomplete skill package. Missing file — $file")"
 done
 TARGET="$HOME/.claude/skills/docs-canon"
 CODEX="$HOME/.agents/skills/docs-canon"
@@ -33,7 +45,7 @@ if (( ! DOCTOR )); then
   commands=(date mkdir diff cp mv ln readlink find rm)
   if (( WITH_RULES )); then commands+=(awk cat cmp mktemp); fi
   for tool in "${commands[@]}"; do
-    command -v "$tool" >/dev/null || fail "$tool 명령이 필요합니다. 기본 유틸리티(coreutils, diffutils, awk)를 확인하세요."
+    command -v "$tool" >/dev/null || fail "$(message "$tool 명령이 필요합니다. 기본 유틸리티(coreutils, diffutils, awk)를 확인하세요." "Missing $tool. Check coreutils, diffutils and awk.")"
   done
 fi
 
@@ -67,7 +79,7 @@ missing=()
 find_python || missing+=(python3)
 available git || missing+=(git)
 if (( ${#missing[@]} )); then
-  echo "Python 3.9 이상과 Git이 필요합니다. 누락된 도구 — ${missing[*]}"
+  message "Python 3.9 이상과 Git이 필요합니다. 누락된 도구 — ${missing[*]}" "Python 3.9+ and Git are required. Missing tools — ${missing[*]}"
   if [[ "$OSTYPE" == darwin* ]]; then
     manager=(brew install)
   elif command -v apt-get >/dev/null; then
@@ -79,21 +91,21 @@ if (( ${#missing[@]} )); then
   else
     manager=()
   fi
-  if (( ${#manager[@]} )); then echo "설치 명령 — ${manager[*]} ${missing[*]}"; fi
+  if (( ${#manager[@]} )); then message "설치 명령 — ${manager[*]} ${missing[*]}" "Install with ${manager[*]} ${missing[*]}"; fi
   if (( INSTALL_TOOLS )); then
     if (( ! ${#manager[@]} )) || ! command -v "${manager[0]}" >/dev/null; then
-      fail "지원 패키지 관리자가 없습니다. OS 설치 도구로 준비한 후 다시 실행하세요."
+      fail "$(message "지원 패키지 관리자가 없습니다. OS 설치 도구로 준비한 후 다시 실행하세요." "No supported package manager found. Install the tools with your OS installer and retry.")"
     fi
-    "${manager[@]}" "${missing[@]}" || fail "도구 설치가 완료되지 않았습니다. 설치 권한과 저장소를 확인하세요."
+    "${manager[@]}" "${missing[@]}" || fail "$(message "도구 설치가 완료되지 않았습니다. 설치 권한과 저장소를 확인하세요." "Tool installation failed. Check permissions and package repositories.")"
     hash -r
-    find_python && available git || fail "도구 버전과 PATH를 확인하고 새 터미널에서 다시 실행하세요."
+    find_python && available git || fail "$(message "도구 버전과 PATH를 확인하고 새 터미널에서 다시 실행하세요." "Check tool versions and PATH, then retry in a new terminal.")"
   elif (( ! DOCTOR )) || [[ "$OSTYPE" == darwin* ]]; then
-    fail "도구 설치를 원하면 --install-tools를 지정하세요. 스킬 설치를 중단합니다."
+    fail "$(message "도구 설치를 원하면 --install-tools를 지정하세요. 스킬 설치를 중단합니다." "Specify --install-tools to install missing tools. Skill installation stopped.")"
   fi
-  (( ${#PYTHON[@]} )) || fail "Python 3.9 이상을 설치하고 다시 실행하세요."
+  (( ${#PYTHON[@]} )) || fail "$(message "Python 3.9 이상을 설치하고 다시 실행하세요." "Install Python 3.9+ and retry.")"
 fi
 
-echo "선택한 Python — ${PYTHON[*]}"
+message "선택한 Python — ${PYTHON[*]}" "Selected Python — ${PYTHON[*]}"
 doctor() {
   local folder="$1" output mark='[docs-canon:ready]'
   shift
@@ -103,7 +115,7 @@ doctor() {
     fail "$output"
   fi
   printf '%s\n' "$output"
-  [[ "${output##*$'\n'}" == "$mark"* ]] || fail "완료 신호 누락. 패키지와 검사기를 확인하세요."
+  [[ "${output##*$'\n'}" == "$mark"* ]] || fail "$(message "완료 신호 누락. 패키지와 검사기를 확인하세요." "Completion marker missing. Check the package and checker.")"
 }
 if (( DOCTOR )); then
   if [[ "$SOURCE" == "$TARGET" ]]; then
@@ -126,7 +138,7 @@ backup_existing() {
     dest="$base-$suffix"
   done
   mv "$path" "$dest"
-  echo "기존 항목 보존: $dest"
+  message "기존 항목 보존: $dest" "Previous item saved at $dest"
 }
 
 # Python 캐시와 Finder 기록은 스킬 내용이 아니다. Windows 설치기처럼 비교와 복사에서 뺀다.
@@ -135,29 +147,29 @@ same_skill() { diff -qr -x __pycache__ -x '*.py[co]' -x .DS_Store "$1" "$2" >/de
 mkdir -p "$(dirname "$TARGET")" "$(dirname "$CODEX")"
 if [[ "$SOURCE" != "$TARGET" ]]; then
   if [[ -d "$TARGET" && ! -L "$TARGET" ]] && same_skill "$SOURCE" "$TARGET"; then
-    echo "스킬 원본과 설치본 일치 (재설치 생략): $TARGET"
+    message "스킬 원본과 설치본 일치 (재설치 생략): $TARGET" "Skill already up to date — $TARGET"
   else
     if [[ -e "$TARGET" || -L "$TARGET" ]]; then backup_existing "$TARGET"; fi
     cp -R "$SOURCE" "$TARGET"
     find "$TARGET" \( -name __pycache__ -o -name '*.py[co]' -o -name .DS_Store \) -prune -exec rm -rf {} +
-    echo "스킬 전역 설치: $TARGET"
+    message "스킬 전역 설치: $TARGET" "Skill installed globally at $TARGET"
   fi
 else
-  echo "이미 전역 원본에서 실행 중: $TARGET"
+  message "이미 전역 원본에서 실행 중: $TARGET" "Already running from the global installation at $TARGET"
 fi
 
 if [[ -L "$CODEX" && "$(readlink "$CODEX")" == "$TARGET" ]]; then
-  echo "Codex 연결 유지: $CODEX"
+  message "Codex 연결 유지: $CODEX" "Codex link unchanged — $CODEX"
 elif [[ ( "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ) && -d "$CODEX" && ! -L "$CODEX" ]] &&
      same_skill "$TARGET" "$CODEX"; then
-  echo "Git Bash 복사본 일치 (재설치 생략): $CODEX"
+  message "Git Bash 복사본 일치 (재설치 생략): $CODEX" "Git Bash copy already up to date — $CODEX"
 else
   if [[ -e "$CODEX" || -L "$CODEX" ]]; then backup_existing "$CODEX"; fi
   ln -s "$TARGET" "$CODEX"
-  echo "Codex 연결 설치: $CODEX -> $TARGET"
+  message "Codex 연결 설치: $CODEX -> $TARGET" "Codex link installed — $CODEX -> $TARGET"
 fi
 
-echo "스킬 파일 배치 완료. 설치한 문서 검사기와 회귀 시험을 확인합니다."
+message "스킬 파일 배치 완료. 설치한 문서 검사기와 회귀 시험을 확인합니다." "Skill files installed. Checking the document checker and running regression tests."
 doctor "$TARGET" --adapter "$CODEX"
 
 if (( WITH_RULES )); then
@@ -195,25 +207,25 @@ ${END_MARK}"
         }
       ' "$file" > "$tmp"; then
         rm "$tmp"
-        fail "전역 지침 읽기 오류 또는 잘못된 마커로 변경하지 않음 — $file"
+        fail "$(message "전역 지침 읽기 오류 또는 잘못된 마커로 변경하지 않음 — $file" "Cannot read global rules or markers are invalid. File unchanged — $file")"
       fi
     else
       printf '%s\n' "$BLOCK" > "$tmp"
     fi
     if [[ -f "$file" ]] && cmp -s "$file" "$tmp"; then
       rm "$tmp"
-      echo "전역 지침 변경 없음: $file"
+      message "전역 지침 변경 없음: $file" "Global rules unchanged — $file"
     else
       if [[ -f "$file" ]]; then
         local b="${file}.backup-${STAMP}" i=0
         while [[ -e "$b" || -L "$b" ]]; do i=$((i+1)); b="${file}.backup-${STAMP}-${i}"; done
         cp -p "$file" "$b"
-        echo "전역 지침 백업: $b"
+        message "전역 지침 백업: $b" "Global rules backed up at $b"
       fi
       # 심볼릭 링크로 관리하는 지침은 링크와 권한을 유지하고 내용만 바꾼다.
-      cat "$tmp" > "$file" || { rm "$tmp"; fail "전역 지침에 쓸 수 없습니다. 파일 권한과 링크 대상을 확인하세요 — $file"; }
+      cat "$tmp" > "$file" || { rm "$tmp"; fail "$(message "전역 지침에 쓸 수 없습니다. 파일 권한과 링크 대상을 확인하세요 — $file" "Cannot write global rules. Check permissions and the link target — $file")"; }
       rm "$tmp"
-      echo "전역 지침 적용: $file"
+      message "전역 지침 적용: $file" "Global rules updated — $file"
     fi
   }
 
@@ -222,4 +234,4 @@ ${END_MARK}"
   update_rules "$HOME/.gemini/GEMINI.md"
 fi
 
-echo "설치 완료. 새 Claude Code / Codex / Gemini 세션에서 docs-canon 스킬을 확인하세요."
+message "설치 완료. 새 Claude Code / Codex / Gemini 세션에서 docs-canon 스킬을 확인하세요." "Installation complete. Check docs-canon in a new Claude Code, Codex or Gemini session."

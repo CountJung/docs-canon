@@ -55,7 +55,7 @@ def warnings(root, files, touched, tag, api):
             try:
                 target = api["language"](header[1])
             except ValueError:
-                found.append(f"{name}:1 · 잘못된 작성 언어 설정")
+                found.append(f"{name}:1 · " + api["cli"]("잘못된 작성 언어 설정", "Invalid writing language"))
                 continue
         base = target.split("-")[0]
         if base not in ("ko", "en"):
@@ -81,5 +81,5 @@ def warnings(root, files, touched, tag, api):
             prose = LITERALS.sub(" ", api["board_plain"](line))
             fields = re.split(r"(?<!\\)\||(?<=[.!?])\s+| · ", prose)
             if any(mismatch(field, base) for field in fields):
-                found.append(f"{name}:{n} · {target} 작성 언어 확인")
+                found.append(f"{name}:{n} · {target} " + api["cli"]("작성 언어 확인", "Check writing language"))
     return found
