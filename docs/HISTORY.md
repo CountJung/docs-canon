@@ -2,6 +2,12 @@
 
 ## 다음 버전
 
+### QA-6 — 앱 안정성과 도구 활용 원칙 · 2026-12-24 (완료)
+
+- 담당 · Claude
+- 변경 · 검증 정책에 [앱 안정성](../skills/docs-canon/references/verification-policy.md#앱-안정성)과 [도구 활용](../skills/docs-canon/references/verification-policy.md#도구-활용) 절을 추가했다. [읽는 범위](../skills/docs-canon/SKILL.md#읽는-범위--필요한-만큼만) 표에서 앱을 만들거나 고칠 때 두 절을 읽도록 안내한다.
+- 검증 · Windows Python 3.13.5에서 전체 회귀 시험 372건과 환경 점검이 통과했다. 문서 링크·앵커·표와 작성 언어를 검사했다. 문서만 바꿔 화면 시험은 실행하지 않았다.
+
 ### GIT-1 — Git 객체와 참조 저장 형식별 회귀 시험 · 2026-12-23 (완료)
 
 - 담당 · Codex
