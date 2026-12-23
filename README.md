@@ -1,33 +1,37 @@
 <!-- docs-canon:writing multilingual -->
 # docs-canon
 
-**One local Kanban board for the people and AI agents working in your repository.**
+**Track work on a local, read-only Kanban board. Give instructions in your existing app session.**
 
-[English](#english) · [한국어](#한국어) · [简体中文](#简体中文)　|　[1.6.2 release notes](docs/HISTORY.md#v162) · [GitHub release v1.6.2](https://github.com/CountJung/docs-canon/releases/download/v1.6.2/docs-canon-1.6.2.zip) · [Releases](https://github.com/CountJung/docs-canon/releases) · [MIT](LICENSE)
+[English](#english) · [한국어](#한국어) · [简体中文](#简体中文)　|　[Read-only board · main ZIP](https://github.com/CountJung/docs-canon/archive/refs/heads/main.zip) · [v1.6.2 notes](docs/HISTORY.md#v162) · [Releases](https://github.com/CountJung/docs-canon/releases) · [MIT](LICENSE)
 
 `Codex` · `Claude Code` · `Gemini CLI` · `Antigravity`　/　`Python 3.9+` · `Git` · `No pip packages`
 
 ## English
 
-**On main** · [Office workflows and skill discovery](skills/docs-canon/references/office.md) cover reconciliation, reporting, legal document comparison, medical record summaries and general administration. Start with installed skills, then review additional guides before linking them to a project. Humanize is on by default for document prose. Use the repository copy for these changes.
+**The web board on `main` is read-only.** Open a card, choose **Copy instructions**, then paste and send the text in the app conversation where the work started. A linked conversation lets you read shared messages. It does not give the board access to the app's input.
 
-**[New in 1.6.2](docs/HISTORY.md#v162)** · Concurrent launches share one server per board. A slow reply no longer starts a second server, and incomplete links no longer stall document checks.
+| Where | What you can do |
+| --- | --- |
+| Web board | Search tasks, check progress and evidence, view shared messages and preview a suggested answer. Copying a draft does not submit or approve it. |
+| Original app | Choose the conversation, model and files. Send instructions, review changes and run checks there. |
+| Terminal | Start a separate batch or request a review explicitly. These commands do not continue the conversation in an open app window. |
 
-**The web board is read-only.** View the linked app conversation or copy a card’s instructions into the original app session. The board cannot deliver work to a running app window. Batch commands run separately in the terminal.
+The browser cannot send a message, launch an agent, upload files or apply changes. You can still change local preferences and check available usage figures.
 
-Open a card and see **what changed, what was tested, what is blocked and who goes next**. When you switch agents or hand a task to a teammate, the task ID, acceptance criteria and evidence stay in the repository.
+Task IDs, acceptance criteria and verification records live in Markdown. Teammates who open the same Git revision see the same recorded work. Each person keeps their own app session.
 
-docs-canon combines an [agent skill](skills/docs-canon/SKILL.md), a Markdown checker and a local web board. You can run it without a separate collaboration app like Orca, a separate database server or a hosted board. The board works without an AI subscription. For optional AI steps, use the official clients you have already signed into, within the limits of your plan.
+docs-canon combines an [agent skill](skills/docs-canon/SKILL.md), a Markdown checker and a local board. Viewing the board requires no AI subscription, hosted service or separate database server. For coding and [office work](skills/docs-canon/references/office.md), use your signed-in client within your plan.
 
 ### Ask your agent to set it up
 
 Check the publisher, inspect the installer and verify every supplied checksum and signature before running any script.
 
-[Download the v1.6.2 release ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.6.2/docs-canon-1.6.2.zip), extract it and give your agent the folder and the project you want to work on. If you cloned this repository, the installer is in [skills/docs-canon](skills/docs-canon/).
+For the read-only board, use [the skill folder on main](https://github.com/CountJung/docs-canon/tree/main/skills/docs-canon). Clone the repository or extract the [main source ZIP](https://github.com/CountJung/docs-canon/archive/refs/heads/main.zip), then open `skills/docs-canon`. The [v1.6.2 release](docs/HISTORY.md#v162) predates this change.
 
 > Inspect the docs-canon installer and check my environment. With my permission, install missing Python and Git, install the skill and verify it. In my project, run docs-canon -init, keep existing documents, open the board and show me the first ready task. Do not send project files to a model during setup.
 
-Or run the installer yourself from the extracted **docs-canon** folder.
+To install manually, run one command from `skills/docs-canon`.
 
 | Platform | Install and verify | Also install missing prerequisites |
 | --- | --- | --- |
@@ -46,41 +50,45 @@ python -I -B -S -X utf8 "$HOME/.claude/skills/docs-canon/scripts/check_docs.py" 
 
 Use `python3` if needed. Replace `--board ensure` with `--init --dry-run` to preview setup or `--board stop` to stop the server.
 
-- **First visit** — The board looks for an existing task list. If none is found, it creates missing files among `docs/TODO.md`, `docs/STATUS.md` and `docs/README.md`. The agent checks suggested tasks against the implementation. Existing documents are preserved.
-- **Daily work** — Open the card, check its next step, then select **Copy instructions**. Paste them into the existing app conversation and submit there.
-- **Handoff** — Keep one ID when moving work into a waiting state or reopening it. The checker detects broken links, missing evidence and dependency problems. Commit the shared Markdown so teammates can open their own board from the same revision.
+- **First visit** · The launcher can create missing starter documents when no task list exists. To inspect the proposed files first, run `--init --dry-run`. Read-only mode applies to the browser.
+- **Daily work** · Use **Details and instructions** on a card or subtask. For a decision, choose **Preview** beside a suggested answer. Check the text before copying it into the app.
+- **Progress** · Update the task in Markdown. A visible tab refreshes every five seconds. The running indicator reflects a reported start, not a live connection to the worker.
 
-**View app chat** shows the messages the app shares with this project. The browser cannot start a worker, run a batch or apply a patch.
+**View app chat** shows exchanges shared with this project. If the list is empty, start in the original app and check the project connection. If an older board still offers **Apply**, preserve any pending draft before switching versions.
 
 ### Work across languages
 
-The board uses your project preference and system language, with English and Korean menus. Select **Maintain translated documents** to request a language edition from the agent. A teammate can read Chinese documents with English menus while another reads Korean. Shared IDs connect each translation to the original. The board flags missing or outdated translations.
+English and Korean menus are available. **Maintain translated documents** saves a preference for the next agent task. The browser flags missing or outdated translations. The agent writes translations separately and keeps the original IDs.
 
-**Sharing boundary.** Each board runs on localhost. Teammates synchronize documents through Git. Each person has a separate local session. Before starting AI work, review the full selected files, instructions and skill text that will go to the selected services. Rework also shares drafts and feedback. Exclude secrets and private data. Sign in yourself and check plan eligibility, remaining usage and extra-credit settings. The board does not switch accounts on a limit.
+**Sharing** · Keep secrets out of copied instructions. Review file access, permissions and subscription limits in the client or terminal before submitting work.
 
 [Installation and workflow manual in Korean](skills/docs-canon/README.md) · [Checker options](skills/docs-canon/references/check.md) · [Report an issue](https://github.com/CountJung/docs-canon/issues)
 
 ## 한국어
 
-**main 브랜치 추가 기능** · [사무 업무와 스킬 탐색](skills/docs-canon/references/office.md)으로 회계·보고·법률·의료 문서와 일반 사무 업무를 진행합니다. 문서 작성 시 Humanize로 문장을 다듬는 설정이 기본으로 켜져 있습니다. 저장소의 최신 소스에서 사용할 수 있습니다.
+**`main`의 웹 칸반은 읽기 전용입니다.** 카드에서 **지시문 복사**를 누르고, 작업을 시작했던 앱의 대화에 붙여넣어 직접 전송하세요. **앱 대화 보기**는 앱에서 공유한 문답을 보여 줍니다. 대화가 연결돼 있어도 칸반에서 해당 창으로 메시지를 보낼 수 없습니다.
 
-**[1.6.2 업데이트](docs/HISTORY.md#v162)** · 여러 에이전트가 동시에 시작해도 같은 칸반 서버를 사용합니다. 서버 응답이 늦을 때 중복 실행을 막고 닫히지 않은 링크에서 검사가 멈추는 문제를 고쳤습니다.
+| 작업 위치 | 할 수 있는 일 |
+| --- | --- |
+| 웹 칸반 | 카드 검색, 진행 상황과 검증 근거 확인, 대화 조회, 제안 답변 미리보기와 지시문 복사. 복사해도 답변이 제출되거나 작업이 승인되지 않습니다. |
+| 원래 앱 | 기존 대화에서 모델과 파일을 선택하고 지시를 보냅니다. 변경 검토와 검증도 이 대화에서 이어갑니다. |
+| 터미널 | [일괄 작업](skills/docs-canon/README.md#150-일괄-실행)이나 [검토](skills/docs-canon/README.md#자동-검토)를 따로 요청합니다. 열려 있는 앱의 대화로 지시가 전달되지는 않습니다. |
 
-**웹 칸반은 읽기 전용입니다.** 기존 앱에서 대화를 이어가려면 카드의 지시문을 복사해 해당 대화에 붙여넣으세요. 일괄 작업은 터미널에서 별도로 실행합니다.
+브라우저에서는 에이전트 호출, 파일 첨부, 변경 적용을 할 수 없습니다. 언어·자동 시작 설정과 구독 잔여량 조회는 계속 사용할 수 있습니다.
 
-카드를 열면 **어디까지 구현했는지, 어떤 시험이 끝났는지, 무엇이 막혔는지, 다음 담당자가 누구인지** 확인할 수 있습니다. 담당자나 에이전트가 바뀌어도 같은 작업 ID로 완료 조건과 검증 근거를 이어갑니다.
+작업 ID, 완료 조건과 검증 근거는 Markdown에 기록합니다. 팀원은 Git으로 같은 시점의 기록을 공유하고 각자 앱에서 대화를 이어갑니다.
 
-docs-canon은 [에이전트 스킬](skills/docs-canon/SKILL.md), Markdown 검사기, 로컬 칸반 웹을 한 패키지로 제공합니다. Orca 같은 별도 협업 앱이나 데이터베이스, 전용 서버를 설치할 필요가 없습니다. 보드만 사용할 때는 AI 구독도 필요 없습니다. AI와 협업할 때는 각자 로그인한 공식 도구와 구독 플랜이 허용하는 범위에서 담당을 선택합니다.
+docs-canon은 [에이전트 스킬](skills/docs-canon/SKILL.md), Markdown 검사기와 로컬 칸반을 제공합니다. 보드 조회에는 AI 구독이나 별도 협업 앱, 데이터베이스 서버가 필요 없습니다. 개발과 [사무 업무](skills/docs-canon/references/office.md)는 각자 로그인한 공식 도구에서 구독이 허용하는 범위로 진행합니다.
 
 ### 에이전트에게 설치 맡기기
 
 스크립트를 실행하기 전에 [배포처와 설치기, 제공된 체크섬과 서명](skills/docs-canon/SKILL.md#환경-구축과-설치-보안)을 확인하세요.
 
-[1.6.2 릴리스 ZIP](https://github.com/CountJung/docs-canon/releases/download/v1.6.2/docs-canon-1.6.2.zip)을 풀고 에이전트에게 스킬 폴더와 대상 프로젝트를 알려 주세요. Git으로 복제했다면 [skills/docs-canon](skills/docs-canon/)에 설치기가 있습니다.
+읽기 전용 칸반을 쓰려면 [main 브랜치](https://github.com/CountJung/docs-canon/tree/main/skills/docs-canon)를 복제하거나 [소스 ZIP](https://github.com/CountJung/docs-canon/archive/refs/heads/main.zip)을 풀고 `skills/docs-canon` 폴더와 대상 프로젝트를 에이전트에게 알려 주세요. [v1.6.2 배포판](docs/HISTORY.md#v162)은 읽기 전용 전환 전 버전입니다.
 
 > docs-canon 설치기와 내 환경을 확인해 줘. Python이나 Git이 없으면 내 동의를 받아 설치하고 스킬까지 설치·검증해 줘. 대상 프로젝트에서 docs-canon -init으로 기존 문서를 보존하면서 칸반을 열고, 지금 시작할 수 있는 첫 작업을 보여 줘. 설치 중에는 프로젝트 파일을 모델에 보내지 마.
 
-직접 설치하려면 압축을 푼 **docs-canon** 폴더에서 환경에 맞는 명령 하나를 실행합니다.
+직접 설치하려면 `skills/docs-canon` 폴더에서 환경에 맞는 명령 하나를 실행합니다.
 
 | 환경 | 설치 및 검증 | 누락된 필수 도구까지 설치 |
 | --- | --- | --- |
@@ -101,21 +109,23 @@ python -I -B -S -X utf8 "$HOME/.claude/skills/docs-canon/scripts/check_docs.py" 
 
 필요하면 `python3`을 사용합니다. 마지막 `--board ensure`를 `--init --dry-run`으로 바꾸면 초기화 내용을 미리 보고, `--board stop`으로 바꾸면 서버를 종료합니다.
 
-- **처음 여는 프로젝트** — 기존 작업 목록부터 찾습니다. 없으면 `docs/TODO.md`, `docs/STATUS.md`, `docs/README.md` 중 누락된 파일만 만듭니다. 에이전트가 프로젝트 구현과 문서를 대조해 작업 후보를 확인합니다.
-- **작업 지시** — 카드의 다음 행동을 확인합니다. 사용자 판단은 **제안 답변 → 미리보기**에서 답변을 고릅니다. **지시문 복사**를 누른 뒤 기존 앱 대화에 붙여넣고 전송합니다.
-- **인수인계** — 보류했다가 다시 시작하거나 완료한 항목을 재점검할 때도 같은 ID를 씁니다. 검사기가 깨진 링크, 완료 근거 누락, 선행 작업 문제를 찾습니다. 팀원이 같은 상태를 보도록 Markdown을 Git으로 공유합니다.
+- **처음 열기** · 읽기 전용 범위는 브라우저입니다. 실행기는 작업 목록이 없으면 초기 문서를 만들 수 있습니다. 생성할 파일을 먼저 확인하려면 `--init --dry-run`을 사용하세요.
+- **지시문 준비** · 카드나 하위 업무에서 **상세 · 지시문 만들기**를 엽니다. 사용자 판단 카드에서는 제안 답변 옆의 **미리보기**로 내용을 확인하세요.
+- **진행 확인** · 상태는 작업 목록 원문에서 갱신합니다. 보이는 탭은 5초마다 기록을 다시 읽습니다. [실행 표시](skills/docs-canon/README.md#실행-표시-확인)는 착수 신호를 받은 카드에 붙습니다. 앱이 현재 응답 중인지까지 보장하지는 않습니다.
 
-**앱 대화 보기**에서 [원본 앱이 전달한 문답](skills/docs-canon/README.md#원본-앱-대화)을 확인합니다. 브라우저에서는 작업자를 호출하거나 변경 사항을 적용할 수 없습니다.
+**앱 대화 보기**가 비어 있으면 원래 앱에서 먼저 대화를 시작하고 [프로젝트 연결](skills/docs-canon/README.md#원본-앱-대화)을 확인하세요. 구버전 화면에 **변경 적용 대기**가 남아 있다면 필요한 변경안을 보관한 뒤 서버를 교체하세요.
 
 ### 여러 언어로 협업하기
 
-프로젝트별 선택과 시스템 언어에 따라 영어 또는 한국어 메뉴를 표시합니다. **문서도 함께 관리**를 선택하면 다음 작업에서 에이전트가 해당 언어의 문서를 추가합니다. 한 팀원은 한국어 문서로, 다른 팀원은 영어 메뉴와 중국어 문서로 같은 ID를 따라갈 수 있습니다. 번역이 누락되거나 오래되면 보드가 알려 줍니다.
+메뉴는 한국어와 영어를 지원합니다. **선택한 언어의 번역 문서도 관리**를 켜면 다음 작업을 위한 개인 설정이 저장됩니다. 보드는 번역 누락과 갱신 필요 여부를 표시합니다. 에이전트가 원본을 보존하고 같은 작업 ID로 번역 문서를 작성합니다.
 
-**공유 범위** — 보드는 각자의 컴퓨터에서 실행됩니다. 팀의 공통 상태는 Git 문서로 동기화합니다. AI 작업을 시작하기 전에 참여 서비스에 전달될 지시문, 선택한 파일 전체와 스킬 본문을 확인하세요. 재작업에는 작업본과 피드백도 전달됩니다. 비밀값과 사내 비공개 자료는 제외하세요. 각자 로그인하고 구독 자격, 잔여량, 추가 크레딧 설정을 확인하세요. 한도에 도달하면 다른 계정으로 자동 전환하지 않습니다.
+**공유 범위** · 복사한 지시문에 비밀값이 없는지 확인하세요. 파일 접근 권한과 구독 한도는 작업을 요청할 앱이나 터미널에서 확인하세요.
 
 [설치 및 사용 설명서](skills/docs-canon/README.md) · [검사기 옵션](skills/docs-canon/references/check.md) · [문제 신고](https://github.com/CountJung/docs-canon/issues)
 
 ## 简体中文
+
+**Read-only board on `main`** · **View app chat** shows shared messages only. Use **Copy instructions** and send the text in the original app. The browser cannot launch a worker, send files or apply changes. The v1.6.2 release predates this change.
 
 打开一张任务卡，就能看到**已经实现了什么、哪些测试已通过、哪里受阻、下一步由谁负责**。换用其他智能体或把工作交给同事时，任务 ID、验收标准和验证记录都会保留在仓库里。
 
@@ -123,7 +133,7 @@ docs-canon 将[智能体技能](skills/docs-canon/SKILL.md)、Markdown 检查器
 
 ### 让智能体完成安装
 
-下载并解压[技能包](https://github.com/CountJung/docs-canon/releases/download/v1.6.2/docs-canon-1.6.2.zip)，把技能文件夹和目标项目的位置告诉智能体。如果你克隆了本仓库，安装脚本位于 [skills/docs-canon](skills/docs-canon/)。
+[main ZIP](https://github.com/CountJung/docs-canon/archive/refs/heads/main.zip) → [`skills/docs-canon`](skills/docs-canon/)
 
 > 请检查 docs-canon 安装脚本和我的环境。经我同意后安装缺少的 Python 和 Git，然后安装并验证技能。在目标项目中运行 docs-canon -init，保留现有文档，打开看板并告诉我第一个可以开始的任务。安装过程中不要将项目文件发给模型。
 
@@ -149,14 +159,14 @@ python -I -B -S -X utf8 "$HOME/.claude/skills/docs-canon/scripts/check_docs.py" 
 可根据环境使用 `python3`。把 `--board ensure` 换成 `--init --dry-run` 可以预览初始化结果，换成 `--board stop` 可以关闭服务。
 
 - **首次打开** — 看板会查找现有任务清单。如果没有找到，只会补建 `docs/TODO.md`、`docs/STATUS.md` 和 `docs/README.md` 中缺少的文件。智能体会对照实际代码核实候选任务，保留已有文档。
-- **Read-only board** · Copy the instructions and submit them in the existing app session.
+- **Details and instructions** → **Copy instructions** → paste and send in the original app. Terminal batches run separately.
 - **交接工作** — 等待外部条件或重新检查已完成的任务时，沿用同一个 ID。检查器可以发现失效链接、缺少的完成证明和依赖问题。将 Markdown 提交到 Git，团队成员就能从同一版本打开自己的看板。
 
 ### 多语言协作
 
 看板会根据项目偏好和系统语言选择英文或韩文菜单。选择 **Maintain translated documents** 后，智能体会在下次工作时补充相应语言的文档。一位成员可以用英文菜单阅读中文文档，另一位成员可以阅读韩文文档。任务 ID 将译文与原文关联起来，看板会提示缺失或过期的译文。
 
-**共享范围** — 看板运行在每个人自己的电脑上，团队通过 Git 同步文档。启动 AI 工作前，请检查将要发送给所选服务的指令、完整文件和技能正文。返工时还会传递工作副本和反馈。请排除密钥及内部资料，自行登录并确认订阅资格、剩余额度和额外付费设置。达到用量上限时，看板不会自动切换账号。
+**共享范围** — 看板运行在每个人自己的电脑上，团队通过 Git 同步文档。
 
 [韩文安装与使用手册](skills/docs-canon/README.md) · [检查器选项](skills/docs-canon/references/check.md) · [反馈问题](https://github.com/CountJung/docs-canon/issues)
 
