@@ -860,7 +860,7 @@ def find_registry(root,files,docs_dir):
         candidates.append(generated)
     return min(candidates,key=lambda p:len(unregistered(root,p,docs_dir,files))) if candidates else root/"AGENTS.md"
 
-BOARD_VERSION = "1.6.1"
+BOARD_VERSION = "1.6.2"
 
 
 def project_init():
@@ -2298,7 +2298,25 @@ def current_app_binding(root, source, env):
     return event
 
 
-def ensure_board(root, paths, port, show=True, force=False, action="ensure", app_event=None, app_source=None):
+@lru_cache(maxsize=1)
+def board_locks():
+    import runpy
+    return runpy.run_path(str(Path(__file__).resolve().with_name("board_lock.py")))
+
+
+def ensure_board(root, paths, port, show=True, force=False, action="ensure", app_event=None, app_source=None, *, exact_stop=False):
+    from contextlib import nullcontext
+    identity = board_identity(root, paths)
+    if action=="ensure" and show and not force and board_option(identity,"no-auto"):
+        auto_disabled_notice()
+        return 0
+    # Serialize upgrades as well as starts. The child holds its own lifetime lock.
+    guard = board_locks()["hold"](identity, "launch", 8) if action in ("ensure", "stop") else nullcontext()
+    with guard:
+        return manage_board(root, paths, identity, port, show, force, action, app_event, app_source, exact_stop)
+
+
+def manage_board(root, paths, identity, port, show, force, action, app_event, app_source, exact_stop):
     import json
     import time
     from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -2306,11 +2324,6 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
     if not 1 <= port <= 65535:
         raise ValueError(cli("--board ensure에는 1~65535의 포트가 필요합니다.",
                              "--board ensure requires a port from 1 to 65535."))
-    identity = board_identity(root, paths)
-
-    if action=="ensure" and show and not force and board_option(identity,"no-auto"):
-        auto_disabled_notice()
-        return 0
     # Reading the macOS display and format locales can launch a process.
     build = board_build()
 
@@ -2320,14 +2333,21 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
 
     opener = build_opener(ProxyHandler({}), LocalOnly())
 
+    import socket
+    timed_out = set()
+
     def health(url):
         try:
+            timed_out.discard(url)
             with opener.open(url + "board-health", timeout=.45) as response:
                 value = json.loads(response.read(1024))
                 if isinstance(value, dict) and value.get("project") == identity and value.get("protocol") == 2:
                     return value
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            # Windows can time out connecting to an unused port. Only a connected
+            # listener that stalls while answering is evidence of a slow old board.
+            if isinstance(exc, (socket.timeout, TimeoutError)):
+                timed_out.add(url)
         return None
 
     def link_app(url, state):
@@ -2386,23 +2406,50 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
         print(cli(f"Docs Canon 칸반 {label}: {url}", f"Docs Canon board {label}: {url}"))
         return 0
 
-    ports = [port]
-    if port == 8765:
-        fallback=18000 + int(identity[:6], 16) % 20000
-        ports.extend((fallback,fallback+1))
+    fallback = 18000 + int(identity[:6], 16) % 20000
+    defaults = [8765, fallback, fallback + 1]
+    ports = defaults if port == 8765 and not exact_stop else [port]
     def address(candidate):
         return f"http://127.0.0.1:{candidate}/"
 
     def occupied(state):
         return bool(state.get("tab") or state.get("reconnecting"))
 
+    active_port = board_locks()["active_port"]
+    # Direct serve already holds the lifetime lock. Check pre-lock versions separately.
+    owner = None if action == "legacy-probe" else active_port(identity)
     found = []
-    for p in ports:
-        state = health(address(p))
+    if owner is not None and action == "probe":
+        return True
+    # A live owner takes precedence even when another launcher requested a different port.
+    # Never redirect an explicit stop to a different listener.
+    for attempt in range(5):
+        if action == "stop" and (exact_stop or port != 8765) and owner != port:
+            owner = None
+        if owner is None:
+            candidates = ports
+            if port != 8765 and action != "stop":
+                candidates = ports + [p for p in defaults if p != port]
+            for candidate in candidates:
+                state = health(address(candidate))
+                if state:
+                    found.append((candidate, state))
+                    if port != 8765 or not state.get("version") or (state.get("build")==build and state.get("tab")):
+                        break
+            break
+        state = health(address(owner)) if owner else None
         if state:
-            found.append((p,state))
-            if not state.get("version") or (state.get("build")==build and state.get("tab")):
-                break
+            found.append((owner, state))
+            break
+        time.sleep(.1)
+        owner = active_port(identity)
+    if action == "legacy-probe":
+        return bool(found or timed_out)
+    if not found and (owner is not None or timed_out):
+        if action == "probe":
+            return True
+        raise ValueError(cli("기존 칸반 또는 포트가 응답하지 않아 추가 실행을 보류했습니다. --board status로 다시 확인하세요.",
+                             "Board or port unresponsive. No new server started. Retry --board status shortly."))
     # A headless server may share a project with an already open fallback port.
     found.sort(key=lambda pair: (not occupied(pair[1]), not bool(pair[1].get("tab")),
                                  pair[1].get("build")!=build, not bool(pair[1].get("build"))))
@@ -2416,12 +2463,11 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
         for candidate, state in found:
             # Repeat while the old tab stays open. The session hook discards the first output.
             if state.get("version") and not state.get("build") and state.get("tab"):
-                print(cli(f"이전 버전({state['version']}) 보드 탭이 아직 열려 있습니다. 작성한 답변을 보관한 뒤 닫고 새 주소를 쓰세요: {address(candidate)}",
-                          f"An older board tab ({state['version']}) is open. Save your draft and close the old tab before using {address(candidate)}"))
+                print(cli(f"이전 버전({state['version']}) 보드 탭이 아직 열려 있습니다. 작성한 답변을 보관한 뒤 구판을 종료하세요: {address(candidate)}",
+                          f"An older board tab ({state['version']}) is open. Save your draft before stopping the older board at {address(candidate)}"))
     antigravity = bool(os.environ.get("ANTIGRAVITY_AGENT") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID"))
     handover = None
     daemon_port = None
-    legacy_closed = []
     for candidate, state in found:
         url = address(candidate)
         if action == "status":
@@ -2430,12 +2476,11 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
         stale = action=="ensure" and state.get("build")!=build
         if stale and not state.get("build") and state.get("version"):
             # A legacy server cannot attest to active edits. Never add a tab beside it.
-            if state.get("tab") and show and not any(s.get("build")==build and s.get("tab") for _,s in found):
-                return 0
-            if not state.get("tab"):
-                legacy_closed.append((candidate, state["version"]))
-            ports.remove(candidate)
-            continue
+            if any(s.get("build") for _,s in found):
+                continue
+            print(cli(f"이전 버전({state['version']})의 작업과 초안을 확인한 뒤 --board stop, --board ensure 순으로 실행하세요. {url}",
+                      f"Check work and drafts on the older board ({state['version']}), then run --board stop and --board ensure. {url}"))
+            return 0
         if stale and not state.get("build"):
             return announce(url,state,cli("기존 보드", "existing board"))
         if action == "ensure" and state.get("reconnecting") and not state.get("tab"):
@@ -2474,7 +2519,7 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
                 response.read(1024)
             for _ in range(40):
                 time.sleep(.1)
-                if not health(url):
+                if not health(url) and url not in timed_out and (owner is None or active_port(identity) is None):
                     if stale:
                         handover = state
                         ports = [candidate]
@@ -2488,10 +2533,6 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
     if action in ("status", "stop"):
         print(f"Not running · {root.name}")
         return 0
-    if action == "ensure":
-        for old_port, old_version in legacy_closed:
-            print(cli(f"이전 버전({old_version}) 보드(탭 닫힘)가 남아 있습니다. 구판 데몬을 종료한 뒤 교체하세요: {address(old_port)}",
-                      f"Older board ({old_version}) still running without a tab. Stop the daemon before replacing it. {address(old_port)}"))
     board_snapshot(root, paths)
     def serve_command(candidate):
         return [sys.executable, "-I", "-B", "-S", "-X", "utf8", str(Path(__file__).resolve()), str(root),
@@ -2552,9 +2593,9 @@ def ensure_board(root, paths, port, show=True, force=False, action="ensure", app
             if child.poll() is not None:
                 break
             time.sleep(.12)
-        if child.poll() is None:
-            child.terminate()
-            child.wait(timeout=3)
+        if child.poll() is None or active_port(identity) is not None:
+            raise ValueError(cli("칸반 시작을 확인하지 못했습니다. --board status로 다시 확인하세요.",
+                                 "Board startup unconfirmed. Check --board status again."))
     raise ValueError(cli("이 프로젝트 보드를 열 수 없습니다. 다른 서비스는 그대로 두고 --port로 빈 포트를 지정하세요.",
                          "Cannot open this board. Choose a free port with --port and leave other services running."))
 
@@ -2753,6 +2794,15 @@ def board_page(root, options):
 
 
 def serve_board(root, paths, port):
+    naming()["bind_empty_history"](root, paths)
+    identity = board_identity(root, paths)
+    with board_locks()["hold"](identity, "server", .2) as lease:
+        if manage_board(root, paths, identity, port or 8765, False, False, "legacy-probe", None, None, False):
+            raise ValueError(cli("기존 칸반을 확인하세요. --board status", "Check the existing board with --board status."))
+        return run_board_server(root, paths, port, identity, lease)
+
+
+def run_board_server(root, paths, port, identity, lease):
     from html import escape
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from socketserver import TCPServer
@@ -2763,8 +2813,6 @@ def serve_board(root, paths, port):
     from threading import Thread, Lock, Timer
 
     lock = Lock()
-    naming()["bind_empty_history"](root,paths)
-    identity = board_identity(root, paths)
     # A background tab needs time to reconnect after an in-place upgrade.
     import hashlib
     owner, _, old_digest = os.environ.pop("DOCS_CANON_TAB_HANDOVER", "").partition(":")
@@ -3159,12 +3207,15 @@ def serve_board(root, paths, port):
             pass
 
     class LoopbackServer(ThreadingHTTPServer):
+        allow_reuse_address = os.name != "nt"
+
         def server_bind(self):
             # HTTPServer resolves a host name on startup. The board uses only the literal loopback address.
             TCPServer.server_bind(self)
             self.server_name, self.server_port = self.server_address
 
     with board_git_reader(root) as read_git, LoopbackServer(("127.0.0.1", port), BoardHandler) as server:
+        board_locks()["publish"](lease, server.server_port)
         board_snapshot(root, paths, read_git())
         print(cli(f"Docs Canon 칸반: http://127.0.0.1:{server.server_port}/",
                   f"Docs Canon board: http://127.0.0.1:{server.server_port}/"), flush=True)
@@ -4193,7 +4244,7 @@ def main(argv=None):
     ap.add_argument("--board", choices=("serve", "ensure", "status", "stop", "markdown", "file", "check"), help="작업 칸반 보기, Markdown 출력 또는 KANBAN.md 갱신")
     ap.add_argument("--translations", action="store_true", help="추가 문서 요청과 원본 변경 확인")
     ap.add_argument("--lang", default="", help="검사·출력 언어 태그 (예: en)")
-    ap.add_argument("--port", type=int, default=8765, help="로컬 보드 포트")
+    ap.add_argument("--port", type=int, help="로컬 보드 포트")
     opening = ap.add_mutually_exclusive_group()
     opening.add_argument("--no-open", action="store_true", help="ensure로 서버만 준비")
     opening.add_argument("--open", action="store_true", help="자동 시작을 꺼도 기존 탭을 재사용하고 탭이 없을 때 열기")
@@ -4204,6 +4255,9 @@ def main(argv=None):
     queue_cli=runpy.run_path(str(Path(__file__).resolve().with_name("queue_cli.py")))
     queue_cli["arguments"](ap)
     a=ap.parse_args(argv)
+    exact_stop = a.board == "stop" and a.port is not None
+    if a.port is None:
+        a.port = 8765
     root=Path(a.root).resolve()
     _listing.clear()
     if a.check_language and (a.init or a.board or a.translations or a.queue or a.names or a.rename_doc is not None
@@ -4314,7 +4368,7 @@ def main(argv=None):
                     if not isinstance(event,dict) or "sourceProject" in event or "explicit" in event or event.get("kind")=="unlink":
                         raise ValueError("Invalid app event")
                 try:
-                    return ensure_board(root, paths, a.port, not a.no_open, a.open, a.board, event, a.app_source)
+                    return ensure_board(root, paths, a.port, not a.no_open, a.open, a.board, event, a.app_source, exact_stop=exact_stop)
                 except (ValueError, OSError) as exc:
                     if a.board != "ensure" or event:
                         raise

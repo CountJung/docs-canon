@@ -250,6 +250,122 @@ for link in ("[a](../"+"x"*60, "[a](../"+"\\"*60, "[a](../"+"x"*8192, "[a](<"*16
         self.assertEqual(self.run_check("--board","check","--strict-warnings")[0],1)
         self.assertEqual(self.board_data()["cards"][0]["next"], "")
 
+    def test_unregistered_slow_listener_blocks_legacy_fallback(self):
+        paths = self.language_fixture()
+        with patch("urllib.request.build_opener") as client, patch("subprocess.Popen") as spawn, \
+                patch.object(check, "board_build", return_value="build"):
+            client.return_value.open.side_effect = [OSError(), TimeoutError(), OSError()]
+            with self.assertRaisesRegex(ValueError, "응답"):
+                check.ensure_board(self.root, paths, 8765)
+            spawn.assert_not_called()
+
+    def test_custom_port_cannot_bypass_legacy_board(self):
+        import json
+        paths = self.language_fixture()
+        old = {"protocol":2, "version":"1.5.0", "project":check.board_identity(self.root, paths), "tab":False}
+        with patch.object(Path, "home", return_value=self.root), patch("urllib.request.build_opener") as client, \
+                patch.object(check, "run_board_server") as serve, patch("subprocess.Popen") as spawn, \
+                patch.object(check, "board_build", return_value="build"), contextlib.redirect_stdout(io.StringIO()) as out:
+            stream = unittest.mock.MagicMock()
+            stream.__enter__.return_value.read.return_value = json.dumps(old).encode()
+            client.return_value.open.side_effect = [OSError(), stream, OSError(), stream]
+            self.assertEqual(check.ensure_board(self.root, paths, 9000, show=False), 0)
+            self.assertIn("--board stop", out.getvalue())
+            with self.assertRaisesRegex(ValueError, "status"):
+                check.serve_board(self.root, paths, 9000)
+            spawn.assert_not_called()
+            serve.assert_not_called()
+
+    def test_stop_never_follows_replacement_to_another_port(self):
+        paths = self.language_fixture()
+        with patch.dict(check.board_locks(), active_port=unittest.mock.Mock(side_effect=[8765, 22111])), \
+                patch("urllib.request.build_opener") as client, patch("time.sleep"), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            client.return_value.open.side_effect = [TimeoutError(), OSError()]
+            check.ensure_board(self.root, paths, 8765, action="stop", exact_stop=True)
+            self.assertIn("Not running", out.getvalue())
+            self.assertEqual([c.args[0] for c in client.return_value.open.call_args_list],
+                             ["http://127.0.0.1:8765/board-health"] * 2)
+
+    def test_live_owner_timeout_never_launches_another_board(self):
+        paths = self.language_fixture()
+        identity = check.board_identity(self.root, paths)
+        locks = check.board_locks()
+        with patch.object(Path, "home", return_value=self.root), \
+                locks["hold"](identity, "server", 0) as lease, \
+                patch("urllib.request.build_opener") as client, patch("subprocess.Popen") as spawn, \
+                patch.object(check, "board_build", return_value="build"), patch("time.sleep"):
+            locks["publish"](lease, 22111)
+            client.return_value.open.side_effect = OSError()
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(check.main([str(self.root), "--board", "stop", "--port", "8765"]), 0)
+            self.assertIn("Not running", out.getvalue())
+            self.assertEqual(client.return_value.open.call_args.args[0], "http://127.0.0.1:8765/board-health")
+            client.reset_mock()
+            client.return_value.open.side_effect = TimeoutError()
+            self.assertTrue(check.ensure_board(self.root, paths, 8765, action="probe"))
+            with self.assertRaisesRegex(ValueError, "응답"):
+                check.ensure_board(self.root, paths, 8765)
+            self.assertTrue(all(":22111/" in call.args[0] for call in client.return_value.open.call_args_list))
+            spawn.assert_not_called()
+            with locks["hold"]("different", "server", 0):
+                self.assertEqual(locks["active_port"](identity), 22111)
+
+    def test_direct_serve_rejects_duplicate_and_recovers_after_crash(self):
+        import os, sys
+        paths = self.language_fixture()
+        identity = check.board_identity(self.root, paths)
+        cmd = [sys.executable, "-I", "-B", "-S", "-X", "utf8", check.__file__, str(self.root),
+               "--board", "serve", "--port", "0"]
+        env = dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root), CI="1")
+        with patch.object(Path, "home", return_value=self.root):
+            active = check.board_locks()["active_port"]
+            with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, encoding="utf8") as server:
+                try:
+                    line = server.stdout.readline()
+                    self.assertRegex(line, r"http://127\.0\.0\.1:\d+/")
+                    self.assertIn(f":{active(identity)}/", line)
+                    duplicate = subprocess.run(cmd, env=env, timeout=10, capture_output=True)
+                    self.assertNotEqual(duplicate.returncode, 0)
+                    self.assertIn(b"already running", duplicate.stderr)
+                finally:
+                    server.terminate()
+                    server.wait(timeout=5)
+            self.assertIsNone(active(identity))
+            with patch("http.server.ThreadingHTTPServer.serve_forever"), \
+                    patch.object(check, "chat_module", side_effect=ImportError), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(check.serve_board(self.root, paths, 0), 0)
+            self.assertIsNone(active(identity))
+
+    def test_concurrent_ensure_reuses_custom_port_and_stops_by_identity(self):
+        import os, socket, sys
+        self.language_fixture()
+        with socket.socket() as a, socket.socket() as b:
+            for sock in (a, b):
+                sock.bind(("127.0.0.1", 0))
+            ports = [str(sock.getsockname()[1]) for sock in (a, b)]
+        cmd = [sys.executable, "-I", "-B", "-S", "-X", "utf8", check.__file__, str(self.root),
+               "--no-open", "--board"]
+        env = dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root), CI="1")
+        for key in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID"):
+            env.pop(key, None)
+        def run(action, *args):
+            return subprocess.check_output(cmd + [action, *args], env=env, timeout=20, encoding="utf8")
+        try:
+            with contextlib.ExitStack() as stack:
+                jobs = [stack.enter_context(subprocess.Popen(cmd + ["ensure", "--port", port],
+                        stdout=subprocess.PIPE, encoding="utf8", env=env)) for port in ports]
+                output = [job.communicate(timeout=20)[0] for job in jobs]
+            self.assertEqual([job.returncode for job in jobs], [0, 0])
+            url = run("status").strip().split()[-1]
+            self.assertIn(url, [f"http://127.0.0.1:{port}/" for port in ports])
+            for text in output:
+                self.assertIn(url, text)
+        finally:
+            for port in ports:
+                run("stop", "--port", port)
+        self.assertIn("Not running", run("status"))
+
     def test_existing_tab_wins_over_explicit_open_and_simultaneous_requests(self):
         import json
         paths = self.language_fixture()
@@ -366,13 +482,12 @@ for link in ("[a](../"+"x"*60, "[a](../"+"\\"*60, "[a](../"+"x"*8192, "[a](<"*16
             self.assertIn(f"--board ensure --port {free_port} 으로 확인하세요", text)
             self.assertNotIn("--no-open", text)
 
-            # 명시 포트가 구판 보드뿐이면 IndexError 대신 ValueError 를 던진다.
+            # 명시 포트에 구판만 있어도 종료를 먼저 안내한다.
             with patch("urllib.request.build_opener") as client, patch("subprocess.Popen") as popen, \
                     contextlib.redirect_stdout(io.StringIO()):
                 client.return_value.open.return_value.__enter__.return_value.read.return_value = json.dumps(
                     {"protocol": 2, "version": "1.4.8", "project": identity, "tab": False}).encode()
-                with self.assertRaises(ValueError):
-                    check.ensure_board(self.root, paths, 9123, show=False)
+                self.assertEqual(check.ensure_board(self.root, paths, 9123, show=False), 0)
             popen.assert_not_called()
 
             # build 가 다른 구 빌드 보드는 먼저 종료(/board-upgrade)하지 않고 재기동을 안내한다.
@@ -419,7 +534,7 @@ for link in ("[a](../"+"x"*60, "[a](../"+"\\"*60, "[a](../"+"x"*8192, "[a](<"*16
             self.assertIn("재사용", output.getvalue())
             self.assertNotIn("IsDaemon: true", output.getvalue())
 
-            # tab=False 구판 보드는 정리 안내와 대체 포트 기동 명령을 함께 출력한다.
+            # 구판의 탭이 닫혔어도 다른 포트에 두 번째 서버를 안내하지 않는다.
             def reply_legacy(request, *args, **kwargs):
                 url = getattr(request, "full_url", request)
                 if ":8765/" in url:
@@ -437,8 +552,8 @@ for link in ("[a](../"+"x"*60, "[a](../"+"\\"*60, "[a](../"+"x"*8192, "[a](<"*16
             text = output.getvalue()
             self.assertIn("http://127.0.0.1:8765/", text)
             self.assertIn("1.4.8", text)
-            self.assertIn("IsDaemon: true", text)
-            self.assertIn("--no-open", text)
+            self.assertNotIn("IsDaemon: true", text)
+            self.assertIn("--board stop", text)
 
     def test_board_command_quotes_for_host_shell(self):
         import shlex

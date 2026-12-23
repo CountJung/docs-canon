@@ -152,6 +152,7 @@ def rollback(path,old,new,recovery):
             recovery.append((path,backup))
 
 
+LOCKS=runpy.run_path(str(Path(__file__).resolve().with_name("board_lock.py")))
 SHARING=runpy.run_path(str(Path(__file__).resolve().with_name("board_scope.py")))
 
 
@@ -391,16 +392,10 @@ class Workflow(SHARING["Sharing"]):
         self.need(not linked(path) and self.store.resolve()==self.store,"storage")
         f=path.open("a+b")
         try:
-            f.seek(0)
-            if os.name=="nt":
-                import msvcrt
-                msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
-            else:
-                import fcntl
-                fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except OSError:
+            self.need(LOCKS["try_lock"](f), "busy")
+        except Exception:
             f.close()
-            raise self.deny("busy") from None
+            raise
         return f
 
     def check_files(self,j):
