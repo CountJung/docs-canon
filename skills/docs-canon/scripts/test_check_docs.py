@@ -513,7 +513,8 @@ class CheckerTests(unittest.TestCase):
         self.assertEqual(cards, {"ASK-1": "active", "ASK-2": "ready", "ASK-3": "review",
                                  "ASK-4": "decision", "ASK-5": "decision", "ASK-6": "decision"})
 
-    def test_empty_task_list_is_not_reported_as_missing(self):
+    @patch.object(check,"system_language",return_value="ko-KR")
+    def test_empty_task_list_is_not_reported_as_missing(self, _system):
         header = "| ID | 상태 | 작업 |\n|---|---|---|\n"
         for text in ("# TODO\n", "# TODO\n\n" + header,
                      "# TODO\n\n" + header + "\n| 구획 | 무엇 |\n|---|---|\n| UI | 화면 |\n\n- 완료하면 이력으로 옮긴다.\n",
@@ -529,7 +530,8 @@ class CheckerTests(unittest.TestCase):
                 self.assertEqual((data["warnings"], data["empty"]), ([], check.NO_OPEN_TASKS))
                 self.assertIn(check.NO_OPEN_TASKS, check.board_markdown(data, {"todo": self.root/"docs/TODO.md"}))
 
-    def test_unreadable_tasks_are_reported_with_their_line(self):
+    @patch.object(check,"system_language",return_value="ko-KR")
+    def test_unreadable_tasks_are_reported_with_their_line(self, _system):
         for text, line in (("# TODO\n\n- 로그인 오류 수정\n", 3), ("# TODO\n\n### UI-3 화면 정리\n", 3),
                            ("| 작업 | 상태 |\n|---|---|\n| 배포 | 진행 중 |\n", 3),
                            ("- 로그인 버튼 반응 없음\n", 1), ("  - 로그인 수정\n", 1),
@@ -544,6 +546,13 @@ class CheckerTests(unittest.TestCase):
         self.write("docs/TODO.md", "# TODO\n")
         self.write("docs/PENDING.md", "- [ ] 서버 확인\n")
         self.assertEqual(self.board_data()["warnings"], [f"PENDING 1{check.UNREAD_TASK}"])
+
+    @patch.object(check,"system_language",return_value="en-US")
+    def test_empty_and_unread_notices_in_english(self, _system):
+        self.write("docs/TODO.md", "# TODO\n")
+        self.assertTrue(self.board_data()["empty"].startswith("No open tasks"))
+        self.write("docs/TODO.md", "- Fix sign-in\n")
+        self.assertTrue(self.board_data()["warnings"][0].startswith("TODO 1: item not readable"))
 
     def test_row_without_id_is_not_called_empty(self):
         for cell in ("-", ""):
