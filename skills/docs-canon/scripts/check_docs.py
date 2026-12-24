@@ -434,16 +434,39 @@ def anchor_warnings(root, files, related):
                 found.append(f"{rel(f,root)}: {d}")
     return found
 
+DONE_HEADING = re.compile(
+    r"^#{1,6}\s+(?:(?:끝낸|끝난|완료한|완료된|완료)(?:\s*(?:항목|작업|업무|목록|이력|내역|기록)|\s+일)?"
+    r"|(?:completed|finished|done)(?:\s+(?:items|tasks|work))?)\s*(?:\([^)]*\))?\s*#*$", re.I)
+
+
+def done_sections(lines):
+    """작업 ID를 나열한 완료 목록 구획의 제목 행. '완료 기준'과 작업 ID가 없는 구획은 제외한다."""
+    found = []
+    for index, line in enumerate(lines):
+        if not DONE_HEADING.match(line):
+            continue
+        level = len(line) - len(line.lstrip("#"))
+        body = []
+        for following in lines[index + 1:]:
+            if re.match(rf"^#{{1,{level}}}\s", following):
+                break
+            body.append(following)
+        if task_ids("\n".join(body)):
+            found.append(index + 1)
+    return found
+
+
 def done_items(root, files, todo=None):
-    """TODO의 완료 체크 항목과 작업 상태가 완료·취소인 표 행을 찾는다."""
+    """TODO의 완료 체크 항목, 완료 목록 구획, 작업 상태가 완료·취소인 표 행을 찾는다."""
     found = []
     for path in files:
         if path != todo and "todo" not in path.name.casefold():
             continue
         lines = visible(read(path)).splitlines()
         status_index = None
+        sections = set(done_sections(lines))
         for index, line in enumerate(lines):
-            if DONE_ITEM.match(line):
+            if DONE_ITEM.match(line) or index + 1 in sections:
                 found.append(f"{rel(path, root)}:{index + 1}")
             if "|" not in line:
                 status_index = None
@@ -1227,7 +1250,12 @@ def collect_cards(source, text, cards, warnings):
         linked = spots.get(target, []) if raw_link else []
         matching = [item for item in candidates if item[0] in linked]
         if not matching and linked:
-            matching = [item for item in candidates if item[0]-1 in linked]
+            def anchor_above(line_index):
+                prev = line_index - 1
+                while prev >= 0 and not lines[prev].strip():
+                    prev -= 1
+                return prev in linked
+            matching = [item for item in candidates if anchor_above(item[0])]
         if not matching and not raw_link and counts[key] == 1:
             matching = candidates[:1]
         pos, label, body, mark = matching[0] if matching else (idx, "", [], "")

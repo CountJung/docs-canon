@@ -863,6 +863,16 @@ TBD
                 self.kanban_fixture(f"| {status} | CARD-101 | CARD-102 |\n| ⏳ | CARD-102 | |\n")
                 self.assertIn("CARD-101: 선행 CARD-102 완료 근거 없음", self.run_check("--kanban")[1])
 
+    def test_done_items_flags_completed_list_sections(self):
+        todo = self.root / "docs" / "TODO.md"
+        todo.parent.mkdir(parents=True, exist_ok=True)
+        todo.write_text("# TODO\n\n## 끝낸 항목\n\nCARD-101(2026-10-28), CARD-102 — 근거는 이력.\n\n"
+                        "## Completed tasks\n\nTASK-101\n\n## 완료\n\nTASK-102\n", encoding="utf-8")
+        self.assertEqual(check.done_items(self.root, [todo], todo), ["docs/TODO.md:3", "docs/TODO.md:7", "docs/TODO.md:11"])
+        todo.write_text("# TODO\n\n## 공통 완료 기준\n\nTASK-101 은 시험 통과.\n\n## 완료일\n\nTASK-103\n\n"
+                        "## 끝난 항목\n\n[이력](JOURNAL.md)에서 찾는다.\n\n## 열린 작업\n\nTASK-102\n", encoding="utf-8")
+        self.assertEqual(check.done_items(self.root, [todo], todo), [])
+
     def test_done_row_warning_reads_marker_and_date(self):
         self.write("docs/TODO.md", "| 상태 | ID |\n|---|---|\n| ✅ | CARD-101 |\n| 완료 2026-12-14 | CARD-102 |\n"
                    "| 완료됨 | CARD-103 |\n| 취소 | CARD-104 |\n| 🚧 | CARD-105 |\n")
@@ -1167,6 +1177,24 @@ TBD
         self.assertEqual([c["gate"] for c in cards],["서버 허용","브라우저 허용"])
         self.assertNotIn("서버 허용",cards[1]["instruction"])
         self.assertEqual(cards[1]["anchor"],"card-201-web")
+
+    def test_blank_line_between_anchor_and_heading_matches_card_detail(self):
+        self.write("docs/TODO.md", "열린 작업 없음")
+        self.write("docs/PENDING.md",
+                   "| ID | 작업 |\n|---|---|\n"
+                   "| [EU-01-T01](#eu-01-t01) | 빈 줄 허용 |\n"
+                   "| [EU-02-T01](#eu-02-t01) | 중간 내용 경고 |\n\n"
+                   "<a id=\"eu-01-t01\"></a>\n\n"
+                   "### EU-01-T01 · 0% · 대기\n- 재개 조건: 환경 확정\n\n"
+                   "<a id=\"eu-02-t01\"></a>\n"
+                   "다른 문단\n"
+                   "### EU-02-T01 · 0% · 대기\n- 재개 조건: 별도 확인\n")
+        data = self.board_data()
+        warnings = [w for w in data["warnings"] if "상세 링크 확인 필요" in w]
+        self.assertEqual(warnings, ["EU-02-T01: 4행에 대응하는 상세 링크 확인 필요"])
+        first = next(c for c in data["cards"] if c["id"] == "EU-01-T01")
+        self.assertEqual(first["anchor"], "eu-01-t01")
+        self.assertEqual(first["gate"], "환경 확정")
 
     def test_chat_identity_survives_unanchored_scope_reordering(self):
         self.write("docs/TODO.md","# TODO\n")
