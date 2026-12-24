@@ -156,11 +156,16 @@ class SkillReview(unittest.TestCase):
             self.assertEqual(review.review(folder)["findings"][0]["kind"], "limit")
 
     def test_hostile_text_does_not_stall_the_review(self):
+        def cost(unit):
+            started = time.process_time()
+            review.scan("a.md", unit * (400000 // len(unit)))
+            return time.process_time() - started
+
+        # Compare with plain text on the same machine. A fixed limit in seconds fails on a busy runner.
+        plain = min(cost("Read the notes. ") for _ in range(3))
         for unit in ("curl ", "ignore all ", "사용자에게 가 ", "\\x41", "A", "-X ", "> ", "do not tell ", "sudo a ", "curl -o a ", "| ", "not "):
             with self.subTest(unit=unit):
-                started = time.monotonic()
-                review.scan("a.md", unit * (400000 // len(unit)))
-                self.assertLess(time.monotonic() - started, 10)
+                self.assertLess(cost(unit), plain * 15)
 
 
 if __name__ == "__main__":
