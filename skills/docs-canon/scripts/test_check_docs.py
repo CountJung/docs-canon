@@ -2319,6 +2319,58 @@ TBD
         self.assertEqual([c["group"] for c in cards],["waiting","waiting"])
         self.assertEqual((cards[0]["gate"], cards[1]["deps"]), ("↳","↳"))
 
+    def test_named_dotted_ids_keep_their_full_path_and_nearest_declared_parent(self):
+        keys = ["JOB-01.THEME", "JOB-01.THEME.APP-04.LIGHT",
+                "JOB-01.THEME.APP-04.LIGHT.USERS", "JOB-01.THEME.APP-04.LIGHT.DATA"]
+        header = "| 순서 | 상태 | ID | 작업 |\n|---|---|---|---|\n"
+        rows = [f"| {marker} | 진행 중 | [{key}](#{key.lower().replace('.', '')}) | Name |\n"
+                for marker, key in zip(("1", "↳", "↳ ↳", "↳ ↳"), keys)]
+        text = header + "".join(rows) + "\n" + "".join(f"### {key}\nDetails\n" for key in keys)
+        path = self.write("docs/TODO.md", text)
+        cards, warnings = {}, []
+        check.collect_cards("todo", text, cards, warnings)
+        self.assertEqual(warnings, [])
+        self.assertEqual(list(cards), keys)
+        self.assertEqual([c.get("parentId") for c in cards.values()],
+                         [None, keys[0], keys[1], keys[1]])
+        self.assertEqual(check.updated_todo_issues(self.root, path, [keys[2]]), [])
+        self.assertEqual(set(check.records(text)), set(keys))
+        self.assertEqual(check.task_ids("JOB-12.QUERY.V2.LOAD · JOB-12.QUERY"),
+                         ["JOB-12.QUERY.V2.LOAD", "JOB-12.QUERY"])
+        self.assertEqual(check.task_ids("JOB-01..BAD UTF-8 SHA-256 AES-256-CBC API-KEY"), [])
+
+    def test_named_paths_do_not_hide_wrong_parents_or_duplicate_waits(self):
+        header = "| 순서 | ID | 상태 |\n|---|---|---|\n"
+        cards, warnings = {}, []
+        check.collect_cards("todo", header + "| 1 | JOB-01.SITE | Ready |\n"
+                            "| ↳ | JOB-01.SITES.FORM | Ready |\n", cards, warnings)
+        self.assertNotIn("parentId", cards["JOB-01.SITES.FORM"])
+        self.assertTrue(any("↳" in warning for warning in warnings))
+        waiting = header + "| 1 | JOB-02.SAVE.NEW | 대기 |\n| 2 | JOB-02.SAVE.NEW | 대기 |\n"
+        check.collect_cards("pending", waiting, cards, warnings)
+        self.assertEqual(sum(c["id"] == "JOB-02.SAVE.NEW" for c in cards.values()), 2)
+        self.assertTrue(any("JOB-02.SAVE.NEW" in warning for warning in warnings))
+
+    def test_named_paths_keep_immediate_numbered_parents_and_ignore_link_files(self):
+        self.assertEqual(check.child_parent("JOB-01.SITE-02-01", {"JOB-01.SITE"}), "JOB-01.SITE-02")
+        self.assertEqual(check.child_parent("JOB-01.SITE.2.1", {"JOB-01.SITE"}), "JOB-01.SITE.2")
+        self.assertTrue(check.closure_evidence("[결과](archive-2025.md) 통과", "JOB-01.SITE"))
+        self.assertTrue(check.closure_evidence("검증 [결과](archive-2025.md)", "JOB-01.SITE"))
+        self.assertFalse(check.closure_evidence("[결과](archive-2025.md#job-02.site) 통과", "JOB-01.SITE"))
+        self.assertFalse(check.closure_evidence("[JOB-02.SITE](archive-2025.md) 통과", "JOB-01.SITE"))
+        known = {"JOB-01.SITE", "JOB-02.SITE"}
+        for suffix in ("", "-results"):
+            line = f"[결과](archive-2025.md#job-02site{suffix}) 통과"
+            self.assertFalse(check.closure_evidence(line, "JOB-01.SITE", known))
+            self.assertTrue(check.closure_evidence(line, "JOB-02.SITE", known))
+        known.add("JOB-02.SITE-04")
+        for prefix in ("", "2026-12-24-"):
+            for suffix in ("", "-results"):
+                line = f"[결과](archive-2025.md#{prefix}job-02site-04{suffix}) 통과"
+                self.assertTrue(check.closure_evidence(line, "JOB-02.SITE-04", known))
+                self.assertFalse(check.closure_evidence(line, "JOB-02.SITE", known))
+                self.assertFalse(check.closure_evidence(line, "JOB-01.SITE", known))
+
     def test_alphanumeric_and_table_only_task_ids(self):
         todo = (
             "# 할 일\n\n"

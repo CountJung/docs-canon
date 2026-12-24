@@ -35,7 +35,7 @@ def naming():
 
 
 HISTORY_NAMES = tuple(Path(x).stem.lower() for x in naming()["NAMES"]["history"])
-TASK_ID = re.compile(r"(?<![\w.-])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-(?:\d+|[A-Z]+\d+)(?:[.-](?:\d+|[A-Z]\d*))*(?![\w-]|\.[A-Za-z0-9])")
+TASK_ID = re.compile(r"(?<![\w.-])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-(?:\d+|[A-Z]+\d+)(?:\.(?:\d+|[A-Z][A-Z0-9]*)|-(?:\d+|[A-Z]\d*))*(?![\w-]|\.+[A-Za-z0-9])")
 TABLE_TASK_ID = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$")
 NOT_TASK_ID = re.compile(r"^(?:UTF|ISO|SHA|TLS|RFC|IEEE)-")
 
@@ -326,8 +326,16 @@ def kanban_issues(root, todo, pending, histories, verified=None):
     return issues
 
 
-def child_parent(key):
-    # 부모-번호 형식만 판별한다. 복합 프로젝트 접두어의 하이픈은 유지한다.
+def child_parent(key, declared=None):
+    # A named path can start at a feature or skip unlisted levels, for example
+    # JOB-01.THEME → JOB-01.THEME.APP-04.LIGHT. Only match whole segments.
+    if re.search(r"\.[A-Z][A-Z0-9]*[A-Z][A-Z0-9]*$", key):
+        while "." in key:
+            key = key[:max(key.rfind("."), key.rfind("-"))]
+            if declared is None or key in declared:
+                return key
+        return None
+    # Numbered children still require their immediate parent.
     match = re.match(r"^(.+-(?:[A-Z]+)?\d+[A-Z0-9.-]*)[.-](?:\d+|[A-Z]\d*)$", key)
     return match[1] if match else None
 
@@ -343,7 +351,7 @@ def priority_ranks(lines, rows):
         cells = table_values(lines[pos])
         value = cells[col].upper() if col < len(cells) else ""
         rank = int(value[1]) if re.fullmatch("P[0-3]", value) else 4
-        ranks[key] = ranks.get(child_parent(key), rank)
+        ranks[key] = ranks.get(child_parent(key, ranks), rank)
     return ranks if any(rank < 4 for rank in ranks.values()) else {}
 
 
@@ -357,13 +365,14 @@ def updated_todo_issues(root, path, expected_ids, *, waiting=False):
         return [cli(f"{label}: ID 열이 있는 상단 작업 표 없음", f"{label}: No task table with an ID column")]
     locations = anchor_locations(lines)
     issues, expected = [], []
+    declared = {key for _, key, _ in rows}
     for name in expected_ids:
         key = name.upper()
         chain = []
-        parent = child_parent(key)
+        parent = child_parent(key, declared)
         while not waiting and parent and parent not in expected:
             chain.append(parent)
-            parent = child_parent(parent)
+            parent = child_parent(parent, declared)
         expected.extend(reversed(chain))
         expected.append(key)
     if waiting:
@@ -382,7 +391,7 @@ def updated_todo_issues(root, path, expected_ids, *, waiting=False):
         for row in rows:
             key = row[1]
             rank = ranks[key]
-            if wanted[rank] and (key in expected or not child_parent(key)):
+            if wanted[rank] and (key in expected or not child_parent(key, declared)):
                 checked.append(row)
                 wanted[rank] -= 1
         rows = checked
@@ -544,15 +553,27 @@ def negative_evidence(line):
 def closure_evidence(line, key, known=()):
     # 다른 업무의 링크와 미실시·미통과 문구는 현재 ID의 검증 결과가 아니다.
     def mark_reference(match):
-        label = board_text(match[0]).split(" ", 1)[0]
+        text = board_text(match[0])
+        label = text.split(" ", 1)[0]
         target = unquote(match[1].strip("<>").partition("#")[2]).upper()
-        linked = set(task_ids(match[0].upper()))
+        # File names such as archive-2025.md are paths, not task references.
+        linked = set(task_ids(text.upper()))
         if valid_dependency(label):
             linked.add(label)
         # A generic anchor such as #unit-tests is not a task declaration.
-        if target in known:
-            linked.add(target)
-        return "\0" if linked - {key} else match[0]
+        # Dated history headings can have a title after the dotless GitHub ID.
+        anchor = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", target)
+        if anchor in known:
+            linked.add(anchor)
+        elif anchor:
+            matches = {other for other in known if "." in other
+                       and (anchor + "-").startswith(other.replace(".", "") + "-")}
+            if matches:
+                longest = max(len(other.replace(".", "")) for other in matches)
+                linked.update(other for other in matches if len(other.replace(".", "")) == longest)
+            else:
+                linked.update(task_ids(anchor))
+        return "\0" if linked - {key} else f"[{text}]()"
     # Ignore a different task's entire clause, including any PASS after its link.
     parts = re.split(r"[·,;]|(?<=\.)\s+", LINK.sub(mark_reference, line))
     # Ignore only the embedded "이전" in "에이전트" when detecting past results.
@@ -605,7 +626,7 @@ def transition_issues(root, todo, pending, histories, paths, updated, closed):
         for pos, key, _ in rows:
             if not key:
                 continue
-            parent = child_parent(key)
+            parent = child_parent(key, active)
             while ancestors and ancestors[-1] != parent:
                 ancestors.pop()
             if checking_todo or key in focus:
@@ -1209,7 +1230,7 @@ def collect_cards(source, text, cards, warnings):
         if not child or idx != previous + 1:
             ancestors.clear()
         if child:
-            parent = child_parent(key)
+            parent = child_parent(key, counts)
             while ancestors and ancestors[-1][0] != parent:
                 ancestors.pop()
             if ancestors and (not outline or not ancestors[-1][1]
