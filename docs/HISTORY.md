@@ -4,6 +4,20 @@
 
 2026-12-24 압축 — 1.6.2 이하의 상세 기록은 [압축 전 이력](https://github.com/CountJung/docs-canon/blob/3008154d8f3f42f871a64f10dbc3a0e2cd89b221/docs/HISTORY.md)에서, 버전별 배포 파일은 [릴리즈](https://github.com/CountJung/docs-canon/releases)에서 확인한다.
 
+## v2.1.1
+
+답을 받은 판단 카드가 칸반의 **사용자 판단**에 계속 남던 문제를 고쳤다.
+
+[릴리즈](https://github.com/CountJung/docs-canon/releases/tag/v2.1.1)
+
+### BOARD-12 — 답을 받은 판단 카드의 상태 전환 · 2026-12-24 (완료)
+
+- 담당 · Claude
+- 변경 · 답을 받으면 작업 전에 상태를 `진행 중`으로 바꾸는 [규칙과 양식](../skills/docs-canon/references/task-list.md#답을-받은-판단-카드)을 추가했다. 상태를 바꾸지 않고 `--working-id`를 실행하면 고칠 방법을 알린다. 답과 기록을 모두 채운 답한 질문은 열린 카드에서 뺀다.
+- 재현 · 새 회귀 시험은 이전 코드에서 실패했다.
+- 검증 · Windows에서 저장소와 설치본의 회귀 시험이 각각 437건 통과했다. 독립 리뷰를 세 차례 거쳐 지적 10건을 반영했다.
+- 범위 · 배포 파일의 해시와 내려받기는 게시 단계에서 확인한다.
+
 ## v2.1.0
 
 칸반에 [Wiki 탭](../skills/docs-canon/README.md#210-wiki-탭)을 추가했다. 설계, 문제 해결, 운영 지식을 주제별로 찾고 근거와 관련 카드로 이동할 수 있다. 하위 폴더의 프로젝트도 알아본다.

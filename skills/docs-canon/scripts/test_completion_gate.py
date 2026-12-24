@@ -207,6 +207,36 @@ class GateTests(unittest.TestCase):
         self.assertEqual(record("docs/wiki/value.md"), 0)
         self.assertEqual(self.gate("check", "JOB-1"), (0, "JOB-1 · PASS\n"))
 
+    def test_answered_question_moved_to_the_answer_table_is_not_lost(self):
+        rows = lambda status: f"| {status} | JOB-1 | 기능 | - | 개발자 |\n"
+        ask = "\n| ID | 상태 | 질문 |\n|---|---|---|\n| ASK-1 | 🙋 사용자 답 필요 | 지울까요? |\n"
+        self.todo(rows("진행 중") + ask)
+        self.commit("question")
+        filed = "\n| ID | 질문 | 답 | 기록 |\n|---|---|---|---|\n| ASK-1 | 지울까요? | 지운다 | {} |\n"
+        self.todo(rows("진행 중") + filed.format("JOB-1"))
+        self.assertEqual(self.gate("check"), (0, "PASS\n"))
+        # Work recorded only by a commit still needs its finished entry and the checks.
+        for body in ("", filed.format("1234567"), filed.format("ASK-1 이력")):
+            self.todo(rows("진행 중") + body)
+            self.assertIn("ASK-1: TODO·PENDING에서 빠졌지만", self.gate("check")[1], body)
+        self.finish("ASK-1")
+        self.todo(rows("진행 중") + filed.format("[이력](HISTORY.md)"))
+        self.assertIn("ASK-1: 필수 검사 · 검증 기록 없음", self.gate("check")[1])
+        self.gate("run", "ASK-1")
+        self.assertEqual(self.gate("check"), (0, "PASS\n"))
+        self.todo(rows("진행 중") + filed.format("[이력](HISTORY.md)") + "\n#### ASK-1\n\n- 지금: 남은 상세\n")
+        self.assertIn("하단 상세가 남아 있음", self.gate("check")[1])
+        # With no open task the table of answered questions is the first one in the document.
+        self.write("docs/HISTORY.md", check.read(self.root / "docs/HISTORY.md")
+                   + "\n### JOB-1 — 기능 · 2026-12-24 (완료)\n\n- 검증 · JOB-1 단위 시험 통과\n")
+        self.gate("run", "JOB-1")
+        self.write("docs/TODO.md", "# TODO\n\n열린 작업 없음\n" + filed.format("[이력](HISTORY.md)"))
+        self.assertEqual(self.gate("check"), (0, "PASS\n"))
+        self.commit("closed")
+        self.write("docs/TODO.md", check.read(self.root / "docs/TODO.md") + "\n메모\n")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(check.main([str(self.root), "--changed", "--strict-warnings"]), 0, out.getvalue())
+
     def test_wiki_of_a_top_level_todo_is_not_a_source_folder(self):
         (self.root / "docs/TODO.md").replace(self.root / "TODO.md")
         tree = lambda: GATE["Gate"](self.root, vars(check)).tree("worktree")

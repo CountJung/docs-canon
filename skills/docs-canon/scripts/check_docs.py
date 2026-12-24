@@ -245,7 +245,8 @@ def kanban_issues(root, todo, pending, histories, verified=None):
         return []
     task_text = read(todo)
     todo_cards, issues = {}, []
-    collect_cards("todo", task_text, todo_cards, [])
+    answered = {}
+    collect_cards("todo", task_text, todo_cards, [], answered)
     if not any(c["deps"] for c in todo_cards.values()):
         return []
     graph, states = {}, {}
@@ -301,7 +302,7 @@ def kanban_issues(root, todo, pending, histories, verified=None):
         return all(ok for day, ok in outcomes if day == latest)
     for key, deps in graph.items():
         for before in deps:
-            if before not in graph and before not in waiting and before not in history:
+            if all(before not in found for found in (graph, waiting, history, answered)):
                 issues.append(f"{key}: 알 수 없는 선행 ID {before}")
                 continue
             satisfied = (before not in graph and before not in waiting
@@ -640,10 +641,17 @@ def transition_issues(root, todo, pending, histories, paths, updated, closed):
             return ""
         return "\n".join(git_lines(root, "show", f"HEAD:./{rel(path, root)}") or [])
 
+    def filed_only(doc):
+        """Answered questions without an open row. Their table can be the first one when no task is open."""
+        cards, filed = {}, {}
+        collect_cards("todo", doc, cards, [], filed)
+        return filed.keys() - {c["id"] for c in cards.values()}
+
     text = current(todo)
     lines = visible(text).splitlines()
     rows, end = work_table(lines)
-    active = {key for _, key, _ in rows if key}
+    filed = filed_only(text)
+    active = {key for _, key, _ in rows if key} - filed
     focus = {k.upper() for k in updated}
     closing = {k.upper() for k in closed}
     checking_todo = paths is None or todo in paths
@@ -670,7 +678,7 @@ def transition_issues(root, todo, pending, histories, paths, updated, closed):
         warnings.append(cli("HEAD가 없어 이전 회차와 대조하지 못함. 새 근거를 수동 확인",
                             "No HEAD to compare. Verify new evidence manually."))
     old_text = previous(todo)
-    before = {k for _, k, _ in work_table(visible(old_text).splitlines())[0] if k}
+    before = {k for _, k, _ in work_table(visible(old_text).splitlines())[0] if k} - filed_only(old_text)
     wait, old_wait = records(current(pending)), records(previous(pending))
     details = records("\n".join(lines[end:]))
     old_all, current_all = records(old_text), records(text)
@@ -698,7 +706,9 @@ def transition_issues(root, todo, pending, histories, paths, updated, closed):
         if not any(re.search(r"재개|복귀|재점검|재검증|재작업|reopen|resume", s, re.I) for s in body):
             report(key, cli("재개 사유·다음 행동·담당·완료 조건을 상세에서 확인",
                             "Check the reason for reopening, next action, owner and completion criteria"))
-    for key in sorted((before | closing) - active):
+    # One row in the table of answered questions may stay. A heading with the old details may not.
+    kept = filed - board_details(lines).keys()
+    for key in sorted((before | closing) - active - kept):
         if key in details:
             report(key, cli("상단에서 제거한 TODO의 하단 상세가 남아 있음", "Removed TODO row still has a detail section"))
     known = active | before | wait.keys() | old_wait.keys() | history.keys() | old_history.keys()
@@ -915,7 +925,7 @@ def find_registry(root,files,docs_dir):
         candidates.append(generated)
     return min(candidates,key=lambda p:len(unregistered(root,p,docs_dir,files))) if candidates else root/"AGENTS.md"
 
-BOARD_VERSION = "2.1.0"
+BOARD_VERSION = "2.1.1"
 
 
 @lru_cache(maxsize=1)
@@ -1189,7 +1199,9 @@ def unread_task(lines, details, listed):
     return min(missed + ([] if id_table else loose), default=None)
 
 
-def collect_cards(source, text, cards, warnings):
+def collect_cards(source, text, cards, warnings, answered=None):
+    """answered receives the questions of this document that are filed with a reply, and where each was recorded."""
+    filed = {}
     lines = visible(text).splitlines()
     spots = anchor_locations(lines)
     anchors = {i: a for a, positions in spots.items() for i in positions}
@@ -1242,6 +1254,12 @@ def collect_cards(source, text, cards, warnings):
         data = {k: board_text(v) for k,v in zip(names, values) if v.strip() and not (k in BOARD_FIELDS["priority"] and v.strip()=="↳")}
         fields = {k: next((data[n] for n in aliases if n in data), "") for k, aliases in BOARD_FIELDS.items()}
         fields = {k:v for k,v in fields.items() if v}
+        reply, place = (next((data[n] for n in aliases if data.get(n) not in (None, "-", "—")), "")
+                        for aliases in (("답", "답변", "answer"), ("기록", "record")))
+        if key.startswith("ASK-") and not fields.get("status") and reply and place:
+            # The table of answered questions keeps the reply and where it was recorded. Nothing is left to decide.
+            filed[key] = place
+            continue
         label_text = board_text(cell)
         match = re.search(re.escape(key), label_text, re.I)
         extra = label_text[match.end():].strip(" ·") if match else ""
@@ -1296,7 +1314,7 @@ def collect_cards(source, text, cards, warnings):
         previous = idx
 
     for key, entries in details.items():
-        if key in listed:
+        if key in listed or key in filed:
             continue
         idx, label, body, mark = entries[0]
         if not mark and source == "todo" and not key.startswith("ASK-"):
@@ -1319,9 +1337,11 @@ def collect_cards(source, text, cards, warnings):
                     ref = "REF-" + ref
                 add(idx, ref, board_text(box[3]), {}, f"line-{idx+1}", [], "Backlog")
     if not any(c["source"] == source and c["group"] not in ("done", "cancelled") for c in cards.values()):
-        missed = unread_task(lines, details, listed)
+        missed = unread_task(lines, details, listed | filed.keys())
         if missed is not None:
             warnings.append(f"{source.upper()} {missed+1}{UNREAD_TASK}")
+    if answered is not None:
+        answered.update(filed)
 
 
 def board_plain(value):
@@ -1942,9 +1962,9 @@ def history_table_entries(lines):
 
 
 def snapshot_cards(docs, issues, *, cancelled=None):
-    cards, warnings = {}, []
+    cards, warnings, answered = {}, [], {}
     for source in ("todo", "pending"):
-        collect_cards(source, docs[source], cards, warnings)
+        collect_cards(source, docs[source], cards, warnings, answered)
     warnings.extend(issues)
     affected = {line.partition(":")[0] for line in issues}
     for c in cards.values():
@@ -2003,6 +2023,11 @@ def snapshot_cards(docs, issues, *, cancelled=None):
     if cancelled is not None:
         cancelled.update(key for key, (_, _, _, state, _, _) in latest.items() if state == "cancelled")
         cancelled.update(c["id"] for c in cards.values() if c["group"] == "cancelled")
+        # Handed over to another task, which carries the checks. Work done under the question itself needs a
+        # finished entry in the history, so without one the gate still reports it as missing.
+        opened = {c["id"] for c in cards.values()}
+        cancelled.update(key for key, place in answered.items()
+                         if key not in opened and key not in latest and set(task_ids(place)) - {key})
     results = [c for c in cards.values() if c["group"] not in {"done", "cancelled"}]
     done = [c for c in cards.values() if c["group"] == "done"]
     results += sorted(done, key=lambda c: c["update"] if re.fullmatch(
@@ -2309,6 +2334,9 @@ def work_signal(identity, cards, start=None, end=None, *, board=None, observed=N
         if start:
             matches = [c for c in cards if c["id"] == start and c["group"] == "active"]
             if len(matches) != 1:
+                if any(c["id"] == start and c["group"] == "decision" for c in cards):
+                    raise ValueError(f"{start} is still a decision card. After the user answers, set its status column "
+                                     "(상태) to In Progress (진행 중), then run --working-id again.")
                 raise ValueError("--working-id requires one In Progress card.")
             with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf8") as stream:
                 json.dump(dict(id=start, started=time.time()), stream)

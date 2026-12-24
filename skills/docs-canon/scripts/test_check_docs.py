@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -700,6 +701,45 @@ TBD
 """)
         self.write("docs/HISTORY.md","### RUN-7\n- 2026-12-20 · 판정 회귀 3건 통과\n")
         self.assertEqual([c["id"] for c in self.board_data()["cards"] if c["quickRun"]],["RUN-1","RUN-6","RUN-8"])
+
+    def test_answered_questions_are_no_longer_decisions(self):
+        table = "| ID | 질문 | 답 | 기록 |\n|---|---|---|---|\n| ASK-1 | 지울까요? | {} | {} |\n"
+        groups = lambda: {c["id"]: c["group"] for c in self.board_data()["cards"]}
+        for answer, record in (("", ""), ("지운다", ""), ("지운다", "-"), ("", "JOB-1")):
+            self.write("docs/TODO.md", table.format(answer, record))
+            self.assertEqual(groups(), {"ASK-1": "decision"}, (answer, record))
+        self.write("docs/TODO.md", table.format("지운다", "JOB-1") + "\n#### ASK-1\n\n- 고를 것: 가 / 나\n")
+        self.assertEqual(groups(), {})
+        self.assertEqual(self.board_data()["warnings"], [])
+        # An answer in one document never hides a condition that is still open in the other.
+        self.write("docs/PENDING.md", "### ASK-1 외부 승인\n\n- 재개 조건: 승인\n")
+        self.assertEqual(groups(), {"ASK-1": "waiting"})
+        (self.root/"docs/PENDING.md").unlink()
+        self.write("docs/TODO.md", table.format("지운다", "JOB-1") + "\n| ID | 상태 | 작업 | 선행 ID |\n|---|---|---|---|\n| JOB-2 | Ready | 정리 | ASK-1 |\n")
+        card = self.board_data()["cards"][0]
+        self.assertEqual((card["id"], card["dependencyOnly"]), ("JOB-2", True))
+        self.write("docs/TODO.md", table.format("지운다", "JOB-1"))
+        # The finished entry in the history is shown again.
+        self.write("docs/HISTORY.md", "### ASK-1 — 삭제 여부 · 2026-01-02 (완료)\n\n확인함\n")
+        self.assertEqual(groups(), {"ASK-1": "done"})
+        # A question asked again under the same ID stays open.
+        self.write("docs/TODO.md", table.format("지운다", "JOB-1") + "\n| ID | 상태 | 질문 |\n|---|---|---|\n| ASK-1 | 🙋 사용자 답 필요 | 다시 |\n")
+        self.assertEqual(groups(), {"ASK-1": "decision"})
+
+    def test_answered_decision_must_leave_the_decision_column_before_work_starts(self):
+        row = "| ID | 상태 | 질문 |\n|---|---|---|\n| ASK-1 | {} | 지울까요? |\n"
+        with tempfile.TemporaryDirectory() as home:
+            env = {**os.environ, "USERPROFILE": home, "HOME": home, "DOCS_CANON_NO_BOARD": "1"}
+            def start():
+                return subprocess.run([sys.executable, "-B", "-X", "utf8", check.__file__, str(self.root), "--working-id", "ASK-1"],
+                                      env=env, capture_output=True, text=True, encoding="utf-8")
+            for waiting in ("", "대기", "🙋 사용자 답 필요"):
+                self.write("docs/TODO.md", row.format(waiting))
+                result = start()
+                self.assertEqual(2, result.returncode)
+                self.assertIn("ASK-1 is still a decision card", result.stderr)
+            self.write("docs/TODO.md", row.format("진행 중"))
+            self.assertEqual(0, start().returncode)
 
     def test_answered_decision_follows_its_stated_status(self):
         self.write("docs/TODO.md","| ID | 상태 | 무엇 |\n|---|---|---|\n"
