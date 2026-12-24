@@ -892,6 +892,12 @@ def find_registry(root,files,docs_dir):
 BOARD_VERSION = "1.6.2"
 
 
+@lru_cache(maxsize=1)
+def gate_module():
+    import runpy
+    return runpy.run_path(str(Path(__file__).resolve().with_name("completion_gate.py")))
+
+
 def project_init():
     import runpy
     return runpy.run_path(str(Path(__file__).resolve().with_name("init_project.py")))
@@ -2072,6 +2078,9 @@ def board_snapshot(root, paths, git_state=None, options=None, *, cancelled=None)
         lines.extend(tr("주의") + ": " + tr(w) for w in warnings if mentions(w, task))
         c["instruction"] = "\n".join(lines)
         c["chatStamp"] = chat_digest(c)
+    # The verdict depends on time and files outside the card, so it never changes the card stamp.
+    if (root / "docs/gate.json").is_file():
+        gate_module()["board_verdicts"](root, globals(), paths, results, (revision, branch, dirty), options["ui"] == "en")
     from datetime import date
     return {"project": root.name, "branch": branch, "revision": revision, "dirty": dirty,
             "earlier": list(earlier_cards(results, date.today())),
@@ -2115,7 +2124,7 @@ def board_markdown(snapshot, paths, recent=None):
         uri = quote(os.path.relpath(paths[c["source"]], paths["todo"].parent).replace(os.sep, "/"))
         if not c["anchor"].startswith("line-"):
             uri += "#" + quote(c["anchor"])
-        parts = [c["owner"], c["next"]]
+        parts = [c.get("verdict"), c["owner"], c["next"]]
         if c.get("parentId"):
             parts.insert(0, c["status"])
             if not depth:
@@ -2177,7 +2186,11 @@ def board_document(root, paths):
     # A shared snapshot follows the source, independently of the menu allowlist.
     source = options["source"]
     options.update(selected=source, ui="ko" if source.split("-")[0] == "ko" else "en")
-    body = board_markdown(board_snapshot(root, paths, ("", "", False), options), paths, recent=10).rstrip() + "\n"
+    snapshot = board_snapshot(root, paths, ("", "", False), options)
+    for card in snapshot["cards"]:
+        # Verification results belong to one computer. A shared file must agree everywhere.
+        card.pop("verdict", None)
+    body = board_markdown(snapshot, paths, recent=10).rstrip() + "\n"
     return path, current, BOARD_VIEW.format(hashlib.sha256(body.encode()).hexdigest()) + "\n" + body
 
 
@@ -2773,6 +2786,8 @@ ENGLISH = {
     "영향": "Impact",
     "재개 조건": "Resume when",
     "완료 조건": "Acceptance criteria",
+    "완료 게이트": "Completion gate",
+    "검증  ": "Check  ",
     "검증 근거": "Evidence",
     "완료": "Done",
     "남음": "Remaining",
@@ -3388,7 +3403,7 @@ button,select,summary{cursor:pointer}button{font-size:14px;font-weight:600}butto
 @media(prefers-reduced-motion:reduce){.task-row.is-running::after,.card.is-running::after{animation:none}}
 .card:hover{background:white;color:#152942}.card+.card{margin-top:10px}.key{font:700 14px/1.5 Consolas,monospace;color:var(--tone)}.pill{font-size:12px;padding:2px 7px;background:#edf1f5;border-radius:4px;font-weight:600;color:#3c526a}
 .title{display:block;font-size:16px;font-weight:600;letter-spacing:-.2px;margin:8px 0}.clip{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}.card .muted{display:block;margin:6px 0}.card .link{font-size:13px}.card .row:last-child{border-top:1px solid #e1e7ee;padding-top:10px;margin-top:11px}
-.gate{color:#8a4113}.primary{background:#00695d;color:white;border-color:#00695d}.primary:hover{background:#004e48;color:white}
+.gate,.verdict{color:#8a4113}.verdict.pass{color:#07534b}.verdict.fail{color:#a12622}.primary{background:#00695d;color:white;border-color:#00695d}.primary:hover{background:#004e48;color:white}
 dialog{width:min(970px,96vw);max-height:92dvh;border:0;border-radius:12px;padding:0;color:inherit}body:has(#windowList:not(:empty)) dialog[open]{max-height:calc(100dvh - 56px)!important}
 dialog[open]{position:fixed;inset:auto;margin:0;overflow:auto;overscroll-behavior:contain;box-shadow:0 12px 44px #10294238,0 0 0 1px #9fb3c4}
 dialog[open][hidden]{display:none!important}
@@ -3822,6 +3837,7 @@ function render(){
    b.append(head,node("span",c.title,"title clip"),node("span",missing(c.status)+" · 담당 "+missing(c.owner)+(c.update?" · "+c.update:""),"muted"));
    if(c.scope)b.append(node("span",c.scope,"clip"));
    if(c.gate)b.append(node("span","조건  "+c.gate,"clip gate"));
+   if(c.verdict)b.append(node("span","검증  "+c.verdict,"clip verdict "+c.verdict.split(" ")[0].toLowerCase()));
    if(c.steps.length)b.append(node("span",stepProgress(c),"muted"));
    b.append(node("span",(g==="done"?"근거  ":"다음  ")+missing(g==="done"?c.evidence:c.next),"clip"));
    const foot=node("span","","row");foot.append(node("span",g==="decision"?"답변 작성하기":"상세 · 지시문 만들기","link"));b.append(foot);
@@ -3876,6 +3892,7 @@ function show(c,b,keep=false){
   if(!c[k]&&["choice","impact","deps"].includes(k))continue;
   $("fields").append(node("dt",name),node("dd",missing(c[k])));
  }
+ if(c.verdict)$("fields").append(node("dt","완료 게이트"),node("dd",c.verdict));
  showSteps(c);
  $("body").hidden=!c.detail;$("body").open=c.group==="decision";
  $("detail").textContent=c.detail;
@@ -4306,12 +4323,16 @@ def main(argv=None):
         return board_session_start(args[0]=="--agent-work",args[1])
     if args in (["--session-start"],["--agent-work"]):
         return board_session_start(args==["--agent-work"])
+    if len(args)==2 and args[0]=="--gate-hook" and args[1] in ("codex","claude","agy"):
+        return gate_module()["hook"](args[1],globals())
     if hasattr(sys.stdout,"reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     if args[1:2]==["--skills"]:
         import runpy
         catalog=runpy.run_path(str(Path(__file__).resolve().with_name("skill_intake.py")))
         return catalog["main"](args[0],args[2:])
+    if args[1:2]==["--gate"]:
+        return gate_module()["main"](args[0],args[2:],globals())
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("root",nargs="?",default=".",help="Skill discovery: <root> --skills find QUERY")
     ap.add_argument("-init","--init",action="store_true",help="프로젝트 상태·작업 후보를 최초 기록합니다.")

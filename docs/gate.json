@@ -1,0 +1,11 @@
+{
+  "checks": [
+    {
+      "name": "package and regression tests",
+      "command": ["python", "-I", "-B", "-S", "-X", "utf8", "skills/docs-canon/scripts/doctor.py"],
+      "minutes": 10
+    }
+  ],
+  "ui": ["skills/docs-canon/scripts/*.html", "skills/docs-canon/scripts/*.js"],
+  "review": true
+}
