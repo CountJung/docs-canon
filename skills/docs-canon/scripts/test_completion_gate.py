@@ -67,7 +67,8 @@ class GateTests(unittest.TestCase):
     def write(self, name, text):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf8", newline="\n")
+        # Python 3.9 has no newline argument for write_text.
+        path.write_bytes(text.encode("utf8"))
 
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True,
@@ -494,7 +495,7 @@ class GateTests(unittest.TestCase):
         script = "#!/bin/sh" + text.split("#!/bin/sh")[1].split("# .git")[0]
         hook = self.root / ".git/hooks/pre-commit"
         hook.parent.mkdir(exist_ok=True)
-        hook.write_text(script, encoding="utf8", newline="\n")
+        hook.write_bytes(script.encode("utf8"))
         hook.chmod(0o755)
         self.finish("JOB-1")
         self.git("add", "-A")
