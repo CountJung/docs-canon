@@ -2,6 +2,14 @@
 
 ## 다음 버전
 
+### APP-6 — Antigravity 대화 연결과 모델 목록 · 2026-12-24 (완료)
+
+- 담당 · Claude
+- 변경 · Antigravity에서 실행한 `--board ensure`가 현재 최상위 대화를 [칸반에 연결한다](../skills/docs-canon/README.md#원본-앱-대화). 하위 에이전트의 대화와 다른 프로젝트 폴더는 제외한다. 모델 목록에 Carbon, Helium, Hydrogen, Orchestrator와 Antigravity에 저장된 기본 모델을 더했다. 기본 모델은 Claude나 GPT일 수 있어 보내기 전에 해당 한도도 확인하고 답변에 보고된 모델 이름을 표시한다. 기본 협업 구성의 검토 단계는 Gemini Neon (Low)을 유지한다.
+- 검증 · Windows의 Antigravity CLI 1.6.1 실제 세션에서 임시 프로젝트의 칸반에 대화가 연결됨을 확인했다. Gemini Neon (Low)로 보낸 검토 요청의 실제 응답을 받았다. 모델 ID 17개를 `agy models` 출력과 대조했다. Gemini 주간 한도가 1% 아래로 내려가자 다음 요청은 전송 전에 멈췄다.
+- 회귀 시험 · Windows Python 3.13.5에서 전체 시험이 통과했다.
+- 범위 · 저장된 기본 모델, 다른 모델의 응답과 앱 화면에서는 시험하지 않았다. 명령 샌드박스 안에서는 스킬과 칸반 상태 폴더를 읽지 못해 연결되지 않는다.
+
 ### CHK-2 — TODO에 남은 완료 목록 경고 · 2026-12-24 (완료)
 
 - 담당 · Claude

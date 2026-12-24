@@ -2401,13 +2401,24 @@ def open_browser(address):
         raise OSError()
 
 
+def antigravity_conversation(env):
+    """The current top-level conversation. Subagent conversations are ignored."""
+    own = env.get("ANTIGRAVITY_CONVERSATION_ID", "")
+    return own if env.get("ANTIGRAVITY_ROOT_CONVERSATION_ID") in (None, "", own) else ""
+
+
 def current_app_binding(root, source, env):
     bindings = [(name, env[key]) for name, key in
-                (("codex","CODEX_THREAD_ID"), ("claude","CLAUDE_CODE_SESSION_ID")) if env.get(key)]
+                (("codex","CODEX_THREAD_ID"), ("claude","CLAUDE_CODE_SESSION_ID"),
+                 ("agy","ANTIGRAVITY_CONVERSATION_ID")) if env.get(key)]
     if len(bindings) != 1:
         return None
     vendor, reference = bindings[0]
     event = dict(vendor=vendor, id=reference)
+    if vendor == "agy":
+        if source or not antigravity_conversation(env) or board_project({"cwd":str(Path.cwd())}, env) != root:
+            return None
+        return event
     if vendor == "claude":
         cwd = hook_folder({"cwd":str(Path.cwd())}, env)
         if not cwd or board_project({"cwd":str(root)}, env) != root:
@@ -2505,7 +2516,7 @@ def manage_board(root, paths, identity, port, show, force, action, app_event, ap
                     return
         except (ValueError, OSError, KeyError, ImportError, RuntimeError):
             pass  # An unavailable session must not prevent opening the board.
-        if app_source or (not app_event and os.environ.get("CODEX_THREAD_ID")):
+        if app_source or (not app_event and (os.environ.get("CODEX_THREAD_ID") or antigravity_conversation(os.environ))):
             print(cli("현재 앱 대화 미연결 · 앱의 시작 폴더와 칸반 프로젝트를 확인하세요.",
                       "App chat disconnected. Check the app starting folder and board project."))
 

@@ -49,7 +49,7 @@ class PolicyTests(unittest.TestCase):
     def test_usage_buckets_and_missing_data(self):
         def plan(buckets, job):
             chat.check_plan("agy", {"status":"SUCCESS","command":{"data":{"groups":[{"buckets":buckets}]}}},job)
-        job = chat.Turn("agy")
+        job = chat.Turn("agy", "gemini-4-neon-low")
         data = [{"id":"gemini-weekly","remaining_fraction":.06},
                 {"id":"third-party","remaining_fraction":.93},
                 {"id":"gemini-5h","remaining_fraction":.29}]
@@ -178,7 +178,34 @@ class ConversationTests(unittest.TestCase):
             self.assertFalse(self.b.rooms)
             self.assertIsNone(self.b.job)
 
+    def test_antigravity_default_model_checks_every_limit(self):
+        def plan(model, **extra):
+            buckets = [{"id":key,"remaining_fraction":value} for key, value in
+                       {"gemini-5h":1, "gemini-weekly":.5, **extra}.items()]
+            job = chat.Turn("agy", model)
+            chat.check_plan("agy", {"status":"SUCCESS","command":{"data":{"groups":[{"buckets":buckets}]}}}, job)
+        low = {"3p-5h":1, "3p-weekly":.01}
+        plan("gemini-4-neon-low", **low)
+        plan("default", **{"3p-5h":1, "3p-weekly":.5})
+        with self.assertRaisesRegex(chat.Refused, "quota"):
+            plan("default", **low)
+        for unknown in ({}, {"3p-5h":1}):  # An unknown limit must not be treated as available.
+            with self.assertRaisesRegex(chat.Refused, "quota"):
+                plan("default", **unknown)
+
+    def test_usage_check_ignores_limits_of_other_models(self):
+        def query(job, cwd, args, payload=None, authorize=False):
+            self.assertTrue(authorize)
+            chat.check_plan("agy", {"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[
+                {"id":"gemini-5h","remaining_fraction":1}, {"id":"gemini-weekly","remaining_fraction":.5},
+                {"id":"3p-5h","remaining_fraction":1}, {"id":"3p-weekly","remaining_fraction":0}]}]}}}, job)
+        with patch.object(chat, "executable", return_value="mock"), patch.object(chat, "run_call", side_effect=query):
+            result = self.b.handle(dict(action="usage",session="e"*32,card="board",vendor="agy"), None)
+        self.assertEqual(result["error"], "")
+        self.assertEqual([w["left"] for w in result["usage"]["windows"]], [100, 50])
+
     def test_model_choices_reach_only_the_correct_cli(self):
+        self.assertEqual(next(iter(chat.MODELS["agy"])), "default")
         for vendor, models in chat.MODELS.items():
             self.assertEqual(self.request("state",vendor=vendor)["models"],models)
             for model in models:
@@ -452,6 +479,7 @@ class ConversationTests(unittest.TestCase):
         for vendor, event, value in (
             ("claude", {"type":"assistant","message":{"model":"claude-haiku-4-5"}}, "claude-haiku-4-5"),
             ("agy", {"event":"result","result":{"model_id":"gemini-4-neon-low"}}, "gemini-4-neon-low"),
+            ("agy", {"event":"result","result":{"model_id":"claude-sonnet-5-5-low"}}, "claude-sonnet-5-5-low"),
             ("codex", {"type":"turn.completed","model":"gpt-6.2-sol"}, "gpt-6.2-sol"),
             ("codex", {"type":"item.completed","item":{"text":"gpt-6.2-sol"}}, ""),
             ("codex", {"type":"item.completed","item":{"type":"reasoning","model":"gpt-wrong"}}, ""),

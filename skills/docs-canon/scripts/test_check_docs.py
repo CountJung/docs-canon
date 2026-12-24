@@ -1198,6 +1198,38 @@ TBD
         self.assertEqual(first["anchor"], "eu-01-t01")
         self.assertEqual(first["gate"], "환경 확정")
 
+    def test_current_app_binding_supports_top_level_antigravity_only(self):
+        conv = "6d478899-1ce0-4841-939d-cf7aa3c1d3ce"
+        other_conv = "11111111-1111-1111-1111-111111111111"
+        other_root = self.root.parent / (self.root.name + "_other")
+        other_root.mkdir(exist_ok=True)
+        try:
+            with patch("pathlib.Path.cwd", return_value=self.root), \
+                    patch.object(check, "board_project", side_effect=lambda ev, env: Path(ev["cwd"]).resolve()):
+                self.assertEqual(
+                    check.current_app_binding(self.root.resolve(), None, {"ANTIGRAVITY_CONVERSATION_ID": conv}),
+                    {"vendor": "agy", "id": conv})
+                self.assertEqual(
+                    check.current_app_binding(
+                        self.root.resolve(), None,
+                        {"ANTIGRAVITY_CONVERSATION_ID": conv, "ANTIGRAVITY_ROOT_CONVERSATION_ID": conv}),
+                    {"vendor": "agy", "id": conv})
+                self.assertIsNone(check.current_app_binding(
+                    self.root.resolve(), None,
+                    {"ANTIGRAVITY_CONVERSATION_ID": conv, "ANTIGRAVITY_ROOT_CONVERSATION_ID": other_conv}))
+                self.assertIsNone(check.current_app_binding(
+                    self.root.resolve(), str(self.root),
+                    {"ANTIGRAVITY_CONVERSATION_ID": conv}))
+                self.assertIsNone(check.current_app_binding(
+                    self.root.resolve(), None,
+                    {"ANTIGRAVITY_CONVERSATION_ID": conv, "CODEX_THREAD_ID": other_conv}))
+            with patch("pathlib.Path.cwd", return_value=other_root), \
+                    patch.object(check, "board_project", side_effect=lambda ev, env: Path(ev["cwd"]).resolve()):
+                self.assertIsNone(check.current_app_binding(
+                    self.root.resolve(), None, {"ANTIGRAVITY_CONVERSATION_ID": conv}))
+        finally:
+            other_root.rmdir()
+
     def test_chat_identity_survives_unanchored_scope_reordering(self):
         self.write("docs/TODO.md","# TODO\n")
         def keys(first, second):

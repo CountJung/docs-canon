@@ -168,7 +168,7 @@ Claude는 [공식 상태 표시줄](https://code.claude.com/docs/en/statusline)�
 
 - 보드를 열거나 새로 고치면 같은 프로젝트 탭에 남은 최근 확인값과 Claude 상태 표시줄 기록을 불러온다. 탭이 보일 때만 5초마다 로컬 값을 확인한다. 자동 갱신은 외부 조회나 메시지 전송을 하지 않는다.
 - Codex와 Antigravity의 **조회**는 그 행의 공식 도구에서 로그인과 사용량만 확인한다. 별도 메시지를 보내지 않는다. 수동 조회는 서비스별로 1분 간격이다.
-- Codex는 공식 응답에 있는 구간만, Antigravity는 Gemini 5시간·주간 한도를 보여 준다. Claude는 [상태 표시줄 연동](#142-모델-선택과-claude-잔여량)으로 표시하며 [공식 사용량](https://claude.ai/settings/usage) 링크도 제공한다. 칸반은 그 링크를 자동으로 열거나 Claude에 사용량 확인 요청을 하지 않는다.
+- Codex는 공식 응답에 있는 구간만, Antigravity는 Gemini 5시간·주간 한도를 보여 준다. Antigravity에 저장된 기본 모델(`default`)로 보낼 때는 화면에 없는 Claude·GPT 한도도 확인하고, 하나라도 1% 이하이거나 알 수 없으면 보내지 않는다. Claude는 [상태 표시줄 연동](#142-모델-선택과-claude-잔여량)으로 표시하며 [공식 사용량](https://claude.ai/settings/usage) 링크도 제공한다. 칸반은 그 링크를 자동으로 열거나 Claude에 사용량 확인 요청을 하지 않는다.
 - Codex와 Antigravity는 마지막 수동 조회값을 표시한다. 남은 한도가 10% 이하이면 강조한다.
 
 <a id="140-칸반-전용-대화"></a>
@@ -197,7 +197,7 @@ Claude는 [공식 상태 표시줄](https://code.claude.com/docs/en/statusline)�
 
 - Codex에서 실행한 `--board ensure`는 현재 스레드의 작업 경로와 ID를 대조한다. [Codex 앱 서버](https://developers.openai.com/codex/app-server/)의 `thread/read`와 `thread/turns/list` 요약을 사용한다. 대화창이 열려 있으면 보드 갱신에 맞춰 변경을 확인한다.
 - [Claude Code](https://code.claude.com/docs/en/hooks)는 `CLAUDE_CODE_SESSION_ID`와 현재 프로젝트를 확인한다. 문답 수신에는 같은 검사기의 `--agent-work claude`가 `UserPromptSubmit`과 `Stop` 이벤트를 받아야 한다. 연결 후부터 받은 문답을 보여 준다.
-- [Antigravity](https://antigravity.google/docs/hooks/)는 `--agent-work agy`로 현재 대화의 `conversationId`와 `lastUserInput`을 받는다. 원본 이벤트에 공개 최종 답변이 없으면 자동으로 기록 파일을 찾아 읽지 않는다. 연동 도구가 같은 세션 ID와 공개 답변을 별도로 제공해야 한다.
+- [Antigravity](https://antigravity.google/docs/hooks/)에서 실행한 `--board ensure`는 현재 최상위 대화를 연결한다. 하위 에이전트의 대화는 연결하지 않는다. 명령 샌드박스는 스킬과 칸반 상태 폴더를 읽지 못하므로 이 명령은 샌드박스 밖 실행을 승인해야 한다. 문답은 `--agent-work agy`로 현재 대화의 `conversationId`와 `lastUserInput`을 받는다. 원본 이벤트에 공개 최종 답변이 없으면 자동으로 기록 파일을 찾아 읽지 않는다. 연동 도구가 같은 세션 ID와 공개 답변을 별도로 제공해야 한다.
 - 앱 이벤트를 제공하는 도구는 검사기의 표준 입력에 `cwd`, `session_id`, `hook_event_name`과 공개 메시지만 JSON으로 전달한다. `UserPromptSubmit`에는 `prompt`, `Stop`에는 `last_assistant_message`를 사용한다. 신뢰하는 프로젝트에서 승인된 연동만 이용한다. 기존 훅 설정은 자동 변경하지 않는다. 세션을 특정할 수 없으면 가장 최근 대화를 추정하지 않는다.
 
 ## 1.3.9 언어와 로컬 보드

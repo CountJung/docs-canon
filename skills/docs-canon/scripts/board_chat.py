@@ -19,8 +19,26 @@ MODELS = {
     "codex": {"default": "", "gpt-6.2-sol": "GPT-6.2 Sol", "gpt-6.1-terra": "GPT-6.1 Terra",
               "gpt-6.3-astra": "GPT-6.3 Astra"},
     "claude": {"default": "", "sonnet": "Sonnet", "haiku": "Haiku", "opus": "Opus"},
-    "agy": {"gemini-4-neon-low": "Gemini Neon (Low)", "gemini-4-neon-medium": "Gemini Neon (Medium)",
-            "gemini-4-neon-high": "Gemini Neon (High)"},
+    "agy": {
+        "default": "",
+        "gemini-4-neon-low": "Gemini Neon (Low)",
+        "gemini-4-neon-medium": "Gemini Neon (Medium)",
+        "gemini-4-neon-high": "Gemini Neon (High)",
+        "gemini-4-neon-xhigh": "Gemini Neon (XHigh)",
+        "gemini-4-carbon-low": "Gemini Carbon (Low)",
+        "gemini-4-carbon-medium": "Gemini Carbon (Medium)",
+        "gemini-4-carbon-high": "Gemini Carbon (High)",
+        "gemini-helium-low": "Gemini Helium (Low)",
+        "gemini-helium-medium": "Gemini Helium (Medium)",
+        "gemini-helium-high": "Gemini Helium (High)",
+        "gemini-helium-xhigh": "Gemini Helium (XHigh)",
+        "gemini-4-hydrogen-low": "Gemini Hydrogen (Low)",
+        "gemini-4-hydrogen-medium": "Gemini Hydrogen (Medium)",
+        "gemini-4-hydrogen-high": "Gemini Hydrogen (High)",
+        "gemini-4-hydrogen-xhigh": "Gemini Hydrogen (XHigh)",
+        "gemini-pro-orchestrator-neon": "Orchestrator (Neon)",
+        "gemini-pro-orchestrator": "Orchestrator (Carbon)",
+    },
 }
 VENDORS = tuple(MODELS)
 CONTEXT = runpy.run_path(str(Path(__file__).resolve().with_name("board_context.py")))
@@ -152,6 +170,9 @@ def check_plan(vendor, data, job=None):
         fractions = [percentage(remaining.get(key), 1) for key in ("gemini-5h", "gemini-weekly")]
         capture_usage(job, [quota_window(minutes, value*100)
                             for minutes, value in zip((300, 10080), fractions)])
+        if job and job.model == "default":
+            # The model saved in Antigravity may draw on its separate Claude and GPT limits.
+            fractions += [percentage(remaining.get(key), 1) for key in ("3p-5h", "3p-weekly")]
         if min(fractions) <= .01:
             raise Refused("quota")
     else:
@@ -238,7 +259,7 @@ def response_model(vendor, event):
         if kind == "result" or (kind == "step_update" and
                                 (event.get(kind) or {}).get("step_type") == "agent_response"):
             sources = [event.get(kind), event]
-    prefix = {"claude":"claude-", "codex":"gpt-", "agy":"gemini-"}[vendor]
+    prefix = {"claude":"claude-", "codex":"gpt-", "agy":("gemini-", "claude-", "gpt-")}[vendor]
     for source in sources:
         if not isinstance(source, dict):
             continue
@@ -591,7 +612,7 @@ def run_relay(job, question, publish):
         # from CLI metadata, or an explicitly marked selection when absent.
         name = MODELS[provider][model]
         if provider == "claude" or not name:
-            name = ({"claude":"Claude", "agy":"Gemini", "codex":"Codex"}[provider] + " " + name).strip()
+            name = ({"claude":"Claude", "agy":"Antigravity", "codex":"Codex"}[provider] + " " + name).strip()
         label = step.reported or f"{name} [{model}, requested]"
         contribution = reply if job.seed_only and not index else f"{label} · {reply}"
         combined = (prior + "\n" if index and prior else "") + contribution
@@ -965,6 +986,7 @@ class BoardChat:
                 raise Refused("cooldown")
             self.probe_at[vendor] = time.monotonic() + 60
             probe = self.probe = Turn(vendor)
+            probe.model = ""  # A usage check sends nothing, so no model applies.
         try:
             error = ""
             probe.run(None)
