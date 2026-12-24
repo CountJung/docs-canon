@@ -14,6 +14,9 @@ from itertools import islice
 from pathlib import Path
 from urllib.parse import unquote
 
+# The oldest version that python.org still supports. Review it every October.
+MIN_PYTHON = (3, 11)
+
 # git 저장소면 .gitignore 도 따른다. packages·artifacts 는 모노레포 원본일 수 있어 넣지 않는다.
 SKIP_DIRS = {".git", "node_modules", "bin", "obj", ".vs", ".idea", "TestResults", "__pycache__",
              ".venv", "dist", "build", "target", ".next"}
@@ -4428,6 +4431,12 @@ def agent_relay(argv):
 
 def main(argv=None):
     args=sys.argv[1:] if argv is None else argv
+    if sys.version_info < MIN_PYTHON:
+        # Exit 2 would make an agent hook block the turn. An old Python must only be reported.
+        need = ".".join(map(str, MIN_PYTHON))
+        print(cli(f"Python {need} 이상이 필요합니다. 지금 실행한 Python은 {sys.version.split()[0]} ({sys.executable})입니다. 최신 안정 버전을 권장합니다 — https://www.python.org/downloads/ · 이미 설치했다면 훅이나 명령에 적힌 이 경로를 바꾸세요.",
+                  f"Python {need}+ is required. This is {sys.version.split()[0]} ({sys.executable}). The latest stable version is recommended — https://www.python.org/downloads/ · If you already installed it, replace this path in your hook or command."), file=sys.stderr)
+        return 1
     if args[:1]==["--relay"]:
         return agent_relay(args[1:])
     if args[:1]==["--handoff"]:

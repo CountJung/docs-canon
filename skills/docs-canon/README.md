@@ -302,7 +302,7 @@ python scripts/check_docs.py <저장소> --board markdown
 
 | 환경 | 작업 기록과 상태 규칙 | 텍스트 칸반·검사 | 브라우저 보드 | 앱 대화 조회 |
 |---|---|---|---|---|
-| Python 3.9 이상, 로컬 화면 | 가능 | 가능 | 가능 | 앱이 문답을 공유할 때 |
+| Python 3.11 이상, 로컬 화면 | 가능 | 가능 | 가능 | 앱이 문답을 공유할 때 |
 | Git 없음 | 가능 | 가능. 변경 범위 비교 제외 | 가능 | 앱이 문답을 공유할 때 |
 | 원격·CI·화면 없음 | 가능 | 가능. `--board markdown` 또는 `KANBAN.md` | 자동으로 열지 않음 | 자동 연결하지 않음 |
 | 사용자 홈 쓰기 불가 | 가능 | 가능 | 열지 못하면 텍스트 칸반 출력 | 사용 불가 |
@@ -354,14 +354,17 @@ Windows는 PowerShell 5.1 이상, macOS/Linux는 Bash를 사용한다. 설치기
 | 스킬 설치 및 검증 | `.\install-global.ps1` | `bash ./install-global.sh` |
 | 누락 도구 설치 후 스킬 설치 | `.\install-global.ps1 -InstallTools` | `bash ./install-global.sh --install-tools` |
 
-기본 설치기는 Python 3.9 이상과 Git을 찾아 실행하고 필수 스크립트·시험·참조·템플릿을 확인한 뒤 사용자 폴더에 쓴다.
-누락 시 안내와 함께 중단한다. Python은 `python`, `python3`, `py -3` 중 동작하는 명령을 사용한다. 별도 pip 패키지는 필요 없다.
+기본 설치기는 Python 3.11 이상과 Git을 찾아 실행하고 필수 스크립트·시험·참조·템플릿을 확인한 뒤 사용자 폴더에 쓴다.
+누락 시 안내와 함께 중단한다. Python은 `python`, `python3`, `py -3` 중 조건에 맞는 명령을 사용한다. macOS와 Linux에서는 `python3.13`처럼 버전이 붙은 명령도 찾는다. 별도 pip 패키지는 필요 없다.
+
+**Python은 최신 안정 버전을 권장한다.** 최소 버전은 [공식 지원](https://devguide.python.org/versions/)이 남은 가장 오래된 버전이며 지금은 3.11이다. 매년 10월 지원이 끝난 버전을 제외하고 새 배포판에서 알린다. macOS의 기본 `python3`나 일부 Linux 패키지는 이보다 오래됐을 수 있다. 이때는 [python.org](https://www.python.org/downloads/)나 Homebrew에서 새 버전을 설치한다. 운영체제가 쓰는 기본 Python은 바꾸거나 지우지 않는다. 에이전트 훅 설정에 옛 Python의 전체 경로가 적혀 있으면 새 경로로 바꾼다. 새 버전을 설치해도 훅은 적힌 경로를 계속 실행한다.
+
 Bash 설치에는 기본 파일 유틸리티와 diff가 필요하다. 전역 지침을 적용할 때는 awk·cmp·mktemp도 확인한다.
 
 **도구 설치는 선택 사항이다.** 사용자 동의가 있고 패키지 관리자가 사용할 실제 출처를 확인한 경우에만 설치 옵션을 지정한다. 출처가 불분명하면 공식 배포본으로 직접 준비한다.
 실행 전 패키지 관리자와 필요한 권한, 거절 시 수동 설치 방법을 안내한다. 예상과 다른 권한 창이 뜨면 중단한다.
 
-- Windows에서는 WinGet으로 누락된 항목만 설치한다. 수동 명령은 `winget install --exact --id Python.Python.3.13 --source winget`과 `winget install --exact --id Git.Git --source winget`이다. WinGet이 없으면 [Python](https://www.python.org/downloads/windows/)과 [Git](https://git-scm.com/downloads/win) 설치본을 사용할 수 있다.
+- Windows에서는 WinGet으로 누락된 항목만 설치한다. 수동 명령은 `winget install --exact --id Python.Python.3.15 --source winget`과 `winget install --exact --id Git.Git --source winget`이다. WinGet이 없으면 [Python](https://www.python.org/downloads/windows/)과 [Git](https://git-scm.com/downloads/win) 설치본을 사용할 수 있다.
 - macOS에서는 Homebrew의 `brew install python3 git`, Linux에서는 `apt-get install python3 git` 또는 `dnf install python3 git` 중 해당 환경의 누락 항목만 사용한다. 스크립트가 sudo를 실행하지 않는다. 권한이 부족하면 승인된 관리자나 조직의 설치 도구로 준비한 뒤 일반 사용자로 다시 실행한다.
 - 설치 후 명령을 다시 찾지 못하면 새 터미널에서 진단한다. 폐쇄망에서는 승인된 오프라인 패키지로 같은 요건을 충족한다.
 

@@ -15,7 +15,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 # The isolated installer interpreter excludes the scripts directory.
 sys.path.insert(0, str(ROOT / "scripts"))
-from check_docs import cli
+from check_docs import MIN_PYTHON, cli
 
 REQUIRED = """
 LICENSE.md assets/MASTER_PLAN.md
@@ -190,9 +190,10 @@ def main():
     parser.add_argument("--preflight", action="store_true", help=cli("설치 전 패키지와 도구만 확인",
                                                                      "Check only package files and tools before installation"))
     args = parser.parse_args()
-    if sys.version_info < (3, 9):
-        parser.error(cli("Python 3.9 이상이 필요합니다. 설치기의 doctor로 실행 환경을 확인하세요.",
-                         "Python 3.9+ is required. Run the installer in doctor mode."))
+    if sys.version_info < MIN_PYTHON:
+        need = ".".join(map(str, MIN_PYTHON))
+        parser.error(cli(f"Python {need} 이상이 필요합니다. 설치기의 doctor로 실행 환경을 확인하세요.",
+                         f"Python {need}+ is required. Run the installer in doctor mode."))
     if args.project and not args.project.is_dir():
         parser.error(cli("프로젝트 폴더가 없습니다.", "Project folder not found."))
     print(cli(f"[확인] Python {sys.version.split()[0]} · {sys.platform} · {sys.executable}",

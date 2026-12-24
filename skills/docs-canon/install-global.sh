@@ -62,11 +62,12 @@ available() {
 
 find_python() {
   local cmd version
-  for cmd in python3 python py; do
+  # The system python3 can be older than one installed next to it, for example by Homebrew.
+  for cmd in python3 python python3.{15..11} py; do
     available "$cmd" || continue
     PYTHON=("$cmd")
     if [[ "$cmd" == py ]]; then PYTHON+=(-3); fi
-    if version=$("${PYTHON[@]}" -I -B -S -c 'import sys; print(int(sys.version_info >= (3,9)))' 2>/dev/null) &&
+    if version=$("${PYTHON[@]}" -I -B -S -c 'import sys; print(int(sys.version_info >= (3,11)))' 2>/dev/null) &&
        [[ "${version%$'\r'}" == 1 ]]; then
       return 0
     fi
@@ -79,7 +80,10 @@ missing=()
 find_python || missing+=(python3)
 available git || missing+=(git)
 if (( ${#missing[@]} )); then
-  message "Python 3.9 이상과 Git이 필요합니다. 누락된 도구 — ${missing[*]}" "Python 3.9+ and Git are required. Missing tools — ${missing[*]}"
+  message "Python 3.11 이상과 Git이 필요합니다. 누락된 도구 — ${missing[*]}" "Python 3.11+ and Git are required. Missing tools — ${missing[*]}"
+  if (( ! ${#PYTHON[@]} )) && { available python3 || available python; }; then
+    message "설치된 Python이 3.11보다 오래됐습니다. 배포판 패키지도 오래됐을 수 있습니다. python.org에서 최신 버전을 설치하세요." "The installed Python is older than 3.11, and the packaged one may be too. Install the latest version from python.org."
+  fi
   if [[ "$OSTYPE" == darwin* ]]; then
     manager=(brew install)
   elif command -v apt-get >/dev/null; then
@@ -98,11 +102,11 @@ if (( ${#missing[@]} )); then
     fi
     "${manager[@]}" "${missing[@]}" || fail "$(message "도구 설치가 완료되지 않았습니다. 설치 권한과 저장소를 확인하세요." "Tool installation failed. Check permissions and package repositories.")"
     hash -r
-    find_python && available git || fail "$(message "도구 버전과 PATH를 확인하고 새 터미널에서 다시 실행하세요." "Check tool versions and PATH, then retry in a new terminal.")"
+    find_python && available git || fail "$(message "패키지 관리자의 Python이 3.11보다 오래됐을 수 있습니다. python.org에서 최신 버전을 설치하고 새 터미널에서 다시 실행하세요." "The packaged Python may be older than 3.11. Install the latest version from python.org and retry in a new terminal.")"
   elif (( ! DOCTOR )) || [[ "$OSTYPE" == darwin* ]]; then
     fail "$(message "도구 설치를 원하면 --install-tools를 지정하세요. 스킬 설치를 중단합니다." "Specify --install-tools to install missing tools. Skill installation stopped.")"
   fi
-  (( ${#PYTHON[@]} )) || fail "$(message "Python 3.9 이상을 설치하고 다시 실행하세요." "Install Python 3.9+ and retry.")"
+  (( ${#PYTHON[@]} )) || fail "$(message "Python 3.11 이상을 설치하고 다시 실행하세요." "Install Python 3.11+ and retry.")"
 fi
 
 message "선택한 Python — ${PYTHON[*]}" "Selected Python — ${PYTHON[*]}"

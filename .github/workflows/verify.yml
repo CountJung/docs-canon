@@ -16,10 +16,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-24.04, macos-15, macos-15-intel]
-        python: ['3.13']
+        # The latest stable version, so a new release is tested as soon as it is available.
+        python: ['3.x']
         include:
           - os: ubuntu-22.04
-            python: '3.9'
+            # The oldest version that python.org still supports. Keep in step with MIN_PYTHON.
+            python: '3.11'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -29,6 +31,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
+          check-latest: true
       - name: Verify archive, clean install, doctor and local board
         run: python -I -B -S -X utf8 .github/verify_release.py
 

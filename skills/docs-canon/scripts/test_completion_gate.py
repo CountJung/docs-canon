@@ -67,7 +67,7 @@ class GateTests(unittest.TestCase):
     def write(self, name, text):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        # Python 3.9 has no newline argument for write_text.
+        # Bytes keep LF on Windows.
         path.write_bytes(text.encode("utf8"))
 
     def git(self, *args):

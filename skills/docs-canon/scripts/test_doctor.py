@@ -2,6 +2,7 @@
 import contextlib
 from io import StringIO
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -20,6 +21,19 @@ class DoctorTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         return path
+
+    def test_every_entry_point_names_the_same_minimum_python(self):
+        major, minor = doctor.MIN_PYTHON
+        text = {name: (doctor.ROOT / name).read_text(encoding="utf-8-sig")
+                for name in ("install-global.ps1", "install-global.sh", "README.md", "references/check.md")}
+        for name in ("install-global.ps1", "install-global.sh"):
+            self.assertIn(f"sys.version_info >= ({major},{minor})", text[name])
+            self.assertIn(f"Python {major}.{minor}+", text[name])
+        package = re.search(r"Python\.Python\.3\.\d+", text["install-global.ps1"])[0]
+        self.assertEqual(set(re.findall(r"Python\.Python\.3\.\d+", text["README.md"])), {package})
+        self.assertIn("python3.{" + package.rsplit(".", 1)[1] + f"..{minor}}}", text["install-global.sh"])
+        for name, body in text.items():
+            self.assertIn(f"Python {major}.{minor} 이상", body, name)
 
     def test_package_requires_tests_references_and_templates(self):
         doctor.check_package(doctor.ROOT)

@@ -60,7 +60,7 @@ function Find-DocsPython {
             if ($cmd.Source -like '*\Microsoft\WindowsApps\python*.exe' -and
                 (Get-Item -LiteralPath $cmd.Source -Force).Length -eq 0) { continue }
             try {
-                $probe = $prefix + @('-I','-B','-S','-c','import sys; print(int(sys.version_info >= (3,9)))')
+                $probe = $prefix + @('-I','-B','-S','-c','import sys; print(int(sys.version_info >= (3,11)))')
                 $version = Invoke-DocsPython $cmd.Source $probe 2>$null
                 if ($LASTEXITCODE -eq 0 -and "$version" -eq '1') {
                     return [PSCustomObject]@{ Path = $cmd.Source; Prefix = $prefix }
@@ -95,10 +95,10 @@ if ($Project) {
 }
 $python = Find-DocsPython
 $missing = @()
-if (-not $python) { $missing += 'Python.Python.3.13' }
+if (-not $python) { $missing += 'Python.Python.3.15' }
 if (-not (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue)) { $missing += 'Git.Git' }
 if ($missing.Count) {
-    Write-Host (Get-InstallMessage 'Python 3.9 이상과 Git이 필요합니다. 아래에서 누락된 도구를 설치하고 새 터미널에서 재실행하세요.' 'Python 3.9+ and Git are required. Install the missing tools below and retry in a new terminal.')
+    Write-Host (Get-InstallMessage 'Python 3.11 이상과 Git이 필요합니다. 아래에서 누락된 도구를 설치하고 새 터미널에서 재실행하세요.' 'Python 3.11+ and Git are required. Install the missing tools below and retry in a new terminal.')
     foreach ($id in $missing) { Write-Host "winget install --exact --id $id --source winget" }
     if ($InstallTools) {
         if (-not (Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue)) {

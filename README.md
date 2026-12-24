@@ -5,7 +5,7 @@
 
 [English](#english) · [한국어](#한국어) · [简体中文](#简体中文)　|　[Read-only board · main ZIP](https://github.com/CountJung/docs-canon/archive/refs/heads/main.zip) · [v1.6.2 notes](docs/HISTORY.md#v162) · [Releases](https://github.com/CountJung/docs-canon/releases) · [MIT](LICENSE)
 
-`Codex` · `Claude Code` · `Gemini CLI` · `Antigravity`　/　`Python 3.9+` · `Git` · `No pip packages`
+`Codex` · `Claude Code` · `Gemini CLI` · `Antigravity`　/　`Python 3.11+` · `Git` · `No pip packages`
 
 ## English
 

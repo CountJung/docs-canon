@@ -43,6 +43,18 @@ class ConsoleTests(unittest.TestCase):
                         self.assertIn(expected, output.getvalue())
 
 
+    def test_unsupported_python_is_explained_without_blocking_a_hook(self):
+        for args in ([".", "--board", "status"], ["--session-start"], ["--gate-hook", "claude"]):
+            with patch.object(check.sys, "version_info", (3, 10, 9)), \
+                    contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()) as error:
+                # Exit code 2 would stop an agent turn.
+                self.assertEqual(check.main(args), 1)
+            self.assertEqual(output.getvalue(), "")
+            self.assertIn("3.11", error.getvalue())
+            self.assertIn("python.org", error.getvalue())
+            self.assertIn(check.sys.executable, error.getvalue())
+
+
 class CheckerTests(unittest.TestCase):
     def setUp(self):
         console = patch.object(check, "korean_console", return_value=True)
