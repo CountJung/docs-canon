@@ -4,8 +4,11 @@ import json
 import os
 from pathlib import Path
 import secrets
+import runpy
 import threading
 import time
+
+TASK_NAMES = runpy.run_path(str(Path(__file__).resolve().with_name("document_names.py")))["LEDGERS"]
 
 
 def signature(key, body):
@@ -146,19 +149,30 @@ def claude_project(reference, *, bind=None, receiver=None):
     return root
 
 
+def task_project(folder):
+    return (folder/"docs/TODO.md").is_file() and any(
+        (folder/p).is_file() for p in ("AGENTS.md","README.md","CLAUDE.md","GEMINI.md"))
+
+
+def owns_tasks(top):
+    """The top level keeps its own task list under any supported name."""
+    return any(p.name.casefold() in TASK_NAMES and p.is_file()
+               for folder in (top, top/"docs") if folder.is_dir() for p in folder.iterdir())
+
+
 def project_boundary(cwd):
+    """The Git top level, unless only a folder between it and cwd keeps the task list."""
     roots = (cwd, *cwd.parents)
-    boundary = next((p for p in roots if (p/".git").exists()), None)
-    if boundary is None:
-        # In a non-Git project docs/TODO.md still belongs to the parent project.
-        for candidate in roots:
-            if candidate == Path.home() or candidate == candidate.parent:
-                break
-            if (candidate/"docs/TODO.md").is_file() and any(
-                    (candidate/p).is_file() for p in ("AGENTS.md","README.md","CLAUDE.md","GEMINI.md")):
-                boundary = candidate
-                break
-    return boundary
+    top = next((p for p in roots if (p/".git").exists()), None)
+    if top is not None and owns_tasks(top):
+        return top
+    # In a non-Git project docs/TODO.md still belongs to the parent project.
+    for candidate in roots:
+        if candidate in (top, Path.home(), candidate.parent):
+            break
+        if task_project(candidate):
+            return candidate
+    return top
 
 
 def read_codex(rpc, reference, root, check):

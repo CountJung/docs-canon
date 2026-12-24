@@ -407,6 +407,114 @@ class BoardExtensions(unittest.TestCase):
             route()
         self.assertFalse(self.chat.current_origin(self.chat.origin))
 
+    def nested_repository(self):
+        top = self.home/"repo"
+        app = top/"GUI/App"
+        (top/".git").mkdir(parents=True)
+        (app/"docs").mkdir(parents=True)
+        (app/"Views").mkdir()
+        (app/"AGENTS.md").write_text("# App",encoding="utf8")
+        (app/"docs/TODO.md").write_text("- [ ] APP-1 work\n",encoding="utf8")
+        ref = "01234567-1234-1234-1234-0123456789ab"
+        event = dict(cwd=str(app),session_id=ref,hook_event_name="SessionStart",source="startup")
+        return top, app, event, dict(DISPLAY=":0")
+
+    def test_nested_project_is_selected_only_without_a_top_level_todo(self):
+        top, app, event, env = self.nested_repository()
+        for folder in (app, app/"Views", app/"docs", top/"GUI", top):
+            self.assertEqual(docs.board_project(dict(cwd=str(folder)),env),app,folder)
+            self.assertEqual(docs.hook_project(dict(event,cwd=str(folder)),env,"claude"),(app,False))
+        self.assertIn(f'"{app.as_posix()}" --board ensure',docs.session_note(dict(event,source="compact"),env))
+        # Without an entry document the folder is not a project.
+        (app/"AGENTS.md").rename(app/"notes.txt")
+        self.assertEqual(docs.board_project(event,env),top)
+        (app/"notes.txt").rename(app/"AGENTS.md")
+        # Two candidates below the top level are ambiguous there, but not inside one of them.
+        other = top/"API"
+        (other/"docs").mkdir(parents=True)
+        (other/"README.md").write_text("# API",encoding="utf8")
+        (other/"docs/TODO.md").write_text("- [ ] API-1 work\n",encoding="utf8")
+        self.assertEqual(docs.board_project(dict(cwd=str(top)),env),top)
+        self.assertEqual(docs.board_project(dict(cwd=str(other)),env),other)
+        self.assertEqual(docs.board_project(event,env),app)
+        (top/"docs").mkdir()
+        for name in ("docs/TODO.md","docs/TASKS.md","TODO.md"):
+            (top/name).write_text("- [ ] TOP-1 work\n",encoding="utf8")
+            for folder in (app, other, top):
+                self.assertEqual(docs.board_project(dict(cwd=str(folder)),env),top,name)
+            (top/name).unlink()
+
+    def test_nested_project_hooks_and_commands_share_one_board(self):
+        import contextlib, io, json, os, subprocess
+        top, app, event, env = self.nested_repository()
+        real = subprocess.run
+        def git_only(command, *args, **kwargs):
+            return real(command, *args, **kwargs) if command[0]=="git" else None
+        seen = []
+        def launch(root, paths, *args, **kwargs):
+            seen.append((root, docs.board_identity(root,paths)))
+            return 0
+        with patch.object(docs,"ensure_board",side_effect=launch), contextlib.redirect_stdout(io.StringIO()):
+            for folder in (app, top):
+                docs.main([str(folder),"--board","ensure"])
+            for folder in (app, app/"Views", top):
+                for args, kind in ((["--session-start"],"SessionStart"), (["--agent-work","claude"],"UserPromptSubmit"),
+                                   (["--agent-work","codex"],"UserPromptSubmit")):
+                    hook = dict(event,cwd=str(folder),hook_event_name=kind,prompt="hello")
+                    with patch.dict(os.environ,env), patch("sys.stdin") as stream, \
+                            patch("subprocess.run",side_effect=git_only) as run:
+                        for key in ("CI","SSH_CONNECTION","SSH_CLIENT","SSH_TTY","DOCS_CANON_NO_BOARD"):
+                            os.environ.pop(key,None)
+                        stream.buffer = io.BytesIO(json.dumps(hook).encode())
+                        docs.main(args)
+                    command = run.call_args.args[0]
+                    # A session above the project must not be linked by its own hook.
+                    self.assertEqual("--app-input" in command, args[0]=="--agent-work" and folder!=top)
+                    docs.main([a for a in command[7:] if a!="--app-input"])
+            for vendor in ("claude","codex"):
+                hook = dict(event,cwd=str(top),hook_event_name="Stop",last_assistant_message="done")
+                with patch.dict(os.environ,env), patch("sys.stdin") as stream, \
+                        patch("subprocess.run",side_effect=git_only) as run:
+                    for key in ("CI","SSH_CONNECTION","SSH_CLIENT","SSH_TTY","DOCS_CANON_NO_BOARD"):
+                        os.environ.pop(key,None)
+                    stream.buffer = io.BytesIO(json.dumps(hook).encode())
+                    docs.main(["--agent-work",vendor])
+                # The end of a turn must not reopen a board that the user closed.
+                self.assertEqual({call.args[0][0] for call in run.call_args_list},{"git"})
+        self.assertEqual(len(seen),11)
+        self.assertEqual({root for root,_ in seen},{app})
+        self.assertEqual(len(set(seen)),1)
+
+    def test_nested_board_shows_the_gate_of_the_top_level(self):
+        top, app, event, env = self.nested_repository()
+        (app/"docs/TODO.md").write_text("| ID | 상태 | 작업 |\n|---|---|---|\n| APP-1 | 진행 중 | work |\n",encoding="utf8")
+        names = SimpleNamespace(todo=None,pending=None,history=[],docs_dir=None,registry=None)
+        verdict = lambda: docs.board_snapshot(app,docs.board_paths(app,names))["cards"][0].get("verdict","")
+        self.assertEqual(verdict(),"")
+        (top/"docs").mkdir()
+        (top/"docs/gate.json").write_text('{"checks":[{"name":"t","command":["python","-V"],"minutes":1}]}',encoding="utf8")
+        self.assertTrue(verdict().startswith("UNVERIFIED"))
+        self.assertNotIn("top level",verdict())
+
+    def test_nested_project_links_sessions_from_inside_and_from_the_top_level(self):
+        top, app, event, env = self.nested_repository()
+        ref = event["session_id"]
+        self.chat.connect(dict(vendor="claude",id=ref,explicit=True),app)
+        self.assertEqual(docs.hook_project(event,env,"claude"),(app,True))
+        self.assertEqual(docs.hook_project(dict(event,cwd=str(top)),env,"claude"),(app,True))
+        with patch.object(Path,"cwd",return_value=top):
+            self.assertEqual(docs.current_app_binding(app,None,dict(env,CLAUDE_CODE_SESSION_ID=ref)),
+                             dict(vendor="claude",id=ref,explicit=True))
+            self.assertEqual(docs.current_app_binding(app,None,dict(env,CODEX_THREAD_ID=ref)),
+                             dict(vendor="codex",id=ref,sourceProject=str(top)))
+        def rpc(i,method,params):
+            if method=="thread/read":
+                return dict(thread=dict(id=ref,cwd=str(app/"Views"),status="idle"))
+            return dict(data=[])
+        chat.ORIGIN["read_codex"](rpc,ref,app,chat.guarded_text)
+        with self.assertRaises(ValueError):
+            chat.ORIGIN["read_codex"](rpc,ref,top,chat.guarded_text)
+
     def test_claude_resume_uses_original_folder_only_for_authenticated_link(self):
         a,b,env,event=self.claude_projects()
         ref=event["session_id"]

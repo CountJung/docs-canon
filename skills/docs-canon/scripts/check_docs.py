@@ -2125,8 +2125,10 @@ def board_snapshot(root, paths, git_state=None, options=None, *, cancelled=None,
         c["instruction"] = "\n".join(lines)
         c["chatStamp"] = chat_digest(c)
     # The verdict depends on time and files outside the card, so it never changes the card stamp.
-    if (root / "docs/gate.json").is_file():
-        gate_module()["board_verdicts"](root, globals(), paths, results, (revision, branch, dirty), options["ui"] == "en")
+    # A nested project is still gated from the Git top level, with the records kept there.
+    top = root if (root / ".git").exists() else next((p for p in root.parents if (p / ".git").exists()), root)
+    if (top / "docs/gate.json").is_file() and (top == root or nested_project(top) == root):
+        gate_module()["board_verdicts"](top, globals(), paths if top == root else None, results, (revision, branch, dirty), options["ui"] == "en")
     from datetime import date
     return {"project": root.name, "branch": branch, "revision": revision, "dirty": dirty,
             "earlier": list(earlier_cards(results, date.today())),
@@ -2439,6 +2441,11 @@ def current_app_binding(root, source, env):
         if not folder:
             return None
         event["sourceProject"] = str(folder)
+    else:
+        # A thread at the top level of the repository that holds this nested project.
+        cwd = hook_folder({"cwd":str(Path.cwd())}, env)
+        if cwd and not cwd.is_relative_to(root) and board_project({"cwd":str(cwd)}, env) == root:
+            event["sourceProject"] = str(origin_module()["project_boundary"](cwd))
     return event
 
 
@@ -4276,14 +4283,33 @@ def hook_folder(data, env):
     return cwd if cwd.is_dir() and not str(cwd).startswith(("//", "\\\\")) else None
 
 
+def origin_module():
+    import runpy
+    return runpy.run_path(str(Path(__file__).resolve().with_name("board_origin.py")))
+
+
+def nested_project(top):
+    """The one subfolder project that keeps the only TODO of a repository, otherwise None."""
+    if not (top / ".git").exists() or (top / "docs/TODO.md").is_file():
+        return None
+    names = argparse.Namespace(todo=None, pending=None, history=[], registry=None, docs_dir=None)
+    try:
+        todo = naming()["resolve"](top, names, globals(), control=True)["todo"]
+    except (ValueError, OSError):
+        return None  # Several task documents. The board asks for an explicit choice.
+    folder = todo.parent.parent
+    if folder == top or not folder.is_relative_to(top) or todo != folder / "docs/TODO.md":
+        return None
+    return folder if origin_module()["project_boundary"](folder) == folder else None
+
+
 def board_project(data, env):
     cwd = hook_folder(data, env)
     if cwd is None or data.get("source") in ("compact", "clear"):
         return None
     # A nested README or source file must not redirect a repository session.
     roots = (cwd, *cwd.parents)
-    import runpy
-    boundary = runpy.run_path(str(Path(__file__).resolve().with_name("board_origin.py")))["project_boundary"](cwd)
+    boundary = origin_module()["project_boundary"](cwd)
     for root in ((boundary,) if boundary else roots):
         if root == Path.home() or root == root.parent:
             break
@@ -4293,6 +4319,8 @@ def board_project(data, env):
             if todo.resolve().is_relative_to(root):
                 return root
             break
+        if git and (nested := nested_project(root)):
+            return nested
         if not env.get("DOCS_CANON_NO_INIT") and (git or root==cwd or (root/"docs/README.md").is_file()):
             if project_init()["project_marker"](root):
                 return root
@@ -4338,9 +4366,7 @@ def hook_project(event, env, vendor):
     if (env.get("DOCS_CANON_NO_CHAT") or event.get("source") in ("compact", "clear")
             or not hook_folder(event, env)):
         return None, False
-    import runpy
-    origin = runpy.run_path(str(Path(__file__).resolve().with_name("board_origin.py")))
-    target = origin["claude_project"](event["session_id"])
+    target = origin_module()["claude_project"](event["session_id"])
     if not target:
         return root, False
     if board_project({"cwd":str(target)}, env) != target:
@@ -4375,12 +4401,16 @@ def board_session_start(work=False, vendor=None):
             checker = Path(__file__).resolve()
             extra, options = [], dict(stdin=subprocess.DEVNULL)
             # Untyped legacy hooks never pass a prompt. Typed hooks whitelist public fields.
-            if vendor and isinstance(event.get("session_id"),str):
+            folder = hook_folder(event, os.environ)
+            # A session above a nested project links only when it runs --board ensure itself.
+            above = vendor in ("claude","codex") and not routed and folder and not folder.is_relative_to(root)
+            if above and kind == "Stop":
+                raise ValueError("Unlinked session")  # The end of a turn must not reopen a closed board.
+            if vendor and isinstance(event.get("session_id"),str) and not above:
                 item = dict(vendor=vendor,id=event["session_id"],kind=kind if work and kind!="SessionStart" else "bind")
                 if routed:
                     item["routed"] = True
                 if vendor == "claude" and kind != "Stop":
-                    folder = hook_folder(event, os.environ)
                     if folder and (folder.is_relative_to(root) or (routed and folder in root.parents)):
                         item["claudeCwd"] = str(folder)
                 if item["kind"] != "bind":
@@ -4611,6 +4641,14 @@ def main(argv=None):
         if (a.init or a.board or a.translations or a.changed or a.kanban or a.registry or
                 a.auto_ids or a.updated_id or a.closed_id or ((a.after or a.now) and a.queue!="pause")):
             ap.error("Use one queue command at a time.")
+    # The top level and its only task project must share one board and one identity.
+    if ((a.board or a.queue or a.translations or a.working_id or a.work_end)
+            and not (a.todo or a.pending or a.history or a.docs_dir or a.registry)
+            and (nested := nested_project(root))):
+        if a.board == "ensure":
+            print(cli("하위 폴더의 프로젝트를 엽니다: ", "Opening the project in a subfolder: ") + rel(nested, root))
+        root = nested
+    if a.queue:
         try:
             return queue_cli["cli"](a,root,board_paths(root,a,identify_only=control),globals())
         except (ValueError,OSError) as exc:
