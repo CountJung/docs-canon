@@ -19,7 +19,21 @@ git ls-files skills/docs-canon
 
 ## GitHub에서 검증
 
-[검증 워크플로](../.github/workflows/verify.yml)는 main과 codex 브랜치, 풀 리퀘스트, 수동 실행을 지원한다. 같은 커밋을 Windows, Ubuntu, Apple silicon과 Intel macOS에서 검증한다. [설치 검사](../.github/verify_release.py)는 ZIP과 Git을 대조하고 임시 프로필에서 두 번 설치한다. [브라우저 검사](../.github/test_board_ui.py)는 Chromium, Firefox, WebKit에서 로컬 보드를 확인한다. CI에는 제공자 인증정보를 넣지 않는다. Safari와 화면 캡처 권한 창은 별도로 확인한다.
+[검증 워크플로](../.github/workflows/verify.yml)는 `main`, `codex/**`와 `claude/**` 브랜치, 풀 리퀘스트, 수동 실행을 지원한다. 같은 커밋을 Windows, Ubuntu, Apple silicon과 Intel macOS에서 검증한다. [설치 검사](../.github/verify_release.py)는 ZIP과 Git을 대조하고 임시 프로필에서 두 번 설치한다. [브라우저 검사](../.github/test_board_ui.py)는 Chromium, Firefox, WebKit에서 로컬 보드를 확인한다. CI에는 제공자 인증정보를 넣지 않는다. Safari와 화면 캡처 권한 창은 별도로 확인한다.
+
+### main에 반영하기
+
+`main`은 필수 검사를 통과한 커밋만 받는다. 검사 전 커밋을 바로 푸시하면 GitHub가 거부한다. 풀 리퀘스트 없이 반영하려면 작업 브랜치에서 먼저 검사하고 같은 커밋을 `main`에 푸시한다.
+
+```sh
+git push origin HEAD:refs/heads/claude/작업-ID
+gh run list --branch claude/작업-ID --limit 1
+gh run watch 실행-ID --exit-status
+git push origin HEAD:refs/heads/main
+git push origin --delete claude/작업-ID
+```
+
+검사하는 동안 `main`이 앞서 나갔으면 그 위로 다시 정리하고 새 커밋을 검사한다. 강제 푸시로 넘기지 않는다. 필수 검사 목록은 [저장소 규칙](https://github.com/CountJung/docs-canon/rules)의 `main required checks`에서 관리한다. Apple silicon 검사는 실행 장비가 배정되지 않아 취소된 적이 있어 필수에서 뺐다. 이 검사만 취소돼도 `gh run watch`는 실패로 끝난다. `gh run view 실행-ID`에서 필수 검사 5개가 통과했으면 `main`에 푸시하고, 취소된 검사는 게시 전에 다시 실행해 결과를 확인한다. 워크플로의 작업 이름이나 Python 버전을 바꾸면 필수 검사 이름도 같이 바꾼다.
 
 ## 패키지 생성과 게시
 

@@ -2,7 +2,7 @@ name: Verify docs-canon
 
 on:
   push:
-    branches: [main, 'codex/**']
+    branches: [main, 'codex/**', 'claude/**']
   pull_request:
   workflow_dispatch:
 
