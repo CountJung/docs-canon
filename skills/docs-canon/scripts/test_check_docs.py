@@ -1190,8 +1190,10 @@ TBD
                    "다른 문단\n"
                    "### EU-02-T01 · 0% · 대기\n- 재개 조건: 별도 확인\n")
         data = self.board_data()
-        warnings = [w for w in data["warnings"] if "상세 링크 확인 필요" in w]
-        self.assertEqual(warnings, ["EU-02-T01: 4행에 대응하는 상세 링크 확인 필요"])
+        # The board text follows the system language, so match the task and line only.
+        warnings = [w for w in data["warnings"] if w.startswith("EU-")]
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertRegex(warnings[0], r"^EU-02-T01: .*4")
         first = next(c for c in data["cards"] if c["id"] == "EU-01-T01")
         self.assertEqual(first["anchor"], "eu-01-t01")
         self.assertEqual(first["gate"], "환경 확정")
