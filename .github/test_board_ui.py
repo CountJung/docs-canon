@@ -1,6 +1,7 @@
 """Real loopback UI with synthetic files. Check read-only controls and app exchanges. No provider access."""
 import json
 import re
+from datetime import date
 from pathlib import Path
 import runpy
 import socket
@@ -360,6 +361,7 @@ def task_tree(browser, url, locale, project, env):
         branch=find('#cards-active .fold-toggle[id$="-EMS-W70-50"]')
         other=find('#cards-active .fold-toggle[id$="-EMS-W70-51"]')
         expect(root).to_contain_text("1 / 6")
+        expect(find("#lanes .key").filter(has_text="EMS-W70-48")).to_have_count(0)
         expect(root).to_have_attribute("aria-expanded","true")
         expect(branch).to_have_attribute("aria-expanded","true")
         expect(other).to_have_attribute("aria-expanded","false")
@@ -435,6 +437,33 @@ def task_tree(browser, url, locale, project, env):
         }""")
         expect(find(".is-running")).to_have_count(1)
         expect(find("#cards-active .card.is-running")).to_have_count(1)
+
+        # Split a family in each direction at the ten most recent completions.
+        # Equal dates keep the order of entries in the history document.
+        ids = ["CUT-1-01", *(f"CUT-{i}" for i in range(2, 11)), "CUT-1", "CUT-2-01"]
+        journal.write_text("".join(f"### {task} — Example · {date.today()} (Done)\n\n"
+                                   for task in ids), encoding="utf8")
+        page.reload()
+        expect(find("#lane-done .count")).to_have_text("10")
+        expect(find("#lane-earlier-done .count")).to_have_text("2")
+        expect(find('.metric[data-group="done"] b')).to_have_text("12")
+        expect(find("#cards-done .key")).to_have_count(10)
+        find("#cards-done .parent-path").click()
+        expect(find('#cards-earlier-done .card[id$="-CUT-1"]')).to_be_focused()
+        expect(find("#cards-earlier-done .key")).to_have_count(2)
+        find("#cards-earlier-done .parent-path").click()
+        expect(find('#cards-done .card[id$="-CUT-2"]')).to_be_focused()
+        progress = ("하위 완료" if locale.startswith("ko") else "Subtasks done") + " 1 / 1"
+        for parent in ("CUT-1", "CUT-2"):
+            expect(find(f'.card[id$="-{parent}"]')).to_contain_text(progress)
+        for task, section, opposite in (("CUT-2-01", "#earlier", "#lanes"),
+                                        ("CUT-1-01", "#lanes", "#earlier")):
+            find("#search").fill(task)
+            expect(total).to_have_text("1")
+            expect(find(section + " .key")).to_have_text(task)
+            expect(find(opposite + " .lane")).to_have_count(0)
+        find("#clear").click()
+        expect(find(".is-running")).to_have_count(1)
         assert not errors, errors
     finally:
         page.close()

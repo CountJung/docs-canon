@@ -3844,10 +3844,16 @@ function render(){
  }));
  // Count matching tasks once. Extra rows are context, never additional queue entries.
  const byId=new Map(data.cards.map(c=>[c.id,c])), children=new Map(), included=new Set();
+ const lower=$("earlier"), earlier=new Set(data.earlier);
  const parent=c=>byId.get(c.parentId);
+ // Keep breadcrumbs across sections, but never nest archived cards in the current tree or vice versa.
+ function treeParent(c){
+  const p=parent(c);
+  return p&&earlier.has(c.chatStamp)===earlier.has(p.chatStamp)?p:null;
+ }
  const active=new Set(), running=new Set(), filtering=!!query||!!prev;
  function markPath(c,set){
-  for(let p=c;p&&!set.has(p);p=parent(p))set.add(p);
+  for(let p=c;p&&!set.has(p);p=treeParent(p))set.add(p);
  }
  for(const [,,items] of visible)for(const c of items)markPath(c,included);
  const candidates=data.running?data.cards.filter(c=>c.chatKey===data.running):[];
@@ -3857,21 +3863,24 @@ function render(){
   if(c===executing)markPath(c,running);
  }
  const roots=new Map(groups.map(([g])=>[g,[]]));
- const lower=$("earlier"), earlier=new Set(data.earlier);
  for(const c of data.cards){
   if(!included.has(c))continue;
-  const p=parent(c);
+  const p=treeParent(c);
   if(p){
    if(!children.has(p))children.set(p,[]);
    children.get(p).push(c);
   }
   if(!sameLane(c,p,earlier))roots.get(c.group)?.push(c);
  }
+ const childProgress=c=>c.childDone+" / "+c.childCount;
+ function showChildCount(b,c){
+  if(c.childCount&&!children.has(c))b.append(node("span","하위 완료 "+childProgress(c),"muted row"));
+ }
  function branch(c,root){
   const box=node("div","","task-branch"), list=node("ul","");
   const suffix=root.chatKey+"-"+c.id, rows=children.get(c);
   list.id="children-"+suffix;
-  const toggle=foldButton("tree:"+root.chatKey+":"+c.chatKey,list,"하위 완료",c.childDone+" / "+c.childCount,
+  const toggle=foldButton("tree:"+root.chatKey+":"+c.chatKey,list,"하위 완료",childProgress(c),
     !rows.some(x=>active.has(x)||running.has(x)),filtering);
   toggle.id="toggle-"+suffix;
   toggle.addEventListener("click",placeRunningBadge);
@@ -3884,6 +3893,7 @@ function render(){
    if(child===executing)b.dataset.executing="";
    else if(running.has(child))b.classList.add("has-running");
    b.append(head,node("span",child.title));b.onclick=()=>show(child,b);
+   showChildCount(b,child);
    window.boardFlowBadge?.(b,child.chatKey);
    const row=child.group==="decision"?window.cardProposals?.(child,b)||b:b;
    item.append(row);
@@ -3923,6 +3933,7 @@ function render(){
    if(c.gate)b.append(node("span","조건  "+c.gate,"clip gate"));
    if(c.verdict)b.append(node("span","검증  "+c.verdict,"clip verdict "+c.verdict.split(" ")[0].toLowerCase()));
    if(c.steps.length)b.append(node("span",stepProgress(c),"muted"));
+   showChildCount(b,c);
    b.append(node("span",(g==="done"?"근거  ":"다음  ")+missing(g==="done"?c.evidence:c.next),"clip"));
    const foot=node("span","","row");foot.append(node("span",g==="decision"?"답변 작성하기":"상세 · 지시문 만들기","link"));b.append(foot);
    b.onclick=()=>show(c,b);
