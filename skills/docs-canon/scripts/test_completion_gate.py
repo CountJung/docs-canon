@@ -183,9 +183,38 @@ class GateTests(unittest.TestCase):
         self.assertIn("독립 최종 리뷰 · 검증 뒤 파일이 바뀜", self.gate("check")[1])
         self.assertEqual(self.gate("record", "JOB-1", "ui", "--result", "pass", "--by", " ", "--evidence", "x")[0], 1)
         # Documents alone need no code review.
+        self.config(wiki=True)
+        self.assertEqual(GATE["Gate"](self.root, vars(check)).needs(["README.md"]), ["checks"])
+        self.config(ui=["*.html"], review=True)
         gate = GATE["Gate"](self.root, vars(check))
         self.assertEqual(gate.needs(["README.md"]), ["checks"])
         self.assertEqual(gate.needs(["requirements.txt"]), ["checks", "review"])
+
+    def test_wiki_decision_is_optional_and_keeps_the_verified_files(self):
+        self.config(wiki=True)
+        self.commit("config")
+        self.write("app.py", "value = 1  # changed\n")
+        self.finish("JOB-1")
+        self.gate("run", "JOB-1")
+        self.assertIn("Wiki 갱신 판단 · 검증 기록 없음", self.gate("check")[1])
+        record = lambda text: self.gate("record", "JOB-1", "wiki", "--result", "pass", "--by", "agent", "--evidence", text)[0]
+        self.assertEqual(record("docs/wiki/value.md"), 1)
+        # Writing the page does not undo the checks that already passed.
+        self.write("docs/README.md", "# Docs\n[tasks](TODO.md) [history](HISTORY.md)\n")
+        self.write("docs/HISTORY.md", check.read(self.root / "docs/HISTORY.md") + "\n[wiki](wiki/INDEX.md)\n")
+        self.write("docs/wiki/INDEX.md", "# Wiki\n[value](value.md)\n")
+        self.write("docs/wiki/value.md", "# Value\n- 갱신일: 2026-12-24\n\n## 근거\n[이력](../HISTORY.md)\n")
+        self.assertEqual(record("docs/wiki/value.md"), 0)
+        self.assertEqual(self.gate("check", "JOB-1"), (0, "JOB-1 · PASS\n"))
+
+    def test_wiki_of_a_top_level_todo_is_not_a_source_folder(self):
+        (self.root / "docs/TODO.md").replace(self.root / "TODO.md")
+        tree = lambda: GATE["Gate"](self.root, vars(check)).tree("worktree")
+        before = tree()
+        self.write("docs/wiki/INDEX.md", "# Wiki\n")
+        self.assertEqual(tree(), before)
+        self.write("wiki/render.py", "value = 1\n")
+        self.assertNotEqual(tree(), before)
 
     def test_unfinished_prerequisite_lost_task_and_bad_link_block(self):
         self.todo("| 진행 중 | JOB-1 | 기능 | JOB-0 | 개발자 |\n| 진행 중 | JOB-0 | 준비 | - | 개발자 |\n")

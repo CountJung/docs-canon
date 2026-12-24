@@ -7,5 +7,6 @@
     }
   ],
   "ui": ["skills/docs-canon/scripts/*.html", "skills/docs-canon/scripts/*.js"],
-  "review": true
+  "review": true,
+  "wiki": true
 }

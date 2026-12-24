@@ -41,6 +41,7 @@ TEXT = {
     "checks": ("필수 검사", "required checks"),
     "ui": ("UI 점검", "UI review"),
     "review": ("독립 최종 리뷰", "independent final review"),
+    "wiki": ("Wiki 갱신 판단", "wiki decision"),
     "deps": ("선행 작업 미완료", "unfinished prerequisites"),
     "gone": ("TODO·PENDING에서 빠졌지만 완료·취소 기록이 없음", "removed without a completion or cancellation record"),
     "docs": ("문서 검사 실패", "document check failed"),
@@ -66,9 +67,9 @@ def load_config(root):
     except (OSError, ValueError) as exc:
         raise ValueError(f"{CONFIG}: {exc}") from None
     strings = lambda v: isinstance(v, list) and all(isinstance(x, str) and x for x in v)
-    if not isinstance(data, dict) or not set(data) <= {"checks", "ui", "review"}:
-        raise ValueError(f"{CONFIG}: use only checks, ui and review")
-    data = {"ui": [], "review": True, **data}
+    if not isinstance(data, dict) or not set(data) <= {"checks", "ui", "review", "wiki"}:
+        raise ValueError(f"{CONFIG}: use only checks, ui, review and wiki")
+    data = {"ui": [], "review": True, "wiki": False, **data}
     checks = data.get("checks")
     if not isinstance(checks, list) or not checks:
         raise ValueError(f"{CONFIG}: checks needs at least one command")
@@ -78,8 +79,8 @@ def load_config(root):
                 or not strings(item.get("command")) or not item["command"]
                 or type(item.setdefault("minutes", 10)) is not int or not 1 <= item["minutes"] <= 120):
             raise ValueError(f"{CONFIG}: each check needs a name, a command array and minutes from 1 to 120")
-    if not strings(data["ui"]) or type(data["review"]) is not bool:
-        raise ValueError(f"{CONFIG}: ui is a list of patterns and review is true or false")
+    if not strings(data["ui"]) or any(type(data[key]) is not bool for key in ("review", "wiki")):
+        raise ValueError(f"{CONFIG}: ui is a list of patterns, review and wiki are true or false")
     return data
 
 
@@ -168,7 +169,8 @@ class Gate:
                 self.git("read-tree", source, env=env)
             ledgers = {self.docs["rel"](path, self.root) for path in self.paths.values()}
             folder_name = self.docs["rel"](self.paths["todo"].parent, self.root)
-            ledgers |= {folder_name + "/KANBAN.md", folder_name + "/tasks"}
+            wiki = self.docs["wiki_module"]()["folder"](self.root, self.paths["todo"])
+            ledgers |= {folder_name + "/KANBAN.md", folder_name + "/tasks", self.docs["rel"](wiki, self.root)}
             self.git("rm", "-r", "-f", "-q", "--cached", "--ignore-unmatch", "--", *sorted(ledgers), env=env)
             self._trees[source] = self.git("write-tree", env=env).strip()
         return self._trees[source]
@@ -215,8 +217,8 @@ class Gate:
         kinds = ["checks"]
         if any(fnmatch(name, pattern) for name in changed for pattern in self.config["ui"]):
             kinds.append("ui")
-        if self.config["review"] and any(not name.lower().endswith(".md") for name in changed):
-            kinds.append("review")
+        if any(not name.lower().endswith(".md") for name in changed):
+            kinds += [kind for kind in ("review", "wiki") if self.config[kind]]
         return kinds
 
     def records(self):
@@ -710,9 +712,9 @@ def main(root, argv, docs):
     sub = ap.add_subparsers(dest="action", required=True)
     sub.add_parser("run", help="Run the required checks once for the given tasks").add_argument("id", nargs="+")
     sub.add_parser("check", help="Check every task this change finishes, or one task").add_argument("id", nargs="?")
-    note = sub.add_parser("record", help="Record a UI or independent review of the current files")
+    note = sub.add_parser("record", help="Record a UI check, an independent review or the wiki decision")
     note.add_argument("id")
-    note.add_argument("kind", choices=("ui", "review"))
+    note.add_argument("kind", choices=("ui", "review", "wiki"))
     note.add_argument("--result", choices=("pass", "fail"), required=True)
     note.add_argument("--by", required=True)
     note.add_argument("--evidence", required=True)
@@ -737,6 +739,9 @@ def main(root, argv, docs):
                 raise ValueError(f"{key}: not in the task documents")
             if not a.by.strip() or not a.evidence.strip():
                 raise ValueError("--by and --evidence cannot be empty")
+            if a.kind == "wiki" and a.result == "pass":
+                module = docs["wiki_module"]()
+                module["decision"](a.evidence, module["load"](root, gate.paths, docs), docs["cli"])
             gate.save(gate.row(key, a.kind, a.result, by=a.by[:200], evidence=a.evidence[:1000]))
             return 0
         if a.action == "check" and a.id:

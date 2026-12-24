@@ -915,7 +915,7 @@ def find_registry(root,files,docs_dir):
         candidates.append(generated)
     return min(candidates,key=lambda p:len(unregistered(root,p,docs_dir,files))) if candidates else root/"AGENTS.md"
 
-BOARD_VERSION = "2.0.0"
+BOARD_VERSION = "2.1.0"
 
 
 @lru_cache(maxsize=1)
@@ -928,6 +928,12 @@ def gate_module():
 def visual_module():
     import runpy
     return runpy.run_path(str(Path(__file__).resolve().with_name("board_visual.py")))
+
+
+@lru_cache(maxsize=1)
+def wiki_module():
+    import runpy
+    return runpy.run_path(str(Path(__file__).resolve().with_name("board_wiki.py")))
 
 
 def project_init():
@@ -1849,6 +1855,7 @@ def history_table_entries(lines):
         def column(aliases):
             return next((n for n,name in enumerate(names) if name in aliases), None)
         date, title, status = column(dates), column(work), column(BOARD_FIELDS["status"])
+        person = column(BOARD_FIELDS["owner"])
         evidence = [n for n,name in enumerate(names) if name in checks]
         # Only a dated work index may take an ID from its first title token.
         section_date = (date is None and len(period) == 1 and title is not None
@@ -1930,7 +1937,8 @@ def history_table_entries(lines):
                     continue
                 else:
                     state = "done"
-            yield key, stamp, state, idx, label or proof or key, proof
+            owner = cells[person] if person is not None and cells[person] not in ("-", "—") else ""
+            yield key, stamp, state, idx, label or proof or key, proof, owner
 
 
 def snapshot_cards(docs, issues, *, cancelled=None):
@@ -1953,13 +1961,13 @@ def snapshot_cards(docs, issues, *, cancelled=None):
     heading_status = re.compile(r"\((Done|완료|Cancelled|취소)\)\s*$", re.I)
     latest = {}
 
-    def record(key, date, state, idx, title, proof=None):
+    def record(key, date, state, idx, title, proof=None, owner=""):
         if key in cards:
             return
         # Tied or undated withdrawals and reopenings take precedence over completion.
         rank = (not date and state != "done", date, state != "done", proof is None, -idx)
         if key not in latest or rank > latest[key][0]:
-            latest[key] = (rank, idx, title, state, proof)
+            latest[key] = (rank, idx, title, state, proof, owner)
 
     for entry in history_table_entries(history_lines):
         record(*entry)
@@ -1977,10 +1985,10 @@ def snapshot_cards(docs, issues, *, cancelled=None):
         elif state == "취소":
             state = "cancelled"
         record(ids[0], date[0] if date else "", state, idx, m[1])
-    for key, (sort_key, idx, title, state, proof) in latest.items():
+    for key, (sort_key, idx, title, state, proof, owner) in latest.items():
         if state == "done":
             finished = append_board_card(cards, warnings, key, "history", "done", "완료",
-                              title, "", "", "", sort_key[1], f"line-{idx + 1}")
+                              title, "", "", owner, sort_key[1], f"line-{idx + 1}")
             if proof is not None:
                 board_enrich(finished, [history_lines[idx]], {"evidence":proof})
                 continue
@@ -1993,7 +2001,7 @@ def snapshot_cards(docs, issues, *, cancelled=None):
             board_fields(body, details)
             board_enrich(finished, body, details)
     if cancelled is not None:
-        cancelled.update(key for key, (_, _, _, state, _) in latest.items() if state == "cancelled")
+        cancelled.update(key for key, (_, _, _, state, _, _) in latest.items() if state == "cancelled")
         cancelled.update(c["id"] for c in cards.values() if c["group"] == "cancelled")
     results = [c for c in cards.values() if c["group"] not in {"done", "cancelled"}]
     done = [c for c in cards.values() if c["group"] == "done"]
@@ -2950,10 +2958,12 @@ def board_page(root, options):
     import json
     tr = translator(options)
     page = tr(BOARD_HTML).replace('lang="ko"', 'lang="' + options["ui"] + '"')
-    try:
-        panel = Path(__file__).resolve().with_name("board_chat.html").read_text(encoding="utf-8")
-    except OSError:
-        panel = ""
+    panel = ""
+    for name in ("board_chat.html", "board_wiki.html"):
+        try:
+            panel += Path(__file__).resolve().with_name(name).read_text(encoding="utf-8")
+        except OSError:
+            pass
     return (page.replace("</body>", panel + "</body>").replace("__LOCALE__", options["selected"])
             .replace("__GROUPS__", json.dumps([(key, tr(name)) for key, name in BOARD_COLUMNS])))
 
@@ -3077,13 +3087,23 @@ def run_board_server(root, paths, port, identity, lease):
                 self.send_error(403)
                 return
             route = urlsplit(self.path).path
-            if route == "/board.json":
+            if route in ("/board.json", "/wiki.json"):
                 if self.headers.get("X-Board-Project") != identity:
                     self.send_error(409)
                     return
                 if active_tab(self.headers.get("X-Board-View", "")) is None:
                     self.send_error(410)
                     return
+            if route == "/wiki.json":
+                try:
+                    wiki = wiki_module()["load"](root, paths, globals())
+                    english = self.options()["ui"] == "en"
+                    wiki["warnings"] = wiki_module()["problems"](wiki, lambda ko, en: en if english else ko)
+                except (ValueError, OSError):
+                    self.send_error(503, "Wiki pages are not readable.")
+                    return
+                self.send_data("application/json", json.dumps(wiki, ensure_ascii=False))
+            elif route == "/board.json":
                 try:
                     fresh = self.headers.get("X-Board-Refresh") == "1"
                     state = read_git(fresh)
@@ -3550,10 +3570,13 @@ pre{white-space:pre-wrap;font:inherit;font-size:14px}summary{font-weight:600;col
 </div>
 <p id="explain" class="muted" hidden>다음 에이전트 작업에서 번역본을 추가하거나 갱신합니다. 관리 해제 시 파일을 유지합니다.</p>
 <p id="saveError" role="alert"></p>
-</form><div id="error" class="warn" role="alert"></div><details id="overview" style="margin-top:16px" hidden><summary id="phase"></summary><pre id="current"></pre></details><div id="summary"></div><p id="notes" class="muted"></p><div id="warnings" class="warn"></div>
+</form><div id="error" class="warn" role="alert"></div>
+<div id="viewTabs" role="tablist"><button id="tabBoard" type="button" role="tab" aria-controls="boardView" aria-selected="true">작업 칸반</button><button id="tabWiki" type="button" role="tab" aria-controls="wikiView" aria-selected="false" tabindex="-1">Wiki</button></div>
+<div id="boardView" role="tabpanel" aria-labelledby="tabBoard"><details id="overview" style="margin-top:16px" hidden><summary id="phase"></summary><pre id="current"></pre></details><div id="summary"></div><p id="notes" class="muted"></p><div id="warnings" class="warn"></div>
 <div class="tools"><h2>작업 칸반</h2><button class="primary" id="chatProject" aria-describedby="appGuide">앱 대화 보기</button><input type="search" id="search" aria-label="작업 검색" placeholder="ID, 작업명, 담당자 검색"><select id="filter" aria-label="상태 필터"><option value="">모든 상태</option></select><button id="clear">초기화</button></div>
 <div id="appGuide" role="status">읽기 전용 · 작업 지시문을 복사해 원래 앱의 작업 세션에 붙여넣으세요.</div>
-<div id="lanes"></div><div id="earlier"></div></main>
+<div id="lanes"></div><div id="earlier"></div></div>
+<section id="wikiView" role="tabpanel" aria-labelledby="tabWiki" hidden></section></main>
 <dialog id="modal" aria-labelledby="task"><div class="row head"><h2 id="task"></h2><div class="space"></div><a id="original" target="_blank" rel="noopener noreferrer">원문 보기</a><button id="close" autofocus>닫기</button></div>
 <div class="inside"><div><h3 id="title"></h3><div id="proposalChoices"></div><div id="visuals" hidden></div><dl id="fields"></dl><div id="steps"></div><details id="body"><summary>문서 상세 펼치기</summary><pre id="detail"></pre></details></div>
 <div><div id="actionRow"><label for="action">지시할 내용</label><select id="action"><option value="">상태에 맞는 다음 단계</option><option>조건이 충족된 범위만 이어서 진행해 주세요.</option><option>기존 근거를 보존하고 같은 ID로 재검증해 주세요.</option><option>이 작업은 보류하고 재개 조건과 담당을 기록해 주세요.</option><option>우선순위를 P1로 조정해 주세요.</option></select>
@@ -3974,6 +3997,11 @@ function render(){
  if(focus?.matches(".quick-task select,.quick-task button,.lane-toggle,.card,.task-row,.task-branch .fold-toggle,.parent-path"))restoreBoardFocus(focus);
 }
 function restoreBoardFocus(previous){
+ if(previous.closest("#wikiView")||!$("wikiView").hidden){
+  // A refresh may have rebuilt the page while the card was open.
+  (previous.isConnected?previous:document.querySelector(`#wikiCards [data-card="${CSS.escape(previous.dataset.card||"")}"]`)||$("tabWiki")).focus({preventScroll:true});
+  return;
+ }
  const cards=Array.from(document.querySelectorAll(".lane .card,.lane .task-row"));
  const match=(previous.id&&$(previous.id))||cards.find(b=>b.dataset.flow===previous.dataset.flow)||cards.find(b=>b.dataset.key===previous.dataset.key);
  const visible=match?.closest("[hidden]")?match.closest(".lane").querySelector(".lane-toggle"):match;
@@ -4061,6 +4089,8 @@ function show(c,b,keep=false){
   $("fields").append(node("dt",name),node("dd",missing(c[k])));
  }
  if(c.verdict)$("fields").append(node("dt","완료 게이트"),node("dd",c.verdict));
+ const pages=window.cardWiki?.(c);
+ if(pages)$("fields").append(node("dt","Wiki"),pages);
  showSteps(c);
  $("body").hidden=!c.detail;$("body").open=c.group==="decision"&&!c.visuals?.length;
  $("detail").textContent=c.detail;
@@ -4153,7 +4183,7 @@ async function load(fresh=false,restarting=false){
    if(badge)badge.textContent="실행 중";
   }
   healthy=true;$("error").textContent="";
-  window.syncRoom?.();window.syncQueue?.();window.syncQuota?.();
+  window.syncRoom?.();window.syncQueue?.();window.syncQuota?.();window.syncWiki?.();
   if(modal.open&&(changed||recovered)){
    const match=current();
    stale=!match||JSON.stringify(match)!==JSON.stringify(selected);
@@ -4540,6 +4570,7 @@ def main(argv=None):
     ap.add_argument("-init","--init",action="store_true",help="프로젝트 상태·작업 후보를 최초 기록합니다.")
     ap.add_argument("--office",choices=("general","accounting","reporting","legal","medical"),help="Start an office workflow with --init")
     ap.add_argument("--dry-run",action="store_true",help="--init으로 만들 기록만 미리 봅니다.")
+    ap.add_argument("--wiki", nargs="?", const="", metavar="QUERY", help="docs/wiki의 문서 목록 또는 검색 결과")
     ap.add_argument("--names", action="store_true", help="문서 역할별 실제 경로와 새 파일 기준 확인")
     ap.add_argument("--rename-doc", metavar="PATH", help="기존 문서 하나를 표준 이름으로 변경할 때의 영향 미리보기")
     ap.add_argument("--apply-names", metavar="DIGEST", help="--rename-doc 미리보기의 확인값으로 적용")
@@ -4590,6 +4621,16 @@ def main(argv=None):
         ap.error("--check-language는 문서 검사와 함께 사용하세요.")
     if not root.is_dir() or a.max_line<1:
         ap.error("존재하는 루트와 양수 max-line이 필요합니다.")
+    if a.wiki is not None:
+        if a.init or a.board or a.translations or a.queue or a.names or a.changed or a.rename_doc is not None or a.working_id or a.work_end:
+            ap.error("Use --wiki separately.")
+        try:
+            if not (a.todo or a.docs_dir):
+                root = nested_project(root) or root
+            print(wiki_module()["report"](wiki_module()["load"](root, board_paths(root, a), globals()), a.wiki, cli))
+            return 0
+        except (ValueError, OSError) as exc:
+            ap.error(str(exc))
     if a.app_source is not None and (not a.app_source or a.board!="ensure" or a.app_input or a.app_link=="off"):
         ap.error("Use --app-source with --board ensure from the current Codex or Claude session.")
     if a.board_status_file and a.board!="serve":
@@ -4849,12 +4890,22 @@ def main(argv=None):
                 root, candidates, {} if a.check_language else touched, tag, globals())
         except (ValueError, OSError) as exc:
             ap.error(str(exc))
+    wiki_notes = []
+    home = wiki_module()["folder"](root, todo)
+    if any(related(p) for p in every if p.is_relative_to(home.resolve())):
+        try:
+            wiki = wiki_module()["load"](root, dict(todo=todo), globals())
+            # Without INDEX.md the folder may follow another format. Only the board mentions it.
+            wiki_notes = wiki_module()["problems"](wiki, cli) if wiki["index"] else []
+        except (ValueError, OSError) as exc:
+            wiki_notes = [str(exc)]
     warns={cli("작성 언어 확인", "Writing language"):language_notes, cli("문서 이름 확인", "Document names"):name_notes,cli("칸반 문서 갱신", "Board file updates"):view_notes,
            cli(f"긴 줄 경고 (>{a.max_line}자)", f"Long lines (>{a.max_line} characters)"):long_lines(root,scoped,a.max_line,touched if a.changed else {}),
            cli("앵커 미일치 경고 (GitHub 제목 규칙)", "Anchor mismatch (GitHub headings)"):anchor_warnings(root,every,related),
            cli("TODO 완료 항목 경고 (이력으로 옮길 것)", "Completed TODO items to move to history"):done_items(root, scoped, todo),
            cli("재개·이관 확인", "Reopened or transferred tasks"):transfers,
            cli("이력 압축 후보 (rules.md 「이력 압축」)", "History size (rules.md)"):history_warnings(root,scoped,a.history_kb,histories),
+           cli("Wiki 확인 (rules.md 「Wiki」)", "Wiki pages (rules.md)"):wiki_notes,
            cli("STATUS 요약 크기 (rules.md 「이력 압축」)", "STATUS summary size (rules.md)"):status_warnings(root,scoped,a.status_kb)}
     for title,items in warns.items():
         print(f"- {title}: {len(items)}")

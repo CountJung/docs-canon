@@ -1,0 +1,172 @@
+<style>
+#viewTabs{display:flex;gap:6px;margin-top:20px;border-bottom:1px solid #c5cfdb}
+#viewTabs button{border-color:transparent;border-radius:8px 8px 0 0;background:transparent;padding:9px 16px;font-size:15px}
+#viewTabs button[aria-selected=true]{background:white;border-color:#c5cfdb;border-bottom-color:white;margin-bottom:-1px;color:#065c52}
+#wikiView{padding:20px 0 48px}
+#wikiView .tools{margin:0 0 15px}
+#wikiSearch{min-width:260px}
+.wiki-grid{display:grid;grid-template-columns:minmax(220px,300px) minmax(0,1fr);gap:18px;align-items:start}
+.wiki-list{display:grid;gap:4px}
+.wiki-list h3{margin:12px 0 4px;font-size:14px;color:#465972}
+.wiki-list h3:first-child{margin-top:0}
+.wiki-list button{width:100%;text-align:left;font-weight:600;overflow-wrap:anywhere}
+.wiki-list button small{display:block;font-weight:400}
+.wiki-page{background:white;border:1px solid #d7dee7;border-radius:12px;padding:20px 24px;min-width:0}
+.wiki-page h2{font-size:21px;margin:0 0 4px}
+.wiki-page h3{font-size:16px;margin:22px 0 6px;color:#17354a}
+.wiki-page h4{font-size:15px;margin:14px 0 4px}
+.wiki-page p,.wiki-page li{max-width:78ch}
+.wiki-page p+p,.wiki-page ul,.wiki-page ol,.wiki-page pre{margin:8px 0}
+.wiki-page ul,.wiki-page ol{padding-left:24px}
+.wiki-page code,.wiki-page pre{font:14px/1.5 Consolas,monospace;background:#f3f6f9;border-radius:4px}
+.wiki-page code{padding:1px 4px}
+.wiki-page pre{padding:10px 12px;overflow-x:auto;white-space:pre}
+.wiki-page .visual-table{margin:8px 0}
+.wiki-link{border:0;background:transparent;padding:0;font:inherit;font-weight:600;color:#00675f;text-decoration:underline;text-underline-offset:3px;text-align:left}
+.wiki-link:hover{background:transparent}
+.wiki-more{display:flex;flex-wrap:wrap;gap:8px}
+.wiki-more button{text-align:left;overflow-wrap:anywhere}
+@media(max-width:780px){.wiki-grid{grid-template-columns:minmax(0,1fr)}#wikiSearch{width:100%;min-width:0}.wiki-page{padding:16px}}
+</style>
+<script>
+(()=>{
+"use strict";
+const ko=document.documentElement.lang==="ko", tr=(a,b)=>ko?a:b;
+const tabs=[$("tabBoard"),$("tabWiki")], view=$("wikiView"), stateKey="kanban-wiki-"+project;
+let wiki=null, prior="", board=null, open=false, current="", busy=false;
+try{[open,current]=JSON.parse(sessionStorage.getItem(stateKey))||[false,""]}catch{}
+const remember=()=>{try{sessionStorage.setItem(stateKey,JSON.stringify([open,current]))}catch{}};
+
+const search=node("input","");
+search.type="search";search.id="wikiSearch";
+search.placeholder=tr("제목, 내용, 작업 ID 검색","Search titles, text or task IDs");
+search.setAttribute("aria-label",tr("Wiki 검색","Search the wiki"));
+const bar=node("div","","tools"), count=node("span","","muted"), note=node("div","","warn");
+count.setAttribute("role","status");
+bar.append(node("h2","Wiki"),count,search);
+const grid=node("div","","wiki-grid"), list=node("nav","","wiki-list"), page=node("article","","wiki-page");
+list.setAttribute("aria-label",tr("Wiki 문서","Wiki pages"));
+page.tabIndex=-1;grid.append(list,page);
+view.append(bar,note,grid);
+
+function choose(which,focus){
+ open=which===1;remember();
+ tabs.forEach((b,i)=>{b.setAttribute("aria-selected",String(i===which));b.tabIndex=i===which?0:-1});
+ $("boardView").hidden=open;view.hidden=!open;
+ if(focus)tabs[which].focus();
+ if(open)window.syncWiki();
+}
+tabs.forEach((b,i)=>{
+ b.onclick=()=>choose(i);
+ b.onkeydown=e=>{if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();choose(1-i,true)}};
+});
+
+// Text from a local document. Build nodes, never markup.
+function inline(el,items){
+ for(const part of items){
+  if(part.page){
+   const b=node("button",part.text,"wiki-link");b.type="button";b.onclick=()=>visit(part.page,true);el.append(b);
+  }else if(part.href){
+   const a=node("a",part.text);a.href=part.href;a.target="_blank";a.rel="noopener noreferrer";el.append(a);
+  }else{
+   const span=part.style?node(part.style,part.text):node("span",part.text);
+   if(part.file){span.title=part.file;span.append(" ",node("code",part.file))}
+   el.append(span);
+  }
+ }
+ return el;
+}
+function block(b){
+ if(b.kind==="code")return node("pre",b.text);
+ if(b.kind==="list"){const box=node(b.start?"ol":"ul","");if(b.start)box.start=b.start;for(const item of b.items)box.append(inline(node("li",""),item));return box}
+ if(b.kind==="table"){
+  const frame=node("div","","visual-table"),table=node("table",""),head=node("thead",""),body=node("tbody",""),top=node("tr","");
+  frame.tabIndex=0;frame.setAttribute("role","region");frame.setAttribute("aria-label",tr("표","Table"));
+  for(const cell of b.head){const th=inline(node("th",""),cell);th.scope="col";top.append(th)}
+  for(const row of b.rows){const line=node("tr","");for(const cell of row)line.append(inline(node("td",""),cell));body.append(line)}
+  head.append(top);table.append(head,body);frame.append(table);return frame;
+ }
+ return inline(node(b.kind==="head"?"h4":"p",""),b.text);
+}
+function found(){
+ const words=search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+ return wiki.pages.filter(p=>words.every(w=>p.text.includes(w)||p.title.toLowerCase().includes(w)));
+}
+function visit(name,focus){
+ if(!wiki.pages.some(p=>p.name===name))return;
+ if(!found().some(p=>p.name===name))search.value="";
+ current=name;remember();paintWiki();
+ if(focus){page.focus({preventScroll:true});page.scrollIntoView({block:"start"})}
+}
+function paintWiki(){
+ const rows=found(), focused=document.activeElement?.dataset?.page;
+ if(!rows.some(p=>p.name===current)&&rows.length)current=rows[0].name;
+ count.textContent=tr("문서 ","Pages ")+rows.length+" / "+wiki.pages.length;
+ note.replaceChildren(...wiki.warnings.map(w=>node("p",w)));
+ list.replaceChildren();page.replaceChildren();
+ let topic=null;
+ for(const p of rows){
+  if(p.topic!==topic){topic=p.topic;list.append(node("h3",topic||tr("분류 없음","No topic")))}
+  const b=node("button",p.title);b.type="button";b.dataset.page=p.name;
+  b.append(node("small",p.updated));b.setAttribute("aria-pressed",String(p.name===current));
+  // On a narrow screen the page is below the list.
+  b.onclick=()=>visit(p.name,innerWidth<=780);list.append(b);
+  if(focused===p.name)b.focus({preventScroll:true});
+ }
+ const p=rows.find(p=>p.name===current);
+ if(!p){
+  page.append(node("p",wiki.pages.length?tr("일치하는 문서가 없습니다.","No matching pages."):
+   tr("아직 Wiki 문서가 없습니다. 반복해서 참고할 설계, 문제 해결, 운영 지식을 "+wiki.folder+"에 주제별로 적고 INDEX.md에 연결하세요.",
+      "No wiki pages yet. Write reusable design, troubleshooting and operations notes by topic in "+wiki.folder+" and link them from INDEX.md.")));
+  return;
+ }
+ page.append(node("h2",p.title),node("p",[p.updated&&tr("갱신일 ","Updated ")+p.updated,p.path].filter(Boolean).join(" · "),"muted"));
+ for(const s of p.sections){
+  if(s.title)page.append(node("h3",s.title));
+  page.append(...s.blocks.map(block));
+ }
+ const related=p.related.map(name=>wiki.pages.find(x=>x.name===name)).filter(Boolean);
+ if(related.length){
+  const box=node("div","","wiki-more");
+  for(const r of related){const b=node("button",r.title);b.type="button";b.onclick=()=>visit(r.name,true);box.append(b)}
+  page.append(node("h3",tr("관련 문서","Related pages")),box);
+ }
+ const cards=(data?.cards||[]).filter((c,i,all)=>p.tasks.includes(c.id)&&all.findIndex(x=>x.id===c.id)===i);
+ if(cards.length){
+  const box=node("div","","wiki-more");box.id="wikiCards";
+  for(const c of cards){
+   const b=node("button",c.id+" · "+c.status+" · "+c.title);b.type="button";b.dataset.card=c.id;b.onclick=()=>show(c,b);box.append(b);
+  }
+  page.append(node("h3",tr("관련 작업 카드","Related tasks")),box);
+ }
+}
+// Pages that name this card, shown in the card window.
+window.cardWiki=c=>{
+ const rows=(wiki?.pages||[]).filter(p=>p.tasks.includes(c.id));
+ if(!rows.length)return null;
+ const box=node("dd","");
+ for(const p of rows){
+  const b=node("button",p.title,"wiki-link");b.type="button";
+  b.onclick=()=>{modal.close();choose(1);visit(p.name,true)};
+  box.append(b,node("br",""));
+ }
+ return box;
+};
+window.syncWiki=async()=>{
+ // While the board is shown, read the pages again only when the tasks changed.
+ if(busy||stopped||wiki&&!open&&board===data)return;
+ busy=true;board=data;
+ try{
+  const reply=await fetch("/wiki.json",{cache:"no-store",headers:{"X-Board-View":tab,"X-Board-Project":project}});
+  if(!reply.ok)throw Error();
+  const text=await reply.text(), key=text+JSON.stringify((data?.cards||[]).map(c=>[c.id,c.status]));
+  if(key!==prior){wiki=JSON.parse(text);prior=key;paintWiki()}
+ }catch{
+  board=null;
+  if(!wiki)count.textContent=tr("Wiki를 읽지 못했습니다. 새로고침하세요.","Cannot read the wiki. Refresh the board.");
+ }finally{busy=false}
+};
+search.oninput=()=>{if(wiki)paintWiki()};
+choose(open?1:0);
+})();
+</script>

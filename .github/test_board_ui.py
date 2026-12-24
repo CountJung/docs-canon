@@ -4,6 +4,7 @@ import re
 from datetime import date
 from pathlib import Path
 import runpy
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -472,6 +473,84 @@ def task_tree(browser, url, locale, project, env):
         journal.unlink()
 
 
+def wiki_pages(browser, url, locale, project):
+    ko = locale.startswith("ko")
+    folder = project/"docs/wiki"
+    page = browser.new_page(locale=locale, viewport={"width": 1280, "height": 820})
+    page.set_default_timeout(6500)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    prevent_delivery(page, errors)
+    find = page.locator
+    try:
+        page.goto(url)
+        find("#tabWiki").click()
+        expect(find("#boardView")).to_be_hidden()
+        expect(find(".wiki-page")).to_contain_text("INDEX.md")
+        folder.mkdir()
+        (folder/"INDEX.md").write_text("# Wiki\n\n## Fixes\n- [Search](search.md)\n\n## Operations\n- [Release](release.md)\n", encoding="utf8")
+        (folder/"search.md").write_text(
+            "# Search focus\n- Updated: 2026-12-24\n\nFocus left the field. UI-1\n\n## Decision\n\nSee [Release](release.md).\n\n"
+            "<img src=x onerror=alert(1)>\n\n## Evidence\n\n[Task](../TODO.md#ui-1) and [run](https://example.com/run)\n\n"
+            "## Changes\n\n| Date | Before | After |\n| --- | --- | --- |\n| 2026-12-24 | Lost | Kept |\n", encoding="utf8")
+        (folder/"release.md").write_text("# Release steps\n- Updated: 2026-12-23\n\nTag the tested commit.\n", encoding="utf8")
+        page.evaluate("() => load(true)")
+        expect(find(".wiki-list button")).to_have_count(2, timeout=9000)
+        expect(find(".wiki-list h3")).to_have_text(["Fixes", "Operations"])
+        expect(find("#wikiView .warn")).to_contain_text("release.md")
+        expect(find(".wiki-page h2")).to_have_text("Search focus")
+        expect(find(".wiki-page")).to_contain_text("<img src=x")
+        expect(find(".wiki-page img")).to_have_count(0)
+        expect(find(".wiki-page td")).to_have_text(["2026-12-24", "Lost", "Kept"])
+        expect(find(".wiki-page a").first).to_have_attribute("href", "/source/todo#ui-1")
+        expect(find(".wiki-page a").last).to_have_attribute("rel", "noopener noreferrer")
+        find("#wikiSearch").fill("tested tag")
+        expect(find(".wiki-list button")).to_have_count(1)
+        expect(find(".wiki-page h2")).to_have_text("Release steps")
+        find("#wikiSearch").fill("nothing like this")
+        expect(find(".wiki-page")).to_have_text("일치하는 문서가 없습니다." if ko else "No matching pages.")
+        find("#wikiSearch").fill("")
+        find(".wiki-list button").first.click()
+        find(".wiki-page .wiki-link").click()
+        expect(find(".wiki-page h2")).to_have_text("Release steps")
+        find(".wiki-more button").click()
+        expect(find(".wiki-page h2")).to_have_text("Search focus")
+        # A page opens its card, and the card leads back to the page.
+        find("#wikiCards button").click()
+        expect(find("#task")).to_contain_text("UI-1")
+        find("#close").click()
+        expect(find("#wikiCards button")).to_be_focused()
+        page.set_viewport_size({"width": 360, "height": 800})
+        assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+        # The page is below the list on a narrow screen, so choosing one must bring it into view.
+        find(".wiki-list button").last.click()
+        expect(find(".wiki-page h2")).to_be_in_viewport()
+        find(".wiki-list button").first.click()
+        page.reload()
+        expect(find("#tabWiki")).to_be_visible()
+        expect(find(".wiki-page h2")).to_have_text("Search focus")
+        find("#tabWiki").press("ArrowLeft")
+        expect(find("#tabBoard")).to_be_focused()
+        expect(find("#wikiView")).to_be_hidden()
+        # Pages added while the board is shown appear on the next task change.
+        (folder/"release.md").write_text("# Release steps\n- Updated: 2026-12-23\n\nTag it. UI-2\n", encoding="utf8")
+        page.evaluate("() => {prior='';return load(true)}")
+        page.wait_for_function("() => cardWiki({id:'UI-2'})")
+        find(".card").filter(has_text="UI-1").first.click()
+        find("#fields .wiki-link").click()
+        expect(find("#modal")).to_be_hidden()
+        expect(find(".wiki-page h2")).to_have_text("Search focus")
+        assert not errors, errors
+    finally:
+        page.close()
+        # Windows cannot delete a file while the server finishes the last read.
+        for _ in range(20):
+            shutil.rmtree(folder, ignore_errors=True)
+            if not folder.exists():
+                break
+            time.sleep(.1)
+
+
 def empty_board(browser, url, locale, project):
     todo, waiting, journal = (project/"docs"/name for name in ("TODO.md", "PENDING.md", "HISTORY.md"))
     saved = {p: p.read_bytes() if p.exists() else None for p in (todo, waiting, journal)}
@@ -547,6 +626,7 @@ def trial(engine, locale):
                     archive(browser, url + "#chat=" + proof, locale, project)
                     linked_conversation(browser,url,locale,link,info,proof,project)
                     suggested_replies(browser, url + "#chat=" + proof, locale, project)
+                    wiki_pages(browser, url + "#chat=" + proof, locale, project)
                     empty_board(browser,url,locale,project)
                     language_controls(browser,url,locale)
                     print(engine.name, "board checks passed", flush=True)

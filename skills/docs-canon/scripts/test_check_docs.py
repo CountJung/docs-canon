@@ -1552,6 +1552,13 @@ TBD
         self.assertEqual([(key, date) for key, date, *_ in check.history_table_entries(history.splitlines())],
                          [("ABC-1", "2025-12-01"), ("ABC-2", "2026-01-02")])
 
+    def test_history_table_keeps_the_owner_of_a_finished_card(self):
+        self.write("docs/TODO.md", "열린 작업 없음\n")
+        self.write("docs/HISTORY.md", "| ID | 작업 | 상태 | 완료일 | 담당 | 결과 |\n|---|---|---|---|---|---|\n"
+                   "| ABC-1 | 하나 | 완료 | 2026-01-02 | Codex | 통과 |\n| ABC-2 | 둘 | 완료 | - | - | 통과 |\n")
+        self.assertEqual({c["id"]: (c["owner"], c["update"]) for c in self.board_data()["cards"]},
+                         {"ABC-1": ("Codex", "2026-01-02"), "ABC-2": ("", "")})
+
     def test_board_terminal_table_and_heading_precedence(self):
         history = """| ID | Status | Title | Date |
 |---|---|---|---|
