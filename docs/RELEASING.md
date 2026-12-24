@@ -40,7 +40,7 @@ git push origin --delete claude/작업-ID
 독립 검토를 마치면 승인된 파일을 커밋하고 푸시할 커밋 범위를 확인한다. 게시 대상 커밋에 주석이 있는 `vMAJOR.MINOR.PATCH` 태그를 붙인다. 아래 명령의 버전을 바꿔 태그가 가리키는 하위 폴더를 내보낸다.
 
 ```sh
-git archive --format=zip --prefix=docs-canon/ -o docs-canon-X.Y.Z.zip vX.Y.Z:skills/docs-canon
+git -c core.autocrlf=false archive --format=zip --prefix=docs-canon/ -o docs-canon-X.Y.Z.zip vX.Y.Z:skills/docs-canon
 ```
 
-새 사용자 프로필에서 ZIP을 풀어 시험한다. 각 파일이 태그의 원본과 일치하는지 대조하고 ZIP의 SHA-256을 계산한다. 검증한 태그로 GitHub 릴리즈를 게시하고 `docs-canon-X.Y.Z.zip`과 `SHA256SUMS`를 첨부한다. 로그아웃 상태에서 공개 README, 라이선스, 주제 태그, 버전 태그의 커밋, 파일 다운로드와 체크섬을 확인한다. 배포 파일을 수정할 때는 새 패치 버전으로 게시한다.
+Windows의 `core.autocrlf` 설정은 ZIP 안의 줄바꿈을 바꾸므로 명령에서 끈다. 새 사용자 프로필에서 ZIP을 풀어 시험한다. 각 파일이 태그의 원본과 일치하는지 대조하고 ZIP의 SHA-256을 계산한다. 검증한 태그로 GitHub 릴리즈를 게시하고 `docs-canon-X.Y.Z.zip`과 `SHA256SUMS`를 첨부한다. 로그아웃 상태에서 공개 README, 라이선스, 주제 태그, 버전 태그의 커밋, 파일 다운로드와 체크섬을 확인한다. 배포 파일을 수정할 때는 새 패치 버전으로 게시한다.
