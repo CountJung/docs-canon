@@ -3,7 +3,7 @@
 
 **Track work on a local, read-only Kanban board. Give instructions in your existing app session.**
 
-[English](#english) · [한국어](#한국어) · [简体中文](#简体中文)　|　[Download v2.0.0](https://github.com/CountJung/docs-canon/releases/download/v2.0.0/docs-canon-2.0.0.zip) · [v2.0.0 notes](docs/HISTORY.md#v200) · [Releases](https://github.com/CountJung/docs-canon/releases) · [MIT](LICENSE)
+[English](#english) · [한국어](#한국어) · [简体中文](#简体中文)　|　[Download v2.1.0](https://github.com/CountJung/docs-canon/releases/download/v2.1.0/docs-canon-2.1.0.zip) · [v2.1.0 notes](docs/HISTORY.md#v210) · [Releases](https://github.com/CountJung/docs-canon/releases) · [MIT](LICENSE)
 
 `Codex` · `Claude Code` · `Gemini CLI` · `Antigravity`　/　`Python 3.11+` · `Git` · `No pip packages`
 
@@ -27,7 +27,7 @@ docs-canon combines an [agent skill](skills/docs-canon/SKILL.md), a Markdown che
 
 Check the publisher, inspect the installer and verify every supplied checksum and signature before running any script.
 
-[Download the v2.0.0 release ZIP](https://github.com/CountJung/docs-canon/releases/download/v2.0.0/docs-canon-2.0.0.zip) and check it against [SHA256SUMS](https://github.com/CountJung/docs-canon/releases/download/v2.0.0/SHA256SUMS). Extract it and give your agent the folder and the project you want to work on. If you cloned this repository, the installer is in [skills/docs-canon](skills/docs-canon/). Upgrading from 1.6.2 or earlier: install Python 3.11 or later first and save any pending drafts. The browser no longer runs agents or applies changes ([details in Korean](docs/HISTORY.md#v200)).
+[Download the v2.1.0 release ZIP](https://github.com/CountJung/docs-canon/releases/download/v2.1.0/docs-canon-2.1.0.zip) and check it against [SHA256SUMS](https://github.com/CountJung/docs-canon/releases/download/v2.1.0/SHA256SUMS). Extract it and give your agent the folder and the project you want to work on. If you cloned this repository, the installer is in [skills/docs-canon](skills/docs-canon/). Upgrading from 1.6.2 or earlier: install Python 3.11 or later first and save any pending drafts. The browser no longer runs agents or applies changes ([details in Korean](docs/HISTORY.md#v200)).
 
 > Inspect the docs-canon installer and check my environment. With my permission, install missing Python and Git, install the skill and verify it. In my project, run docs-canon -init, keep existing documents, open the board and show me the first ready task. Do not send project files to a model during setup.
 
@@ -53,6 +53,7 @@ Use `python3` if needed. Replace `--board ensure` with `--init --dry-run` to pre
 - **First visit** · The launcher can create missing starter documents when no task list exists. To inspect the proposed files first, run `--init --dry-run`. Read-only mode applies to the browser.
 - **Daily work** · Use **Details and instructions** on a card or subtask. For a decision, choose **Preview** beside a suggested answer. Check the text before copying it into the app.
 - **Progress** · Update the task in Markdown. A visible tab refreshes every five seconds. The running indicator reflects a reported start, not a live connection to the worker.
+- **Wiki** · Open the **Wiki** tab to search design, troubleshooting and operations notes in `docs/wiki/`. Each page links to its evidence, related pages and tasks. The tab is read-only.
 
 **View app chat** shows exchanges shared with this project. If the list is empty, start in the original app and check the project connection. If an older board still offers **Apply**, preserve any pending draft before switching versions.
 
@@ -84,7 +85,7 @@ docs-canon은 [에이전트 스킬](skills/docs-canon/SKILL.md), Markdown 검사
 
 스크립트를 실행하기 전에 [배포처와 설치기, 제공된 체크섬과 서명](skills/docs-canon/SKILL.md#환경-구축과-설치-보안)을 확인하세요.
 
-[2.0.0 릴리스 ZIP](https://github.com/CountJung/docs-canon/releases/download/v2.0.0/docs-canon-2.0.0.zip)을 받아 [SHA256SUMS](https://github.com/CountJung/docs-canon/releases/download/v2.0.0/SHA256SUMS)와 해시를 대조하세요. 압축을 풀고 스킬 폴더와 대상 프로젝트를 에이전트에게 알려 주세요. Git으로 복제했다면 [skills/docs-canon](skills/docs-canon/)에 설치기가 있습니다. 1.6.2 이하에서 올릴 때는 [달라진 점](docs/HISTORY.md#v200)을 먼저 확인하세요.
+[2.1.0 릴리스 ZIP](https://github.com/CountJung/docs-canon/releases/download/v2.1.0/docs-canon-2.1.0.zip)을 받아 [SHA256SUMS](https://github.com/CountJung/docs-canon/releases/download/v2.1.0/SHA256SUMS)와 해시를 대조하세요. 압축을 풀고 스킬 폴더와 대상 프로젝트를 에이전트에게 알려 주세요. Git으로 복제했다면 [skills/docs-canon](skills/docs-canon/)에 설치기가 있습니다. 1.6.2 이하에서 올릴 때는 [달라진 점](docs/HISTORY.md#v200)을 먼저 확인하세요.
 
 > docs-canon 설치기와 내 환경을 확인해 줘. Python이나 Git이 없으면 내 동의를 받아 설치하고 스킬까지 설치·검증해 줘. 대상 프로젝트에서 docs-canon -init으로 기존 문서를 보존하면서 칸반을 열고, 지금 시작할 수 있는 첫 작업을 보여 줘. 설치 중에는 프로젝트 파일을 모델에 보내지 마.
 
@@ -133,7 +134,7 @@ docs-canon 将[智能体技能](skills/docs-canon/SKILL.md)、Markdown 检查器
 
 ### 让智能体完成安装
 
-下载[技能包](https://github.com/CountJung/docs-canon/releases/download/v2.0.0/docs-canon-2.0.0.zip)，用 [SHA256SUMS](https://github.com/CountJung/docs-canon/releases/download/v2.0.0/SHA256SUMS) 核对后解压，把技能文件夹和目标项目的位置告诉智能体。如果你克隆了本仓库，安装脚本位于 [skills/docs-canon](skills/docs-canon/)。从 1.6.2 或更早版本升级时，请先安装 Python 3.11 或更高版本，并保存尚未应用的草稿。网页看板不再运行智能体，也不再应用更改。
+下载[技能包](https://github.com/CountJung/docs-canon/releases/download/v2.1.0/docs-canon-2.1.0.zip)，用 [SHA256SUMS](https://github.com/CountJung/docs-canon/releases/download/v2.1.0/SHA256SUMS) 核对后解压，把技能文件夹和目标项目的位置告诉智能体。如果你克隆了本仓库，安装脚本位于 [skills/docs-canon](skills/docs-canon/)。从 1.6.2 或更早版本升级时，请先安装 Python 3.11 或更高版本，并保存尚未应用的草稿。网页看板不再运行智能体，也不再应用更改。
 
 > 请检查 docs-canon 安装脚本和我的环境。经我同意后安装缺少的 Python 和 Git，然后安装并验证技能。在目标项目中运行 docs-canon -init，保留现有文档，打开看板并告诉我第一个可以开始的任务。安装过程中不要将项目文件发给模型。
 
@@ -172,4 +173,4 @@ python -I -B -S -X utf8 "$HOME/.claude/skills/docs-canon/scripts/check_docs.py" 
 
 ---
 
-[MIT License](LICENSE) © 2026 Sungjin Jung (CountJung) · [Release guide](docs/RELEASING.md) · [Version history](docs/HISTORY.md)
+[MIT License](LICENSE) © 2026 Sungjin Jung (CountJung) · [Release guide](docs/RELEASING.md) · [Version history](docs/HISTORY.md) · [Wiki](docs/wiki/INDEX.md)
