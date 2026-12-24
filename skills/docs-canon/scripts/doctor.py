@@ -26,7 +26,7 @@ scripts/board_context.py scripts/board_origin.py scripts/board_translate.py scri
 scripts/board_chat.py scripts/claude_statusline.py scripts/board_chat.html scripts/test_board_chat.py scripts/init_project.py scripts/test_init_project.py scripts/document_names.py scripts/test_document_names.py scripts/board_flow.py scripts/board_flow.html scripts/test_board_flow.py scripts/board_queue.py scripts/queue_cli.py scripts/queue_store.py scripts/board_queue.html scripts/test_board_queue.py
 scripts/skill_intake.py scripts/test_skill_intake.py scripts/skill_review.py scripts/test_skill_review.py references/office/office-accounting.md references/office/office-general.md references/office/office-legal.md references/office/office-medical.md references/office/office-reporting.md
 scripts/board_lock.py scripts/board_scope.py scripts/board_files.js scripts/board_images.py scripts/test_board_images.py
-scripts/completion_gate.py scripts/test_completion_gate.py scripts/writing.py scripts/test_check_docs.py scripts/test_check_copies.py scripts/test_doctor.py
+scripts/board_visual.py scripts/test_board_visual.py scripts/completion_gate.py scripts/test_completion_gate.py scripts/writing.py scripts/test_check_docs.py scripts/test_check_copies.py scripts/test_doctor.py
 references/credential-protection.md references/formats.md references/rules.md
 references/skillbook-license.md references/verification-policy.md references/worked-example.md
 assets/AGENTS.md assets/ARCHITECTURE.md assets/CLAUDE.md assets/DECISIONS.md

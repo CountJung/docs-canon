@@ -898,6 +898,12 @@ def gate_module():
     return runpy.run_path(str(Path(__file__).resolve().with_name("completion_gate.py")))
 
 
+@lru_cache(maxsize=1)
+def visual_module():
+    import runpy
+    return runpy.run_path(str(Path(__file__).resolve().with_name("board_visual.py")))
+
+
 def project_init():
     import runpy
     return runpy.run_path(str(Path(__file__).resolve().with_name("init_project.py")))
@@ -1030,7 +1036,7 @@ def board_details(lines, extra_ids=()):
     return groups
 
 
-def board_fields(rows, fields, columns=None):
+def board_fields(rows, fields, columns=None, labelled=None):
     options, suggestions = [], []
     answered = False
 
@@ -1047,6 +1053,8 @@ def board_fields(rows, fields, columns=None):
             item = item.strip()
             if label.startswith("답하는 법") and (item[:1], item[-1:]) in (('"','"'), ("'","'"), ("“","”")):
                 item = item[1:-1].strip()
+            if labelled is not None and re.search(r"\w", item):
+                labelled.append((label, item))
             if item and not re.fullmatch(r"[-—…]+|없음|n/a|none|(?:[가-하A-Z]\s+)?(?:기타|자유 서술|자유 입력|other|free text)(?:\s*\(.*\))?", item, re.I):
                 target.append(item)
 
@@ -1163,7 +1171,8 @@ def collect_cards(source, text, cards, warnings):
     def add(idx, key, title, fields, ref, body, raw_status, extra="", columns=None):
         if key in listed and any(c["anchor"] == ref and c["source"] == source for c in cards.values()):
             ref = f"line-{idx+1}"
-        proposals = board_fields(body, fields, columns)
+        labelled = []
+        proposals = board_fields(body, fields, columns, labelled)
         listed.add(key)
         status = status_text(raw_status or fields.get("status", ""))
         tag = status_tag(status)
@@ -1184,6 +1193,7 @@ def collect_cards(source, text, cards, warnings):
         board_enrich(card, body, fields)
         if proposals and group not in ("done", "cancelled") and (not key.startswith("ASK-") or group == "decision"):
             card["proposals"] = proposals
+            card["recommended"] = visual_module()["recommended"](proposals, labelled)
         card["_id_suffix"] = extra
         return card
 
@@ -1968,7 +1978,7 @@ def actionable(text):
         "없음", "미정", "미기록", "추후 결정", "none", "n/a", "tbd", "todo", "pending"}
 
 
-def board_snapshot(root, paths, git_state=None, options=None, *, cancelled=None):
+def board_snapshot(root, paths, git_state=None, options=None, *, cancelled=None, images=None):
     # A legacy writer can create the first completion journal after the board starts.
     history = paths["history"]
     if history.name == naming()["NAMES"]["history"][0] and not history.exists() and history.parent.is_dir():
@@ -2045,7 +2055,7 @@ def board_snapshot(root, paths, git_state=None, options=None, *, cancelled=None)
                          and c["title"] != task and actionable(c["title"]) and actionable(c["next"])
                          and (actionable(c["accept"]) or actionable(body)))
         if c["source"] in views and candidate:
-            for field in ("title", "next", "scope", "accept", "detail", "choice", "impact", "steps", "proposals"):
+            for field in ("title", "next", "scope", "accept", "detail", "choice", "impact", "steps", "proposals", "recommended"):
                 # Office scope is a workflow identifier. A translation cannot change or assign it.
                 if field=="scope" and any(row.get(field,"").startswith("office-") for row in (c,candidate)):
                     continue
@@ -2064,6 +2074,11 @@ def board_snapshot(root, paths, git_state=None, options=None, *, cancelled=None)
                            "미착수":"Not started", "확인 필요":"Needs checking",
                            "사용자 답 필요":"Answer required"}.get(word, word) + suffix
         c["path"] = rel(paths[c["source"]], root)
+        if c["group"] == "decision":
+            c["visuals"], files = visual_module()["visuals"](c, paths[c["source"]].parent, root, globals())
+            if images is not None:
+                images.update(files)
+        c["cautions"] = [tr(w) for w in warnings if mentions(w, task)]
         lines = [tr("프로젝트") + ": " + root.name, tr("작업 ID") + ": " + task, tr("작업") + ": " + c["title"],
                  tr("기준 브랜치/HEAD") + ": " + (branch or tr("미확인")) + " / " + (revision or tr("미확인"))
                  + (" (" + tr("로컬 변경 있음") + ")" if dirty else ""),
@@ -2731,11 +2746,24 @@ ENGLISH = {
     "조건이 충족된 범위만 이어서 진행해 주세요.": "Continue only where the requirements are met.",
     "기존 근거를 보존하고 같은 ID로 재검증해 주세요.": "Keep the existing evidence and recheck the same ID.",
     "이 작업은 보류하고 재개 조건과 담당을 기록해 주세요.": "Put this task on hold and record the owner and conditions for resuming.",
-    "아래 요청에 따라 우선순위를 조정해 주세요.": "Adjust the priority as requested below.",
-    "아래 답변을 해당 질문과 대상 작업에 반영해 주세요.": "Apply the answer below to the question and the related task.",
-    "내 답변 또는 추가 조건": "My answer or additional conditions",
-    "승인 범위, 제외할 일, 완료 기준 등을 적으세요. 비밀번호는 입력하지 마세요.": "Include scope, exclusions or acceptance criteria. Leave out passwords.",
-    "보낼 지시문 미리보기": "Preview instructions",
+    "우선순위를 P1로 조정해 주세요.": "Change the priority to P1.",
+    "보낼 지시문 · 직접 수정할 수 있습니다": "Instructions · You can edit them",
+    "복사해서 원래 앱의 작업 세션에 붙여넣으세요. 비밀번호는 입력하지 마세요.": "Copy and paste into the work session in the original app. Leave out passwords.",
+    "처음 초안으로 되돌리기": "Restore the first draft",
+    "답변을 문서에 반영하고 연결된 작업을 이어서 진행해 주세요.": "Record this answer in the document and continue the linked work.",
+    "내 답변: ": "My answer: ",
+    "할 일: ": "To do: ",
+    "요청: ": "Request: ",
+    "문서: ": "Document: ",
+    "완료 조건: ": "Acceptance criteria: ",
+    "선행 ID: ": "Prerequisite IDs: ",
+    "재개 조건: ": "Resume when: ",
+    "주의: ": "Note: ",
+    "한눈에 비교": "At a glance",
+    "추천": "Recommended",
+    "선택지 비교": "Compare the options",
+    "표의 나머지 행은 원문에서 확인하세요.": "See the source for the remaining rows.",
+    "이미지를 표시할 수 없습니다. PNG나 JPEG 파일인지 확인하세요.": "Cannot show this image. Check that it is a PNG or JPEG file.",
     "협업은 첫 단계에, 메시지는 선택한 모델의 전용 대화에 전달합니다. 전송 전에 확인하세요.": "The model receives the first workflow step or a draft in board chat. Review before sending.",
     "지시할 모델": "Target model",
     "협업 지시": "Assign workflow",
@@ -2791,11 +2819,11 @@ ENGLISH = {
     "검증 근거": "Evidence",
     "완료": "Done",
     "남음": "Remaining",
-    "내 요청": "My request",
     "외부 변경·배포는 별도의 명시적 승인 범위를 지켜 주세요.": "External changes and deployment require separate explicit authorization.",
     "최신 현황을 확인할 수 없습니다.": "Cannot check the latest status.",
     "원문이 바뀌었습니다. 최신 내용을 확인하세요.": "The source changed. Review the latest content.",
-    "구체적인 답변이나 우선순위를 입력하세요.": "Provide an answer or a priority.",
+    "원문이 바뀌었습니다. 초안에 남은 이전 내용을 확인하거나 처음 초안으로 되돌리세요.": "The source changed. Check the old details left in your draft or restore the first draft.",
+    "추천안이 없습니다. 선택지를 고르거나 답변을 입력하세요.": "No recommendation yet. Pick an option or write an answer.",
     "이 카드가 이동되거나 삭제되었습니다. 목록을 다시 확인하세요.": "The card moved or was removed. Check the list.",
     "자동 갱신 5초": "Refresh every 5s",
     "갱신 중단": "Refresh paused",
@@ -3076,6 +3104,16 @@ def run_board_server(root, paths, port, identity, lease):
                                'span{scroll-margin-top:12vh}span:target,span:target:empty+span:not(:empty){background:#ffedb7;'
                                'color:#172432;outline:2px solid #aa6500}'
                                '</style><pre>' + rows + "</pre>")
+            elif route.startswith("/visual/"):
+                # The name is looked up among images linked by open decisions. It is never a path.
+                try:
+                    images = {}
+                    board_snapshot(root, paths, ("", "", False), self.options(), images=images)
+                    mime, payload = visual_module()["image"](images[route.removeprefix("/visual/")], globals())
+                except (KeyError, ValueError, OSError):
+                    self.send_error(404)
+                    return
+                self.send_data(mime, payload)
             else:
                 self.send_error(404)
 
@@ -3288,14 +3326,14 @@ def run_board_server(root, paths, port, identity, lease):
             self.send_data("application/json", json.dumps(result))
 
         def send_data(self, mime, data, status=200):
-            payload = data.encode("utf-8")
+            payload = data if isinstance(data, bytes) else data.encode("utf-8")
             self.send_response(status)
-            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Type", mime + ("" if isinstance(data, bytes) else "; charset=utf-8"))
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Security-Policy",
-                             "default-src 'none'; connect-src 'self'; img-src data: blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+                             "default-src 'none'; connect-src 'self'; img-src 'self' data: blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'")
             self.end_headers()
             try:
                 self.wfile.write(payload)
@@ -3425,7 +3463,10 @@ dialog[open][hidden]{display:none!important}
  #modal #copyTask{margin:0;grid-column:1/-1}
  #modal #notice:empty{display:none}#modal .head h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#modal .head{flex-wrap:nowrap}#modal .head a,#modal .head button{flex:none}}
 .head,footer{position:sticky;background:white;z-index:1;padding:15px 22px;border-bottom:1px solid #dbe3ec;top:0}footer{top:auto;bottom:0;border-top:1px solid #dbe3ec;border-bottom:0}.inside{display:grid;grid-template-columns:1fr 1fr;gap:23px;padding:18px 22px}.inside>div{min-width:0}
-dt{font-weight:600}dd{margin:0 0 9px}dl{margin:15px 0;display:grid;grid-template-columns:95px 1fr;gap:5px}label{display:block;font-weight:600;margin:0 0 6px}textarea,#action{width:100%;margin-bottom:10px;font-size:14px;resize:vertical}#preview{background:#f3f6f9}pre{white-space:pre-wrap;font:inherit;font-size:14px}summary{font-weight:600;color:#245278}#notice{flex:1;font-size:14px}
+dt{font-weight:600}dd{margin:0 0 9px}dl{margin:15px 0;display:grid;grid-template-columns:95px 1fr;gap:5px}label{display:block;font-weight:600;margin:0 0 6px}textarea,#action{width:100%;margin-bottom:10px;font-size:14px;resize:vertical}#preview{background:white;line-height:1.55}
+#visuals{margin:12px 0;font-size:14px}#visuals>strong{display:block;margin:10px 0 6px}.visual-table{overflow-x:auto;border:1px solid #d7dee7;border-radius:8px}.visual-table table{border-collapse:collapse;width:100%}.visual-table th,.visual-table td{padding:7px 10px;text-align:left;vertical-align:top;border-top:1px solid #e5ebf1;min-width:72px;font-variant-numeric:tabular-nums}.visual-table thead th{border-top:0;background:#f3f6f9;font-size:13px}.visual-table .best{background:#eef8f5}.visual-table .pill{display:inline-block;margin-left:6px;white-space:nowrap}.visual-table .measured{white-space:nowrap}.visual-table .bar{display:block;height:6px;margin-top:5px;background:#e5ebf1;border-radius:0 3px 3px 0}.visual-table .bar>span{display:block;height:100%;background:#1f6fb2;border-radius:0 3px 3px 0}
+.visual-flow{list-style:none;display:flex;flex-wrap:wrap;gap:6px 22px;margin:0 0 10px;padding:0}.visual-flow li{position:relative;padding:6px 10px;border:1px solid #a9bccb;border-radius:8px;background:#f7fafc;overflow-wrap:anywhere}.visual-flow li+li::before{content:"→";position:absolute;left:-18px;color:#526779}#visuals figure{margin:0 0 10px}#visuals img{max-width:100%;max-height:360px;border:1px solid #d7dee7;border-radius:8px}#visuals figcaption{font-size:13px;color:#526779}
+pre{white-space:pre-wrap;font:inherit;font-size:14px}summary{font-weight:600;color:#245278}#notice{flex:1;font-size:14px}
 @media(max-width:780px){#summary{grid-template-columns:repeat(4,minmax(0,1fr));row-gap:12px}.metric{padding:0 9px}.metric b{font-size:23px}.metric span{font-size:12px}.inside{grid-template-columns:1fr;padding:16px}#search{width:100%;min-width:0;order:3}.top{gap:8px}.top .space{display:none}#sync{width:100%}.head,footer{padding:11px 14px}.head h2{font-size:14px}.head{gap:6px}.head button{padding:6px 9px}.head a{font-size:13px}.tools{gap:6px}#filter{max-width:47%}.logo{display:none}h1{font-size:19px}}
 .controls{display:flex;gap:8px;margin-left:auto;align-items:center}.controls button{white-space:nowrap}
 #start:enabled{background:#79ecce;color:#10384a;border-color:#79ecce}#start:enabled:hover{background:#acf6e3}
@@ -3465,10 +3506,11 @@ dt{font-weight:600}dd{margin:0 0 9px}dl{margin:15px 0;display:grid;grid-template
 <div id="appGuide" role="status">읽기 전용 · 작업 지시문을 복사해 원래 앱의 작업 세션에 붙여넣으세요.</div>
 <div id="lanes"></div><div id="earlier"></div></main>
 <dialog id="modal" aria-labelledby="task"><div class="row head"><h2 id="task"></h2><div class="space"></div><a id="original" target="_blank" rel="noopener noreferrer">원문 보기</a><button id="close" autofocus>닫기</button></div>
-<div class="inside"><div><h3 id="title"></h3><div id="proposalChoices"></div><dl id="fields"></dl><div id="steps"></div><details id="body"><summary>문서 상세 펼치기</summary><pre id="detail"></pre></details></div>
-<div><label for="action">지시할 내용</label><select id="action"><option value="">상태에 맞는 다음 단계</option><option>조건이 충족된 범위만 이어서 진행해 주세요.</option><option>기존 근거를 보존하고 같은 ID로 재검증해 주세요.</option><option>이 작업은 보류하고 재개 조건과 담당을 기록해 주세요.</option><option>아래 요청에 따라 우선순위를 조정해 주세요.</option><option>아래 답변을 해당 질문과 대상 작업에 반영해 주세요.</option></select>
-<label for="extra">내 답변 또는 추가 조건</label><textarea id="extra" rows="3" placeholder="승인 범위, 제외할 일, 완료 기준 등을 적으세요. 비밀번호는 입력하지 마세요."></textarea>
-<label for="preview">보낼 지시문 미리보기</label><textarea id="preview" rows="11" readonly></textarea><p class="muted">원래 앱의 작업 세션에 붙여넣으세요.</p></div></div>
+<div class="inside"><div><h3 id="title"></h3><div id="proposalChoices"></div><div id="visuals" hidden></div><dl id="fields"></dl><div id="steps"></div><details id="body"><summary>문서 상세 펼치기</summary><pre id="detail"></pre></details></div>
+<div><div id="actionRow"><label for="action">지시할 내용</label><select id="action"><option value="">상태에 맞는 다음 단계</option><option>조건이 충족된 범위만 이어서 진행해 주세요.</option><option>기존 근거를 보존하고 같은 ID로 재검증해 주세요.</option><option>이 작업은 보류하고 재개 조건과 담당을 기록해 주세요.</option><option>우선순위를 P1로 조정해 주세요.</option></select>
+</div>
+<label for="preview">보낼 지시문 · 직접 수정할 수 있습니다</label><textarea id="preview" rows="12" aria-describedby="draftHelp"></textarea>
+<p id="draftHelp" class="muted">복사해서 원래 앱의 작업 세션에 붙여넣으세요. 비밀번호는 입력하지 마세요.</p><button id="resetDraft" type="button" hidden>처음 초안으로 되돌리기</button></div></div>
 <footer><span id="notice" role="status"></span><button id="latest" hidden>변경 확인</button>
 <button class="primary" id="copyTask" disabled>지시문 복사</button></footer></dialog>
 <nav id="windowList" aria-label="열린 창"></nav>
@@ -3877,9 +3919,75 @@ function restoreBoardFocus(previous){
  const visible=match?.closest("[hidden]")?match.closest(".lane").querySelector(".lane-toggle"):match;
  (visible||$("search")).focus({preventScroll:true});
 }
-let picked="";
+// Everything here is text from a local document. Build nodes, never markup.
+function showVisuals(c){
+ const box=$("visuals");box.replaceChildren();
+ for(const v of c.visuals||[]){
+  if(v.kind==="table"){
+   const frame=node("div","","visual-table"),table=node("table",""),head=node("tr","");
+   frame.tabIndex=0;frame.setAttribute("role","region");frame.setAttribute("aria-label","선택지 비교");
+   for(const name of v.head){const th=node("th",name);th.scope="col";head.append(th)}
+   const top=node("thead","");top.append(head);table.append(top);
+   const body=node("tbody","");
+   v.rows.forEach((row,r)=>{
+    const tr=node("tr",""),best=c.recommended&&(c.recommended===row[0]||c.recommended.startsWith(row[0]+" "));
+    if(best)tr.className="best";
+    row.forEach((text,i)=>{
+     const cell=node(i?"td":"th",text);if(!i)cell.scope="row";
+     if(!i&&best)cell.append(node("span","추천","pill"));
+     if(v.bars[i]){cell.className="measured";const track=node("span","","bar"),fill=node("span","");fill.style.width=v.bars[i][r]+"%";track.setAttribute("aria-hidden","true");track.append(fill);cell.append(track)}
+     tr.append(cell);
+    });
+    body.append(tr);
+   });
+   table.append(body);frame.append(table);box.append(frame);
+   if(v.more)box.append(node("p","표의 나머지 행은 원문에서 확인하세요.","muted"));
+  }else if(v.kind==="flow"){
+   if(v.name)box.append(node("strong",v.name));
+   const list=node("ol","","visual-flow");
+   for(const step of v.steps)list.append(node("li",step));
+   box.append(list);
+  }else{
+   const figure=node("figure",""),image=node("img","");
+   image.src=v.src;image.alt=v.alt;
+   image.onerror=()=>image.replaceWith(node("p","이미지를 표시할 수 없습니다. PNG나 JPEG 파일인지 확인하세요.","muted"));
+   figure.append(image,node("figcaption",v.alt));box.append(figure);
+  }
+ }
+ if(box.childElementCount)box.prepend(node("strong","한눈에 비교"));
+ box.hidden=!box.childElementCount;
+}
+const answerLabel="내 답변: ",workLabel="할 일: ",actionLabel="요청: ",answerStep="답변을 문서에 반영하고 연결된 작업을 이어서 진행해 주세요.";
+let draftBase="",outdated=false;
+function draftFor(c,choice=c.recommended||"",action=c.action){
+ const decision=c.group==="decision",add=(label,value)=>{if(value&&!/^[-—]$/.test(value))text.push(label+value)};
+ const text=[data.project+" · "+(c.title.startsWith(c.id)?"":c.id+" ")+c.title,"문서: "+c.path+"#"+c.anchor];
+ if(decision){
+  text.push(answerLabel+choice,answerStep);
+ }else{
+  text.push(actionLabel+action);
+  add(workLabel,choice||c.next);add("완료 조건: ",c.accept);add("선행 ID: ",c.deps);add("재개 조건: ",c.gate);
+ }
+ for(const caution of c.cautions||[])add("주의: ",caution);
+ return text.join("\n");
+}
+// Change one line of the draft. Text the person typed on that line moves below it.
+function setLine(label,value,known){
+ const box=$("preview"),rows=box.value.split("\n"),at=rows.findIndex(row=>row.startsWith(label.trimEnd()));
+ if(at<0)rows.splice(Math.min(2,rows.length),0,label+value);
+ else{
+  const old=rows[at].slice(label.trimEnd().length).trim();
+  rows.splice(at,1,label+value,...(old&&old!==value&&!known.includes(old)?[old]:[]));
+ }
+ box.value=rows.join("\n");preview();
+}
+function chooseProposal(card,value){setLine(card.group==="decision"?answerLabel:workLabel,value,[card.next,card.recommended,...card.proposals])}
+function unanswered(text){
+ const rows=text.split("\n").map(row=>row.trim()),at=rows.indexOf(answerLabel.trim());
+ return at>=0&&[undefined,answerStep].includes(rows.slice(at+1).find(Boolean));
+}
 function show(c,b,keep=false){
- picked="";
+ const edited=keep&&$("preview").value!==draftBase,before=draftBase;
  if(selected&&!keep)saveCardDraft();
  selected=c;opener=b;stale=false;
  const label=groups.find(pair=>pair[0]===c.group)[1];
@@ -3889,37 +3997,39 @@ function show(c,b,keep=false){
  $("original").href="/source/"+c.source+"#"+encodeURIComponent(c.anchor);
  $("fields").replaceChildren();
  for(const [k,name] of Object.entries({status:"문서 상태",owner:"담당",priority:"우선순위",update:"갱신일",scope:"진행 범위",deps:"선행 ID",next:"다음 행동",choice:"선택·자료",impact:"영향",gate:"재개 조건",accept:"완료 조건",evidence:"검증 근거"})){
-  if(!c[k]&&["choice","impact","deps"].includes(k))continue;
+  if(!c[k]&&!["next","accept"].includes(k))continue;
   $("fields").append(node("dt",name),node("dd",missing(c[k])));
  }
  if(c.verdict)$("fields").append(node("dt","완료 게이트"),node("dd",c.verdict));
  showSteps(c);
- $("body").hidden=!c.detail;$("body").open=c.group==="decision";
+ $("body").hidden=!c.detail;$("body").open=c.group==="decision"&&!c.visuals?.length;
  $("detail").textContent=c.detail;
  if(!keep){
   const draft=cardDrafts.get(c.chatKey);
-  $("extra").value=draft?.extra||"";$("action").selectedIndex=draft?.action||0;
+  draftBase=draftFor(c);
+  $("preview").value=draft?.text||draftBase;$("action").selectedIndex=draft?.action||0;
+  outdated=!!draft&&draft.base!==draftBase;
+ }else{
+  draftBase=draftFor(c);
+  if(!edited)$("preview").value=draftBase;
+  // The person's text stays, but it was written for an older version of the card.
+  outdated=edited&&(outdated||before!==draftBase);
  }
+ $("actionRow").hidden=c.group==="decision";
+ showVisuals(c);
  $("latest").hidden=true;
  preview();showWindow(modal,$("task"),c.id);modal.scrollTop=0;
 }
-function instructionFor(card,action=card.action,extra=""){
- const text=[action];
- if(extra)text.push("내 요청 · "+extra);
- text.push("외부 변경·배포는 별도의 명시적 승인 범위를 지켜 주세요.","",card.instruction);
- return text.join("\n");
+function instructionFor(card){
+ return [card.action,"외부 변경·배포는 별도의 명시적 승인 범위를 지켜 주세요.","",card.instruction].join("\n");
 }
 function preview(){
  if(!selected)return;
- const extra=$("extra").value.trim(), action=$("action"), need=action.selectedIndex>=4&&!extra&&!picked;
- $("preview").value=picked?[
-  data.project+" · "+selected.id+" · "+selected.title,selected.path+"#"+selected.anchor,"",
-  action.value||selected.action,picked,extra,selected.deps,selected.gate,
-  "외부 변경·배포는 별도의 명시적 승인 범위를 지켜 주세요."
- ].filter(Boolean).join("\n"):instructionFor(selected,action.value||selected.action,extra);
+ const text=$("preview").value,need=!text.trim()||selected.group==="decision"&&unanswered(text);
+ $("resetDraft").hidden=text===draftBase;
  for(const button of $("proposalChoices").querySelectorAll("button"))button.disabled=stale||!healthy;
  $("copyTask").disabled=need||stale||!healthy;
- $("notice").textContent=!healthy?"최신 현황을 확인할 수 없습니다.":stale?"원문이 바뀌었습니다. 최신 내용을 확인하세요.":need?"구체적인 답변이나 우선순위를 입력하세요.":"";
+ $("notice").textContent=!healthy?"최신 현황을 확인할 수 없습니다.":stale?"원문이 바뀌었습니다. 최신 내용을 확인하세요.":need?"추천안이 없습니다. 선택지를 고르거나 답변을 입력하세요.":outdated?"원문이 바뀌었습니다. 초안에 남은 이전 내용을 확인하거나 처음 초안으로 되돌리세요.":"";
 }
 function current(){
  return data.cards.find(c=>c.chatKey===selected.chatKey)||data.cards.find(c=>key(c)===key(selected));
@@ -3964,7 +4074,7 @@ async function load(fresh=false,restarting=false){
   if(changed){
    const next=JSON.parse(text);
    if(next.build&&next.build!=="__BUILD__"){
-    if(document.querySelector("dialog[open]")||[...cardDrafts.values()].some(d=>d.extra)||window.hasChatDrafts?.()){
+    if(document.querySelector("dialog[open]")||cardDrafts.size||window.hasChatDrafts?.()){
      $("sync").textContent="새 버전 준비됨 · 초안을 보관하고 새로고침하세요.";markOffline();return false
     }
     location.reload();return false
@@ -4001,7 +4111,9 @@ function saveCardDraft(){
  if(!selected)return;
  const k=selected.chatKey;
  cardDrafts.delete(k);
- cardDrafts.set(k,{extra:$("extra").value,action:$("action").selectedIndex});
+ // Keep only what the person changed, so an untouched card always shows the current recommendation.
+ if($("preview").value===draftBase)return;
+ cardDrafts.set(k,{text:$("preview").value,action:$("action").selectedIndex,base:outdated?"":draftBase});
  if(cardDrafts.size>32)cardDrafts.delete(cardDrafts.keys().next().value);
 }
 $("copyTask").onclick=async()=>{
@@ -4018,8 +4130,9 @@ $("copyTask").onclick=async()=>{
  }
 };
 $("latest").onclick=()=>{const match=current();if(match)show(match,opener,true)};
-$("action").onchange=()=>{picked="";preview()};
-$("extra").oninput=preview;
+$("action").onchange=()=>{if(selected)setLine(actionLabel,$("action").value||selected.action,[selected.action,...Array.from($("action").options,o=>o.value)])};
+$("preview").oninput=preview;
+$("resetDraft").onclick=()=>{$("preview").value=draftBase;outdated=false;$("action").selectedIndex=0;preview();$("preview").focus()};
 function filterCards(){searchFolds.clear();render()}
 $("search").oninput=$("filter").onchange=filterCards;
 $("clear").onclick=()=>{$("search").value=$("filter").value="";filterCards()};

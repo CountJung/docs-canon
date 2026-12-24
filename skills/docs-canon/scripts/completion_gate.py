@@ -414,30 +414,35 @@ class Gate:
             lines.append(self.advice(sorted(problems)[0]))
         return lines
 
-    def run(self, key):
-        tasks = self.state("worktree")
-        if key not in tasks["open"] and key not in tasks["done"]:
-            raise ValueError(f"{key}: " + self.docs["cli"]("작업 문서에 없는 ID", "not in the task documents"))
-        row = self.row(key, "checks", "running", results=[])
-        self.save(row)
+    def run(self, keys):
+        """Run the checks once and record the same result for every task finished together."""
+        tasks, results = self.state("worktree"), []
+        for key in keys:
+            if key not in tasks["open"] and key not in tasks["done"]:
+                raise ValueError(f"{key}: " + self.docs["cli"]("작업 문서에 없는 ID", "not in the task documents"))
+        rows = [self.row(key, "checks", "running", results=results) for key in dict.fromkeys(keys)]
+        for row in rows:
+            self.save(row)
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
-        env.update(DOCS_CANON_TASK_ID=key, DOCS_CANON_NO_BOARD="1", GIT_TERMINAL_PROMPT="0")
+        env.update(DOCS_CANON_TASK_ID=" ".join(dict.fromkeys(keys)), DOCS_CANON_NO_BOARD="1", GIT_TERMINAL_PROMPT="0")
         passed = True
         for item in self.config["checks"]:
             print(f"[gate] {item['name']}", flush=True)
             start, code = time.monotonic(), execute(item, self.root, env)
-            row["results"].append(dict(name=item["name"], code=code, seconds=round(time.monotonic() - start, 1)))
+            results.append(dict(name=item["name"], code=code, seconds=round(time.monotonic() - start, 1)))
             print(f"[gate] {item['name']} · {'PASS' if code == 0 else 'FAIL'} ({code})", flush=True)
             if code != 0:
                 passed = False
                 break
         self.forget()
-        moved = self.tree("worktree") != row["tree"]
-        row.update(state="fail" if not passed else "changed" if moved else "pass", time=time.time())
-        self.save(row)
+        moved = self.tree("worktree") != rows[0]["tree"]
+        state = "fail" if not passed else "changed" if moved else "pass"
+        for row in rows:
+            row.update(state=state, time=time.time())
+            self.save(row)
         if passed and moved:
             print(f"[gate] {words('changed', self.english)}")
-        return 0 if row["state"] == "pass" else 1
+        return 0 if state == "pass" else 1
 
     def secrets(self):
         found, name, line = [], "", 0
@@ -703,7 +708,7 @@ def board_verdicts(root, docs, paths, cards, git_state, english):
 def main(root, argv, docs):
     ap = argparse.ArgumentParser(prog="check_docs.py <root> --gate")
     sub = ap.add_subparsers(dest="action", required=True)
-    sub.add_parser("run", help="Run the required checks for one task").add_argument("id")
+    sub.add_parser("run", help="Run the required checks once for the given tasks").add_argument("id", nargs="+")
     sub.add_parser("check", help="Check every task this change finishes, or one task").add_argument("id", nargs="?")
     note = sub.add_parser("record", help="Record a UI or independent review of the current files")
     note.add_argument("id")
@@ -724,7 +729,7 @@ def main(root, argv, docs):
     try:
         gate = Gate(root, docs)
         if a.action == "run":
-            return gate.run(a.id.upper())
+            return gate.run([key.upper() for key in a.id])
         if a.action == "record":
             key = a.id.upper()
             tasks = gate.state("worktree")

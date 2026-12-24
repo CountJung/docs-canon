@@ -348,15 +348,14 @@ window.cardProposals=(card,button)=>{
  list.append(node("strong",decision?tr("제안 답변","Suggested answers"):tr("제안","Suggestions")));
  for(const value of card.proposals){
   const pick=node("button","","answer-choice");
-  pick.append(node("span",value),node("span",tr("미리보기","Preview"),"answer-run"));
+  const name=node("span",value);
+  if(value===card.recommended)name.append(node("span",tr("추천","Recommended"),"pill"));
+  pick.append(name,node("span",button?tr("미리보기","Preview"):tr("적용","Use"),"answer-run"));
   pick.type="button";pick.setAttribute("aria-haspopup","dialog");
   pick.onclick=()=>{
    if(!healthy||stopped||stopping||!data.cards.some(c=>c.chatStamp===card.chatStamp))return;
    if(!modal.open||selected!==card)show(card,button||pick);
-   $("action").selectedIndex=decision?5:0;
-   if(typeof picked==="undefined")$("extra").value=value;
-   else picked=value;
-   preview();
+   chooseProposal(card,value);
    $("preview").focus();
   };
   list.append(pick);

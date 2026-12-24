@@ -125,6 +125,18 @@ class GateTests(unittest.TestCase):
         self.write("extra.py", "")
         self.assertEqual(self.gate("check", "JOB-1")[0], 1)
 
+    def test_one_run_covers_tasks_finished_together(self):
+        self.todo("| 진행 중 | JOB-1 | 기능 | - | 개발자 |\n| 진행 중 | JOB-2 | 화면 | - | 개발자 |\n")
+        self.commit("two")
+        self.write("count.py", "open('../count','a').write('x')\n")
+        self.config(checks=[{"name": "count", "command": ["python", "count.py"]}])
+        self.finish("JOB-1", "JOB-2")
+        self.assertEqual(self.gate("run", "JOB-1", "JOB-2", "JOB-9")[0], 1)
+        self.assertFalse((self.root.parent / "count").exists())
+        self.assertEqual(self.gate("run", "JOB-1", "job-2", "JOB-1")[0], 0)
+        self.assertEqual((self.root.parent / "count").read_text(), "x")
+        self.assertEqual(self.gate("check"), (0, "PASS\n"))
+
     def test_open_or_blocked_work_can_always_stop(self):
         self.write("app.py", "value = 2\n")
         self.assertEqual(self.stop(), {})

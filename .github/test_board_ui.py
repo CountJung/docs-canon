@@ -141,8 +141,15 @@ def exercise(browser, url, locale):
     expect(find("#copyTask")).to_be_visible()
     expect(find("#preview")).to_have_value(re.compile("UI-1"))
     expect(find("#original")).to_have_attribute("href", re.compile("^/source/todo#"))
-    find("#extra").fill("Local draft")
+    expect(find("#preview")).to_be_editable()
+    expect(find("#resetDraft")).to_be_hidden()
+    original = find("#preview").input_value()
+    find("#preview").fill(original + "\nLocal draft")
+    find("#close").click()
+    find(".card").first.click()
     expect(find("#preview")).to_have_value(re.compile("Local draft"))
+    find("#resetDraft").click()
+    expect(find("#preview")).to_have_value(original)
     assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
     find("#close").click()
     assert not errors, errors
@@ -271,7 +278,9 @@ def suggested_replies(browser, url, locale, project):
     todo = project / "docs/TODO.md"
     with todo.open("a", encoding="utf8") as stream:
         stream.write("\n- 제안: 메뉴 위치 변경\n\n### ASK-7 표시할 항목은?\n"
-                     "- 고를 것: 전체 표시 / 제목만 표시\n- 답:\n")
+                     "- 고를 것: 전체 표시 / 제목만 표시\n- 답:\n"
+                     "\n### ASK-8 조회 방식은?\n\n| 방식 | 시간 |\n|---|---|\n| 가 | 300 ms |\n| 나 | 100 ms |\n\n"
+                     "- 흐름(나): 열기 → 색인 → 표시\n- 고를 것: 가 나눠 읽기 / 나 색인\n- 추천: 나\n- 답:\n")
     page = browser.new_page(locale=locale, viewport={"width": 1366, "height": 860})
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -295,6 +304,25 @@ def suggested_replies(browser, url, locale, project):
         assert "전체 표시" not in page.evaluate("window.copied")
         assert "ASK-7" in page.evaluate("window.copied")
         page.evaluate("window.copied=null")
+        assert find("#modal").evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+        find("#close").click()
+        # The recommendation is ready to copy, and the comparison is drawn from the document.
+        find('.card[data-key*="ASK-8"]').click()
+        expect(find("#preview")).to_have_value(re.compile("나 색인"))
+        expect(find("#copyTask")).to_be_enabled()
+        expect(find("#visuals .visual-table tr.best th")).to_contain_text("나")
+        # Another option replaces only the answer. A typed condition stays, and a bare label cannot be copied.
+        draft = find("#preview").input_value()
+        find("#preview").fill(draft.replace("나 색인", "나 색인, 1월부터"))
+        find("#proposalChoices button").first.click()
+        expect(find("#preview")).to_have_value(re.compile("가 나눠 읽기\\n나 색인, 1월부터"))
+        find("#preview").fill(draft.replace("나 색인", ""))
+        expect(find("#copyTask")).to_be_disabled()
+        find("#preview").fill(draft.replace("나 색인", "\n직접 쓴 답"))
+        expect(find("#copyTask")).to_be_enabled()
+        find("#resetDraft").click()
+        expect(find("#visuals .bar")).to_have_count(2)
+        expect(find("#visuals .visual-flow li")).to_have_count(3)
         assert find("#modal").evaluate("el=>el.scrollWidth<=el.clientWidth+1")
         find("#close").click()
     assert not errors, errors
