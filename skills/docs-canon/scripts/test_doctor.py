@@ -35,6 +35,11 @@ class DoctorTests(unittest.TestCase):
         for name, body in text.items():
             self.assertIn(f"Python {major}.{minor} 이상", body, name)
 
+    def test_skill_body_stays_small(self):
+        """The whole body is read on every call. Move details to README.md or references/ instead of raising the limit."""
+        body = (doctor.ROOT / "SKILL.md").read_text(encoding="utf-8-sig")
+        self.assertLessEqual(len(body), 11_000)
+
     def test_package_requires_tests_references_and_templates(self):
         doctor.check_package(doctor.ROOT)
         for name in doctor.REQUIRED:
