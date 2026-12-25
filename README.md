@@ -73,7 +73,7 @@ English and Korean menus are available. **Maintain translated documents** saves 
 | --- | --- |
 | 웹 칸반 | 카드 검색, 진행 상황과 검증 근거 확인, 대화 조회, 제안 답변 미리보기와 지시문 복사. 복사해도 답변이 제출되거나 작업이 승인되지 않습니다. |
 | 원래 앱 | 기존 대화에서 모델과 파일을 선택하고 지시를 보냅니다. 변경 검토와 검증도 이 대화에서 이어갑니다. |
-| 터미널 | [일괄 작업](skills/docs-canon/README.md#150-일괄-실행)이나 [검토](skills/docs-canon/README.md#자동-검토)를 따로 요청합니다. 열려 있는 앱의 대화로 지시가 전달되지는 않습니다. |
+| 터미널 | [일괄 작업](skills/docs-canon/README.md#일괄-실행)이나 [검토](skills/docs-canon/README.md#자동-검토)를 따로 요청합니다. 열려 있는 앱의 대화로 지시가 전달되지는 않습니다. |
 
 브라우저에서는 에이전트 호출, 파일 첨부, 변경 적용을 할 수 없습니다. 언어·자동 시작 설정과 구독 잔여량 조회는 계속 사용할 수 있습니다.
 
