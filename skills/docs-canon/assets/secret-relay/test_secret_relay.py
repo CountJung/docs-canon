@@ -429,6 +429,17 @@ class MacLogic(Base, unittest.TestCase):
         self.answer(relay, 0, b"VT\n")
         self.assertEqual(relay.Mac().ask("t", "i", True, 1), ("T", "T"))
 
+    @unittest.skipIf(WINDOWS, "osascript 가 필요하다")
+    def test_dialog_script_reads_the_answer(self):
+        """창을 띄우는 문장만 같은 모양의 응답으로 바꾸고 나머지 AppleScript 를 실제로 실행한다."""
+        for hidden in (False, True):
+            for gave_up, want in (("false", "Va b"), ("true", "T")):
+                lines = self.load().Mac.script(hidden, 5)
+                self.assertTrue(lines[1].startswith("set r to display dialog "))
+                lines[1] = f'set r to {{button returned:"OK", text returned:"a b", gave up:{gave_up}}}'
+                r = subprocess.run(["/usr/bin/osascript", *(x for line in lines for x in ("-e", line)), "t", "i"], capture_output=True, text=True, timeout=30)
+                self.assertEqual((r.returncode, r.stdout.rstrip("\n")), (0, want), r.stderr)
+
 
 @unittest.skipUnless(WINDOWS, "Windows 전용")
 class PowerShell(Common, unittest.TestCase):

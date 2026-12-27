@@ -1,6 +1,6 @@
 # 로컬에서는 통과하고 GitHub에서 실패하는 검사
 
-- 갱신일: 2026-12-24
+- 갱신일: 2026-12-27
 - 검색어: CI, 필수 검사, macOS, 줄바꿈, autocrlf, CP949, strict-warnings, Playwright
 
 한국어 Windows에서 통과한 변경도 영어 환경, 오래된 Python, 느린 장비에서 실패할 수 있다.
@@ -17,6 +17,7 @@
 | 회귀 시험은 통과했는데 배포 검사가 실패 | `--strict-warnings`가 경고도 실패로 처리 | 커밋 전에 엄격 검사 실행 ([이력 크기](history-and-wiki.md)) |
 | Apple silicon 검사가 15분 뒤 취소 | GitHub가 실행 장비를 배정하지 못함 | 필수 검사가 아니므로 나머지 5개 결과로 판단 |
 | 새로고침 직후 화면 시험이 포커스를 찾지 못함 | 보드가 시작하는 동안 본문을 숨김 | 요소가 보일 때까지 기다린 뒤 키 입력 (WIKI-1) |
+| 흉내 시험은 통과했는데 실제 Mac에서 입력 창이 실패 | 운영체제 명령의 응답만 흉내 내고 스크립트는 실행하지 않음 | 창을 띄우는 문장만 바꾸고 나머지는 실제 운영체제에서 실행 (SEC-5) |
 
 ## 결정
 
@@ -28,7 +29,7 @@
 ## 근거
 
 - [배포 절차](../RELEASING.md#main에-반영하기)
-- BOARD-10, REL-20, GATE-1 [변경 이력](../HISTORY.md)
+- BOARD-10, REL-20, GATE-1, SEC-5 [변경 이력](../HISTORY.md)
 - VIEW-1과 QA-5 [압축 전 이력](https://github.com/CountJung/docs-canon/blob/3008154d8f3f42f871a64f10dbc3a0e2cd89b221/docs/HISTORY.md)
 - 취소 뒤 화면 검사만 다시 실행한 [GitHub 검사](https://github.com/CountJung/docs-canon/actions/runs/51542505567)
 - 배정 실패와 엄격 검사 실패 [GitHub 검사](https://github.com/CountJung/docs-canon/actions/runs/51539747670)

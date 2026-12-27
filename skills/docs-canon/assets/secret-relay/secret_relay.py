@@ -196,12 +196,16 @@ class Mac:
     def has_terminal(self):
         return True
 
+    @staticmethod
+    def script(hidden, seconds):
+        # result 는 다음 문장이 지우므로 창의 응답을 변수에 담는다.
+        return ["on run a", 'set r to display dialog (item 2 of a) with title (item 1 of a) default answer ""'
+                + (" with hidden answer" if hidden else "") + f" giving up after {int(seconds)}",
+                'if gave up of r then return "T"', 'return "V" & text returned of r', "end run"]
+
     def ask(self, title, item, pair, seconds):
         def one(label, hidden):
-            script = ["on run a", 'display dialog (item 2 of a) with title (item 1 of a) default answer ""'
-                      + (" with hidden answer" if hidden else "") + f" giving up after {int(seconds)}",
-                      'if gave up of result then return "T"', 'return "V" & text returned of result', "end run"]
-            args = [x for line in script for x in ("-e", line)]
+            args = [x for line in self.script(hidden, seconds) for x in ("-e", line)]
             r = subprocess.run(["/usr/bin/osascript", *args, f"비밀값 등록 ({title})", f"{item} {label}"], capture_output=True)
             out = r.stdout.decode("utf-8").removesuffix("\n")
             if r.returncode:
