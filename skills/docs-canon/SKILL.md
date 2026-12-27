@@ -25,7 +25,7 @@ L1·L2 작업은 이 본문부터 읽고 필요한 절만 연다. 착수·재개
 | 정본 선택·상태 이관·이력 압축이 애매함 | [상세 규칙](references/rules.md) |
 | 표·카드·상태 전환 예시가 필요함 | [형식 예시](references/formats.md), [상태 전환 예시](references/worked-example.md) |
 | 예전에 겪은 문제인지 확인함, 재사용할 판단을 남김 | `--wiki "검색어"`로 찾은 문서만, [Wiki 규칙](references/rules.md#wiki) |
-| UI·컨트롤 변경, 영향 범위가 모호함, 큰 사본·빌드 출력을 만듦 | [탐색·산출물](references/work-hygiene.md), [실행 검증](references/verification-policy.md) |
+| UI·컨트롤 변경, 영향 범위가 모호함, 큰 사본·빌드 출력을 만듦 | [탐색·산출물](references/work-hygiene.md), [실행 검증](references/verification-policy.md). 목록은 [목록 탐색과 복귀](references/verification-policy.md#목록-탐색과-복귀)를 완료 조건에 포함한다. |
 | 앱을 만들거나 고침 | [앱 안정성](references/verification-policy.md#앱-안정성), [도구 활용](references/verification-policy.md#도구-활용) |
 | 완료 전 검증을 기록하거나 훅을 연결함, 완료가 막힘 | [완료 게이트](references/check.md#완료-게이트) |
 | 키·ID·비밀번호가 필요함 | [비밀값 사용 절차](references/credential-protection.md) (값에 접근하기 전에) |
