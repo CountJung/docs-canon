@@ -28,6 +28,7 @@ SEP = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 HTML_ID = re.compile(r"<[A-Za-z][^>]*?\s(?:id|name)\s*=\s*['\"]([^'\"]+)['\"]")
+EMPTY_ANCHORS = re.compile(r"""(?:<a\s+id=["'][^"']+["']\s*></a>\s*)+""")
 DONE_ITEM = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+\[[xX]\]\s")
 
 
@@ -122,14 +123,21 @@ def markdown_links(text):
     return span.sub(lambda m: re.sub(r"[^\r\n]", " ", m[0]), visible(text,keep_offsets=True))
 
 
-def destinations(path):
-    text = markdown_links(read(path))
-    found = [m[1].strip("<>") for m in LINK.finditer(text)]
-    definitions = {m[1].strip().casefold():m[2].strip("<>") for m in REF.finditer(text)}
+def reference_definitions(text):
+    return {m[1].strip().casefold():m[2].strip("<>") for m in REF.finditer(text)}
+
+
+def used_references(text, definitions):
     for m in USE.finditer(REF.sub("", LINK.sub("", text))):
         key = (m[2] or m[1]).strip().casefold()
         if key in definitions:
-            found.append(definitions[key])
+            yield key, definitions[key]
+
+
+def destinations(path):
+    text = markdown_links(read(path))
+    found = [m[1].strip("<>") for m in LINK.finditer(text)]
+    found.extend(url for _, url in used_references(text, reference_definitions(text)))
     return found
 
 def link_path(destination):
@@ -567,7 +575,7 @@ COMMIT_TOKEN = r"(?<![\w-])[0-9a-f]{7,64}(?!\w)"
 
 
 def evidence(block):
-    return {s.strip() for s in block if re.search(
+    return {s.strip() for s in block if not EMPTY_ANCHORS.fullmatch(s.strip()) and re.search(
         r"\d{4}-\d\d-\d\d|검증|통과|근거|시험|확인|테스트|취소|중단|PASS|FAIL|cancelled|\]\(|" + COMMIT_TOKEN, s, re.I)}
 
 
@@ -578,6 +586,10 @@ def negative_evidence(line):
 
 
 def closure_evidence(line, key, known=()):
+    if REF.match(line):
+        return False
+    # A compatibility anchor can contain the next task's date and the word "passed".
+    line = EMPTY_ANCHORS.sub("", line)
     # 다른 업무의 링크와 미실시·미통과 문구는 현재 ID의 검증 결과가 아니다.
     def mark_reference(match):
         text = board_text(match[0])
@@ -600,7 +612,11 @@ def closure_evidence(line, key, known=()):
                 linked.update(other for other in matches if len(other.replace(".", "")) == longest)
             else:
                 linked.update(task_ids(anchor))
-        return "\0" if linked - {key} else f"[{text}]()"
+        # The caption of an archive pointer can itself contain "PASS". Ignore the
+        # whole reference clause, including results referring to a different task.
+        if linked - {key} or history_archive()["TARGET"].fullmatch(match[1].strip("<>")):
+            return "\0"
+        return f"[{text}]()"
     # Ignore a different task's entire clause, including any PASS after its link.
     parts = re.split(r"[·,;]|(?<=\.)\s+", LINK.sub(mark_reference, line))
     # Ignore only the embedded "이전" in "에이전트" when detecting past results.
@@ -623,7 +639,14 @@ def closure_evidence(line, key, known=()):
                           r"(?:근거|검증|시험|테스트).*\]\(|" + COMMIT_TOKEN, line, re.I))
 
 
-def transition_issues(root, todo, pending, histories, paths, updated, closed):
+@lru_cache(maxsize=1)
+def history_archive():
+    import runpy
+    return runpy.run_path(str(Path(__file__).resolve().with_name("history_archive.py")))
+
+
+def transition_issues(root, todo, pending, histories, paths, updated, closed, *,
+                      transferred=None, copies=None, archive_changes=()):
     """확정 가능한 표 구조 오류와 상태 이관을 사람이 대조할 경고를 분리한다."""
     errors, warnings = [], []
     def report(key, msg):
@@ -672,7 +695,14 @@ def transition_issues(root, todo, pending, histories, paths, updated, closed):
             seen.add(key)
             ancestors.append(key)
 
-    if paths is not None and not (focus or closing or paths.intersection([todo, pending, *histories])):
+    archives = set()
+    for path in histories:
+        if any(item.parent == path.parent/"history" for item in archive_changes):
+            sources = history_archive()["changed_sources"]
+            archives.update(sources(root, path, current(path), archive_changes, globals()))
+            if path in archive_changes:
+                archives.update(sources(root, path, previous(path), archive_changes, globals()))
+    if paths is not None and not (focus or closing or archives or paths.intersection([todo, pending, *histories])):
         return errors, warnings
     if closing and not base:
         warnings.append(cli("HEAD가 없어 이전 회차와 대조하지 못함. 새 근거를 수동 확인",
@@ -682,11 +712,15 @@ def transition_issues(root, todo, pending, histories, paths, updated, closed):
     wait, old_wait = records(current(pending)), records(previous(pending))
     details = records("\n".join(lines[end:]))
     old_all, current_all = records(old_text), records(text)
-    old_history, history = {}, {}
-    for path in histories:
-        for target, doc in ((history, current(path)), (old_history, previous(path))):
-            for key, block in records(doc, history=True).items():
-                target.setdefault(key, []).extend(block)
+    def history_records(sources):
+        old, now = {}, {}
+        for path in sources:
+            for target, doc in ((now, current(path)), (old, previous(path))):
+                for key, block in records(doc, history=True).items():
+                    target.setdefault(key, []).extend(block)
+        return old, now
+
+    old_history, history = history_records(histories)
 
     for path in histories:
         if not path.is_file() and (paths is None or path in paths) and previous(path):
@@ -714,6 +748,8 @@ def transition_issues(root, todo, pending, histories, paths, updated, closed):
     known = active | before | wait.keys() | old_wait.keys() | history.keys() | old_history.keys()
     def new_results(key):
         added = evidence(history.get(key, [])) - evidence(old_history.get(key, []))
+        # An explicit --history can bring back old passes with rewritten relative links.
+        added -= (copies or {}).get(key, set())
         return [line for line in added if closure_evidence(line, key, known)]
 
     opened = active | wait.keys()
@@ -739,14 +775,30 @@ def transition_issues(root, todo, pending, histories, paths, updated, closed):
                             "Removed from TODO or PENDING without new completion or cancellation evidence. Check return or transfer. Include a pass, verification, cancellation or commit ID of 7 to 64 hex digits on this ID's evidence line. Record failures or pending work separately."))
     for key in sorted(closing & (active | wait.keys())):
         errors.append(cli(f"{key} 종료 요청과 열린 작업이 겹침", f"Closing request overlaps an open task {key}"))
-    for key in sorted(old_history.keys() - history.keys()):
-        report(key, cli("이전 이력 항목 소실. 다른 업무 본문의 ID 참조와 구분하여 이관 확인",
-                        "Previous entry missing. Verify transfer separately from references in other tasks."))
-    for key in sorted(old_history.keys() & history.keys()):
-        lost = evidence(old_history[key]) - evidence(history[key])
-        if lost:
-            report(key, cli(f"이전 근거 {len(lost)}줄 변경·소실. 회차 보존 또는 이관 위치 확인",
-                            f"Previous evidence changed or missing ({len(lost)} lines). Check the archive or transfer."))
+    def check_losses(old, now, moved):
+        for key in sorted(old.keys() - now.keys()):
+            report(key, cli("이전 이력 항목 소실. 다른 업무 본문의 ID 참조와 구분하여 이관 확인",
+                            "Previous entry missing. Verify transfer separately from references in other tasks."))
+        for key in sorted(old.keys() & now.keys()):
+            lost = evidence(old[key]) - evidence(now[key]) - moved.get(key, set())
+            if lost:
+                report(key, cli(f"이전 근거 {len(lost)}줄 변경·소실. 회차 보존 또는 이관 위치 확인",
+                                f"Previous evidence changed or missing ({len(lost)} lines). Check the archive or transfer."))
+
+    # Explicitly checking both files must not let a copy with a different
+    # reference destination mask a loss in the original journal.
+    if archives.intersection(histories):
+        old_history, history = history_records(set(histories) - archives)
+    check_losses(old_history, history, transferred or {})
+    for path in sorted(archives):
+        old, now = previous(path), current(path)
+        check_losses(records(old, history=True), records(now, history=True), {})
+        refs = history_archive()["record_references"]
+        now_refs = refs(now, globals())
+        for key, links in refs(old, globals()).items():
+            if links - now_refs.get(key, set()):
+                report(key, cli(f"{rel(path,root)} 이전 근거의 참조 링크 변경·소실",
+                                f"Reference destination changed or removed in {rel(path,root)}"))
     return errors, warnings
 
 
@@ -3150,6 +3202,7 @@ def run_board_server(root, paths, port, identity, lease):
                             chat.flow.resume_view(view)
                     data["running"] = running_card(chat, data["cards"], identity, board=data,
                                                    observed=observed, cancelled=cancelled)
+                    history_archive()["preview"](root, paths["history"], data["cards"], globals())
                 except (ValueError, OSError):
                     self.send_error(503, "Task documents or execution state are not readable.")
                     return
@@ -4121,7 +4174,7 @@ function show(c,b,keep=false){
  if(pages)$("fields").append(node("dt","Wiki"),pages);
  showSteps(c);
  $("body").hidden=!c.detail;$("body").open=c.group==="decision"&&!c.visuals?.length;
- $("detail").textContent=c.detail;
+ $("detail").textContent=c.archiveDetail||c.detail;
  if(!keep){
   const draft=cardDrafts.get(c.chatKey);
   draftBase=draftFor(c);
@@ -4855,7 +4908,10 @@ def main(argv=None):
                 notes.append(cli("자동 감지한 갱신 ID: ", "Detected updated IDs: ") + ", ".join(a.updated_id))
     if a.updated_id:
         sections[cli("갱신 업무 상단 배치·하단 링크", "Updated task order and detail links")] = updated_todo_issues(root, selected, a.updated_id, waiting=waiting)
-    structural, transfers = transition_issues(root, todo, pending, sorted(histories), paths, [] if waiting else a.updated_id, a.closed_id)
+    changed = paths if a.changed else changed_paths(root)
+    moved, preserved, copies = history_archive()["transfers"](root, histories, set(scoped) & (changed or set()), globals())
+    structural, transfers = transition_issues(root, todo, pending, sorted(histories), paths,
+        [] if waiting else a.updated_id, a.closed_id, transferred=moved, copies=copies, archive_changes=changed or ())
     sections[cli("작업 ID 구조", "Task ID structure")] = structural
     if a.kanban:
         # Board scheduling consumes the canonical diagnostics. Translate only CLI output.
@@ -4904,18 +4960,24 @@ def main(argv=None):
                                       f"{rel(view,root)}: Task files differ. Refresh with --board file."))
         except (ValueError,OSError) as exc:
             view_notes.append(str(exc))
-    changed = paths if a.changed else changed_paths(root)
     candidates = every if a.check_language or (a.changed and changed is None) else [
         f for f in every if changed and f in changed]
     touched = {f:touched_lines(root,f) for f in candidates if changed and f in changed}
     language_notes = []
+    language_touched = touched.copy()
+    for path, numbers in preserved.items():
+        if path in touched:
+            changed_lines = touched[path]
+            if changed_lines is None:
+                changed_lines = dict.fromkeys(range(1, len(read(path).splitlines())+1))
+            language_touched[path] = {n: old for n, old in changed_lines.items() if n not in numbers}
     if candidates:
         try:
             tag = initial_language(root, dict(roles, todo=todo))
             if tag.split("-")[0] not in ("ko", "en"):
                 print(cli(f"- {tag} 작성 언어는 직접 확인하세요.", f"- Verify the writing language {tag} manually."))
             language_notes = writing_checks()["warnings"](
-                root, candidates, {} if a.check_language else touched, tag, globals())
+                root, candidates, {} if a.check_language else language_touched, tag, globals())
         except (ValueError, OSError) as exc:
             ap.error(str(exc))
     wiki_notes = []

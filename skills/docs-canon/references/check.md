@@ -37,6 +37,10 @@ python <이 스킬 폴더>/scripts/check_docs.py <저장소> --changed --updated
 이전 기록은 Git HEAD와 비교한다. 새 종료 근거 누락과 열린 상태 충돌은 지정한 종료 ID의 오류다. 대기 이관·기존 근거 변경 등은 경고도 대조하고, 엄격히 검사하려면 `--strict-warnings`를 붙인다.
 HEAD가 없거나 한 회차 안에서만 열고 닫은 경우 재개 시점의 행·상세와 이전 근거를 직접 대조한다.
 
+원래 이력 문서에서 직접 연결한 월별 파일만 고쳤을 때도 기존 검증 근거가 사라졌는지 확인한다. 새 검증 결과는 월별 링크와 구분해 원래 이력 문서에 별도 문장으로 적는다.
+
+월별로 이력을 나눌 때는 [이전 완료 카드](../README.md#오래된-카드-찾기)의 링크와 대상 파일을 함께 변경 범위에 넣는다. `--changed`는 원래 제목이나 해당 제목의 앵커에서 연결한 구획이 HEAD의 제목과 본문을 그대로 보존했는지 대조한다. 한 단계 아래로 옮기면서 상대 링크 앞에 붙인 `../`와 문서 안의 링크 앞에 붙인 `../JOURNAL.md` 같은 원래 파일 경로만 허용한다. 일치하는 기존 근거는 누락이나 새 문구로 세지 않는다. 새로 작성한 줄은 계속 검사한다. `--check-language`로 전체 문구를 검사할 수 있다. 이관만으로는 `--closed-id`의 새 완료 근거가 되지 않는다.
+
 ```text
 python <이 스킬 폴더>/scripts/check_docs.py <저장소> --changed --updated-id DOC-12-04 --strict-warnings
 python <이 스킬 폴더>/scripts/check_docs.py <저장소> --changed --closed-id DOC-12-04 --closed-id DOC-12 --strict-warnings

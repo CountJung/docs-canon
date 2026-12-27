@@ -1537,6 +1537,161 @@ TBD
                 self.write("docs/JOURNAL.md", history + "\n### 2025-01-03 — A-1 (Done)\n- 2025-01-03 · 통과\n")
                 self.assertEqual(self.board_data()["verifiedDependencies"], ["A-1"])
 
+    def test_history_alias_does_not_complete_the_previous_task(self):
+        anchor = '<a id="2026-12-24-verified-PASS"></a>'
+        self.assertFalse(check.evidence([anchor]))
+        self.assertFalse(check.closure_evidence(anchor, "BEFORE-1"))
+        self.assertTrue(check.closure_evidence(anchor + " 7 tests passed", "BEFORE-1"))
+        pointer = "[근거](history/2026-11.md#other-2) 통과"
+        self.assertFalse(check.closure_evidence(pointer, "SITE-1"))
+        self.assertTrue(check.closure_evidence(pointer + " · SITE-1 재검증 통과", "SITE-1"))
+        self.assertFalse(check.closure_evidence("[검증 통과]: ../TODO.md", "SITE-1"))
+
+    def test_history_archive_is_display_only(self):
+        title = "### 2026-01-01 ARCH-1 first (Done)"
+        link = "[Details](history/2026-01.md#r1)"
+        self.kanban_fixture("| Ready | ARCH-2 | ARCH-1 |\n", f"{title}\n\n{link}\n")
+        page = self.write("docs/history/2026-01.md", '<a id="r1"></a>\n\n<a id="alias"></a>\n'
+                          f'{title}\n\nPassed. 한글 결과\n<!-- 숨김 -->\n\n<a id="r2"></a>\n'
+                          '### ARCH-8 separate (Done)\nDifferent result\n')
+        data = self.board_data()
+        card = next(c for c in data["cards"] if c["id"] == "ARCH-1")
+        self.assertEqual(data["verifiedDependencies"], [])
+        for label in ("시험 결과", "검증 통과", "Tests passed"):
+            pointer = link.replace("Details", label)
+            self.write("docs/JOURNAL.md", f"{title}\n\n{pointer}\n")
+            self.assertEqual(self.board_data()["verifiedDependencies"], [])
+        self.write("docs/JOURNAL.md", f"{title}\n\n{link}\n")
+        original = card.copy()
+        check.history_archive()["preview"](self.root, self.root/"docs/JOURNAL.md", data["cards"], vars(check))
+        self.assertEqual(card.pop("archiveDetail"), "Passed. 한글 결과")
+        self.assertEqual(card, original)
+        extra = "[Earlier](history/2026-01.md#r2)"
+        grouped = dict(card, detail=link + '\n\n- <a id="first"></a>' + extra + '\n\n<a id="next"></a>')
+        check.history_archive()["preview"](self.root, self.root/"docs/JOURNAL.md", [grouped], vars(check))
+        self.assertEqual(grouped["archiveDetail"], "Passed. 한글 결과\n\n- " + extra)
+        self.assertEqual(len(data["cards"]), 2)
+        with patch.dict(check.naming(), {"safe": lambda *a: False}), \
+                patch.object(check, "read", side_effect=AssertionError("unsafe path")):
+            check.history_archive()["preview"](self.root, self.root/"docs/JOURNAL.md", [card], vars(check))
+            self.assertEqual(card, original)
+        for bad in [link.replace("r1)", "r2)"), link.replace("history/", "../history/"),
+                    link.replace("history/", "https://example.org/history/"), link.replace("r1)", "absent)")]:
+            item = dict(card, detail=bad)
+            check.history_archive()["preview"](self.root, self.root/"docs/JOURNAL.md", [item], vars(check))
+            self.assertNotIn("archiveDetail", item)
+        for content in [check.read(page) + '\n<a id="r1"></a>', check.read(page).replace("first", "other"),
+                        check.read(page).replace("ARCH-1", "ARCH-2")]:
+            page.write_text(content, encoding="utf8")
+            check.history_archive()["preview"](self.root, self.root/"docs/JOURNAL.md", [card], vars(check))
+            self.assertEqual(card, original)
+
+    def test_history_transfer_checks_the_original_result_and_link_destination(self):
+        title = "## 2025-05-10 SITE-1 결과 (완료)"
+        body = "\n- SITE-1 검증 통과. [자료](README.md#docs)\n- earlier verification notes\n"
+        self.kanban_fixture("", title + body)
+        self.write("docs/README.md", "# Docs\n\n" + check.read(self.root/"docs/README.md"))
+        self.commit_all()
+        self.write("docs/JOURNAL.md", title+"\n[상세](history/may.md#r1)\n")
+        page = '<a id="r1"></a>\n\n'+title+body.replace("README.md","../README.md")
+        self.write("docs/history/may.md", page)
+        self.git("add","docs")
+        with patch.object(check,"initial_language",return_value="ko-KR"):
+            strict = ("--changed", "--auto-ids", "--strict-warnings")
+            result, out = self.run_check(*strict)
+            self.assertEqual(result, 0, out)
+            self.assertNotEqual(self.run_check(*strict, "--closed-id", "SITE-1")[0], 0)
+            both = ("--history", "docs/JOURNAL.md", "--history", "docs/history/may.md")
+            for options in (strict, ("--strict-warnings",)):
+                result, out = self.run_check(*options, *both, "--closed-id", "SITE-1")
+                self.assertNotEqual(result, 0, out)
+                self.assertIn("새 완료", out)
+            index = check.read(self.root/"docs/JOURNAL.md")
+            self.write("docs/JOURNAL.md", index + "SITE-1 재검증 4건 통과.\n")
+            result, out = self.run_check(*strict, *both, "--closed-id", "SITE-1")
+            self.assertEqual(result, 0, out)
+            self.write("docs/JOURNAL.md", index)
+            for modified in (page.replace("통과", "실패"), page.replace("SITE-1", "SITE-2"),
+                             page.replace("#docs", ""), page.replace("../README.md", "../AGENTS.md"),
+                             page.replace("earlier verification notes", "unrelated foreign words"),
+                             page.replace("r1", "r2"), page + '\n<a id="r1"></a>\n'):
+                self.write("docs/history/may.md", modified)
+                result, out = self.run_check(*strict)
+                self.assertNotEqual(result, 0, out)
+                self.assertIn("이전 근거", out)
+            self.write("docs/history/may.md", page+"\n## 지정 외 추가\n\nnew unrelated wording\n")
+            result, out = self.run_check(*strict)
+            self.assertNotEqual(result, 0, out)
+            self.assertIn("작성 언어 확인: 1", out)
+
+    def test_history_move_preserves_angle_and_reference_destinations(self):
+        source = ("[a](<README.md#docs>) [b](<#local>) [c](<https://example.org/>)\n"
+                  "[d]: README.md#docs\n[e]: <other doc.md#here>\n"
+                  "[f]: <C:/local/archive.md>\n[g]: https://example.org/archive.md")
+        result = check.history_archive()["relocated"](source, "JOURNAL.md", vars(check))
+        self.assertEqual(result, source.replace("README.md", "../README.md")
+                                      .replace("<#local", "<../JOURNAL.md#local")
+                                      .replace("<other", "<../other"))
+
+    def test_history_archive_only_change_checks_losses_without_adding_closure(self):
+        self.write("docs/kanban.json", '{"writing":"ko-KR"}')
+        title = "## 2025-05-10 SITE-1 결과 (완료)\n"
+        self.kanban_fixture("", title + "[상세](history/may.md#r1)\n")
+        page = '<a id="r1"></a>\n\n' + title + 'SITE-1 검증 통과.\n'
+        self.write("docs/history/may.md", page)
+        self.commit_all()
+        options = ("--changed", "--strict-warnings")
+        self.write("docs/history/may.md", page.replace("통과", "실패"))
+        result, out = self.run_check(*options)
+        self.assertNotEqual(result, 0, out)
+        self.assertIn("이전 근거", out)
+        self.write("docs/history/may.md", page + "SITE-1 재시험 2건 통과.\n")
+        result, out = self.run_check(*options)
+        self.assertEqual(result, 0, out)
+        result, out = self.run_check(*options, "--closed-id", "SITE-1")
+        self.assertNotEqual(result, 0, out)
+        self.assertIn("새 완료", out)
+
+    def test_history_transfer_must_still_link_each_record_to_its_own_title(self):
+        a = "## 2026-01-01 OLD-1 첫 결과 (완료)\n"
+        b = "## 2026-01-02 OLD-2 둘째 (완료)\n"
+        source = self.write("docs/JOURNAL.md", a + "시험 3건 통과\n" + b + "검증 2건 통과\n")
+        self.commit_all()
+        page = self.write("docs/history/jan.md", check.read(source))
+        link = lambda title: "[상세](history/jan.md#" + check.slug(title[3:].strip()) + ")\n"
+        def transferred():
+            return check.history_archive()["transfers"](self.root, [source], {source, page}, vars(check))[0]
+        self.write("docs/JOURNAL.md", a + link(b) + b + link(a))
+        self.assertFalse(transferred())
+        self.write("docs/JOURNAL.md", a + link(a) + b + link(b))
+        self.assertEqual(set(transferred()), {"OLD-1", "OLD-2"})
+        self.write("docs/JOURNAL.md", a + link(a) + b + "<!-- " + link(b).strip() + " -->\n")
+        self.assertEqual(set(transferred()), {"OLD-1"})
+
+    def test_history_reference_definitions_are_checked_on_move_and_later_edits(self):
+        self.write("docs/kanban.json", '{"writing":"ko-KR"}')
+        title = "## 2025-05-10 SITE-1 결과 (완료)\n"
+        body = "SITE-1 검증 통과. [자료][d]\n\n## 링크\n\n[d]: "
+        self.kanban_fixture("", title + body + "README.md\n")
+        self.commit_all()
+        self.write("docs/JOURNAL.md", title + "[상세](history/may.md#r1)\n")
+        page = '<a id="r1"></a>\n\n' + title + body
+        def check_page(path, *extra):
+            self.write("docs/history/may.md", page + path + "\n")
+            return self.run_check("--changed", "--strict-warnings", *extra)
+        both = ("--history", "docs/JOURNAL.md", "--history", "docs/history/may.md")
+        for options in ((), both):
+            result, out = check_page("../TODO.md", *options)
+            self.assertNotEqual(result, 0, out)
+            self.assertIn("이전 근거", out)
+            result, out = check_page("../README.md", *options)
+            self.assertEqual(result, 0, out)
+        self.commit_all()
+        for options in ((), both):
+            result, out = check_page("../TODO.md", *options)
+            self.assertNotEqual(result, 0, out)
+            self.assertIn("이전 근거의 참조 링크", out)
+
     def test_history_reopening_and_combined_evidence(self):
         self.kanban_fixture("", """### 2025-01-01 — A-1 first (Done)
 ### 2025-01-01 — A-2 first (Done)

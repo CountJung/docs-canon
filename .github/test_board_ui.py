@@ -4,7 +4,6 @@ import re
 from datetime import date
 from pathlib import Path
 import runpy
-import shutil
 import socket
 import subprocess
 import tempfile
@@ -163,8 +162,14 @@ def archive(browser, url, locale, project):
         "| ID | Task | Updated | Status |\n| --- | --- | --- | --- |\n"
         "| HOLD-7 | Long wait | 2000-01-02 | Deferred |\n"
         "| HOLD-8 | Unknown | | Blocked |\n", encoding="utf8")
+    past = "### 2000-01-01 — PAST-7 / Previous (Done)"
+    extra = "[Earlier](history/2000-01.md#r2)"
     (project/"docs/HISTORY.md").write_text(
-        "### 2000-01-01 — PAST-7 / Previous (Done)\n\nVerified.\n", encoding="utf8")
+        past + '\n\n[Details](history/2000-01.md#r1)\n\n- <a id="first"></a>' + extra + "\n", encoding="utf8")
+    journal = project/"docs/history/2000-01.md"
+    journal.parent.mkdir(exist_ok=True)
+    journal.write_text('<a id="r1"></a>\n\n' + past + "\n\nVerified. 한글 결과\n"
+                       '<a id="r2"></a>\n### PAST-8 Separate (Done)\nUnrelated.\n', encoding="utf8")
     page = browser.new_page(locale=locale, viewport={"width": 1280, "height": 820})
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -188,6 +193,11 @@ def archive(browser, url, locale, project):
         expect(toggle).to_have_attribute("aria-expanded", "true")
         find("#earlier .card").click()
         expect(find("#task")).to_contain_text(task)
+        if task == "PAST-7":
+            find("#body summary").click()
+            expect(find("#detail")).to_be_visible()
+            expect(find("#detail")).to_have_text("Verified. 한글 결과\n\n- " + extra)
+            assert "한글 결과" not in find("#preview").input_value()
         find("#close").click()
         find("#clear").click()
         expect(total).to_have_text("5")
@@ -543,12 +553,7 @@ def wiki_pages(browser, url, locale, project):
         assert not errors, errors
     finally:
         page.close()
-        # Windows cannot delete a file while the server finishes the last read.
-        for _ in range(20):
-            shutil.rmtree(folder, ignore_errors=True)
-            if not folder.exists():
-                break
-            time.sleep(.1)
+        # The trial's temporary directory owns the Wiki until the server stops.
 
 
 def empty_board(browser, url, locale, project):
@@ -604,7 +609,8 @@ def trial(engine, locale):
             port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}/"
         command = [*PYTHON, SCRIPTS / "check_docs.py", project, "--port", str(port), "--board", "serve"]
-        with subprocess.Popen(command, cwd=project, env=isolated_env(home, root)) as server:
+        env = isolated_env(home, root)
+        with subprocess.Popen(command, cwd=project, env=env) as server:
             try:
                 for _ in range(80):
                     try:
@@ -626,15 +632,22 @@ def trial(engine, locale):
                     archive(browser, url + "#chat=" + proof, locale, project)
                     linked_conversation(browser,url,locale,link,info,proof,project)
                     suggested_replies(browser, url + "#chat=" + proof, locale, project)
-                    wiki_pages(browser, url + "#chat=" + proof, locale, project)
                     empty_board(browser,url,locale,project)
+                    wiki_pages(browser, url + "#chat=" + proof, locale, project)
                     language_controls(browser,url,locale)
-                    print(engine.name, "board checks passed", flush=True)
                 finally:
                     browser.close()
             finally:
-                server.terminate()
-                server.wait(timeout=10)
+                # On Windows terminating a virtualenv launcher can leave its server holding the lock.
+                if server.poll() is None:
+                    try:
+                        subprocess.run([*command[:-1], "stop"], cwd=project, env=env, check=True, timeout=15)
+                        server.wait(timeout=10)
+                    finally:
+                        if server.poll() is None:
+                            server.terminate()
+                            server.wait(timeout=10)
+    print(engine.name, "board checks passed", flush=True)
 
 
 if __name__ == "__main__":
