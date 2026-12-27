@@ -374,7 +374,8 @@ class Both(Base, unittest.TestCase):
         self.assertEqual(launch(os.environ["PATH"], "traces", "db"), is_python)
         self.assertEqual(launch(system, "traces", "db"), is_ps)
         self.assertEqual(launch(f"{old};{system}", "traces", "db"), is_ps)
-        self.assertEqual(launch(f"{old};{Path(sys.executable).parent};{system}", "traces", "db"), is_ps)
+        (old / "python3.cmd").write_text(f'@"{sys.executable}" %*\n')  # 앞의 python 이 낡아도 새 python3 을 찾는다.
+        self.assertEqual(launch(f"{old};{system}", "traces", "db"), is_python)
         for path in (os.environ["PATH"], system):
             self.write_env()
             self.assertEqual(launch(path, "import", "db")[0], 0)
