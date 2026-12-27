@@ -1,0 +1,12 @@
+{
+  "service": "example-project",
+  "title": "예시 프로젝트",
+  "items": {
+    "db": { "user": "DB_USER", "secret": "DB_PASSWORD", "source": "../project/.env", "check": "check-db" },
+    "api": { "secret": "API_TOKEN", "source": "../project/.env" }
+  },
+  "apps": {
+    "check-db": { "file": "C:/path/to/check-db.exe", "args": [], "cwd": ".", "items": ["db"] },
+    "server": { "file": "C:/path/to/server.exe", "args": [], "cwd": ".", "items": ["db", "api"] }
+  }
+}

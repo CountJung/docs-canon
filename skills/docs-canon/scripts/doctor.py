@@ -33,6 +33,7 @@ references/skillbook-license.md references/verification-policy.md references/wor
 assets/AGENTS.md assets/ARCHITECTURE.md assets/CLAUDE.md assets/DECISIONS.md
 assets/HARNESS_MAP.md assets/JOURNAL.md assets/MASTER_PLAN.html assets/PROJECT_MAP.md
 assets/STATUS.md assets/TODO.md assets/tasks/TASK_TEMPLATE.md
+assets/secret-relay/README.md assets/secret-relay/relay.cmd assets/secret-relay/relay.config.json assets/secret-relay/secret_relay.py assets/secret-relay/secret_relay.ps1 assets/secret-relay/test_secret_relay.py
 """.split()
 
 

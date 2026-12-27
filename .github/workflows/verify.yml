@@ -34,6 +34,9 @@ jobs:
           check-latest: true
       - name: Verify archive, clean install, doctor and local board
         run: python -I -B -S -X utf8 .github/verify_release.py
+      - name: Test the secret tool with synthetic values
+        if: runner.os == 'Windows'
+        run: python -B -X utf8 skills/docs-canon/assets/secret-relay/test_secret_relay.py
 
   board-ui:
     name: Board UI (Chromium, Firefox, WebKit)

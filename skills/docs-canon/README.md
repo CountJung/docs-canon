@@ -469,7 +469,7 @@ python -I -B -S -X utf8 scripts/check_docs.py . --queue profile
 
 - 본문: [SKILL.md](SKILL.md)
 - 자세한 규칙: [references/rules.md](references/rules.md)
-- [자격증명 적용과 검증 절차](references/credential-protection.md)
+- [비밀값 사용 절차](references/credential-protection.md)
 - 작업 예시: [references/formats.md](references/formats.md)
 - 정본 문서 형식 검사: `python scripts/check_docs.py <저장소> --changed`
 - 회귀 테스트: `python -m unittest discover -s scripts -p 'test_*.py'`

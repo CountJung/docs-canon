@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.ps1 text eol=lf
 *.sh text eol=lf
+# cmd.exe can miss labels in LF files; keep CRLF bytes in the blob and the ZIP.
+*.cmd -text whitespace=cr-at-eol
