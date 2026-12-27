@@ -89,6 +89,8 @@ Git이 없으면 전체 문서 형식 검사는 가능하나 `--changed`·무시
 도구의 PATH 등록 여부와 Graphify·Unslop 스킬 파일을 안내하며 직접 설치하거나 프로젝트 명령을 실행하지 않는다.
 실제 SDK 버전과 빌드 방법은 프로젝트 [검증 지도 예시](assets/HARNESS_MAP.md)를 참고해 확인한다.
 
+새 PC라면 [에이전트의 비밀 파일 읽기 차단](references/credential-protection.md#에이전트의-비밀-파일-읽기-차단)도 확인한다. 진단은 에이전트 권한 설정을 검사하지 않는다.
+
 ### 전역 지침까지 적용
 
 **Windows (PowerShell)**에서 다음과 같이 실행한다.
