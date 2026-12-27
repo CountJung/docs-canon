@@ -174,11 +174,14 @@ function Start-App($config, [string]$app, [bool]$quiet) {
     foreach ($item in $a.items) {
         if ($item -cnotin (Get-Names $config.items)) { Stop-Relay 'ITEM_NOT_APPROVED' }
         $spec = Get-Field $config.items $item
-        $stored = [RelayStore]::Read("$store/$item")
+        $stored = $null; $failure = $null
+        try { $stored = [RelayStore]::Read("$store/$item") } catch { $failure = $_ }
         if ($null -ne $stored) { $v = @(Unpack-Value $stored) }
         else {
             $v = @(); if ((Get-InputMethod) -eq 'environment') { $v = @(Get-FromEnvironment $spec) }
-            if ($v.Count -ne 2) { Stop-Relay "NOT_REGISTERED $item" }
+            if ($v.Count -ne 2) { if ($failure) { throw $failure }; Stop-Relay "NOT_REGISTERED $item" }
+            # 앱의 표준 출력과 섞이지 않게 표준 오류로 알린다.
+            if ($failure) { [Console]::Error.WriteLine("NOTE STORE_UNAVAILABLE USING_ENVIRONMENT $item") }
         }
         $start.EnvironmentVariables[$spec.secret] = $v[1]
         if (Get-Field $spec 'user') { $start.EnvironmentVariables[$spec.user] = $v[0] }

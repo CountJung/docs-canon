@@ -1,7 +1,9 @@
-"""가짜 값만 쓰는 시험. 저장소에는 secret-relay/TEST-... 항목만 만들고 지운다. Windows 전용.
+"""가짜 값만 쓰는 시험. 저장소에는 secret-relay/TEST-... 항목만 만들고 지운다. Windows 와 macOS 용.
 
-  python test_secret_relay.py           Python 판, PowerShell 판, 서로 읽기를 모두 시험한다.
-  python test_secret_relay.py Python    한 묶음만 시험한다(Python, PowerShell, Both).
+  python test_secret_relay.py           이 운영체제에서 되는 시험을 모두 돌린다.
+  python test_secret_relay.py Python    한 묶음만 시험한다(Python, MacLogic, PowerShell, Both).
+
+macOS 에서는 입력 창과 PowerShell 시험을 건너뛴다. 창은 사람이 직접 눌러 확인한다.
 """
 import base64
 import contextlib
@@ -17,12 +19,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from ctypes import wintypes as w
 from pathlib import Path
 
-if os.name != "nt":
-    sys.exit("Windows 전용 시험이다.")
+WINDOWS = os.name == "nt"
+if not WINDOWS and sys.platform != "darwin":
+    sys.exit("Windows 와 macOS 전용 시험이다.")
 
 HERE = Path(__file__).resolve().parent
 PS = [os.path.expandvars(r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"),
@@ -46,10 +50,11 @@ if mode == "code": sys.exit(int(sys.argv[2]))
 if mode == "args": print(json.dumps(sys.argv[2:]))
 '''
 ODD_ARGS = ["a b", 'q"x', "tail\\", "sp tail\\", 'b\\"c', "", "한글"]
-user32 = ctypes.WinDLL("user32")
-for f in ("SendMessageW", "PostMessageW"):
-    getattr(user32, f).argtypes = [w.HWND, w.UINT, w.WPARAM, ctypes.c_void_p]
-user32.GetWindowLongW.argtypes = [w.HWND, ctypes.c_int]
+if WINDOWS:
+    user32 = ctypes.WinDLL("user32")
+    for f in ("SendMessageW", "PostMessageW"):
+        getattr(user32, f).argtypes = [w.HWND, w.UINT, w.WPARAM, ctypes.c_void_p]
+    user32.GetWindowLongW.argtypes = [w.HWND, ctypes.c_int]
 
 
 def children(parent):
@@ -121,6 +126,15 @@ class Base:
         self.log.append(out)
         return r.returncode, out.split("\n")[0].strip() if out.count("\n") < 2 else [x.strip() for x in out.strip().split("\n")]
 
+    def assertPassed(self, result):
+        self.assertEqual(result[0], 0, result[1])
+
+    def load(self):
+        spec = importlib.util.spec_from_file_location("relay_under_test", self.tool / "secret_relay.py")
+        relay = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(relay)
+        return relay
+
     def window(self, command, button, *texts):
         p = subprocess.Popen(self.command(command, "db" if len(texts) != 1 else "api"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self.env)
         try:
@@ -158,6 +172,7 @@ class Base:
 
 
 class Common(Base):
+    @unittest.skipUnless(WINDOWS, "입력 창은 사람이 확인한다")
     def test_window(self):
         self.assertEqual(self.window("register", "취소"), (125, ["REJECTED CANCELLED"]))
         self.assertEqual(self.run_tool("status", "db"), (0, "NOT_REGISTERED db"))
@@ -170,6 +185,7 @@ class Common(Base):
         self.assertEqual(self.window("register", "저장", long), (0, ["REGISTERED api"]))
         self.assertEqual(self.run_tool("run", "both"), (0, "MATCH"))
 
+    @unittest.skipUnless(WINDOWS, "입력 창은 사람이 확인한다")
     def test_window_timeout(self):
         self.config["inputTimeoutSeconds"] = 1
         self.save_config()
@@ -186,6 +202,10 @@ class Common(Base):
         self.assertEqual((code, "REJECTED VALUE_EMPTY" in screen), (125, True), screen)
 
     def console(self, env, keys):
+        if not WINDOWS:
+            out = drive_pty(self.command("register", "db"), env, keys)
+            self.log.append(out[1])
+            return out
         spec = json.dumps({"command": self.command("register", "db"), "keys": keys, "env": env})
         r = subprocess.run([sys.executable, "-I", "-X", "utf8", __file__, "--console"], input=spec.encode("utf-8"), capture_output=True, timeout=60)
         out = json.loads(r.stdout) if r.stdout else [None, r.stderr.decode("utf-8", "replace")]
@@ -203,6 +223,30 @@ class Common(Base):
         self.assertEqual(self.run_tool("register", "db", env=given), (0, ["REGISTERED db", "CHECK PASSED"]))
         self.assertEqual(self.run_tool("run", "check"), (0, "MATCH"))
 
+    def test_store_unavailable_without_screen(self):
+        self.break_store()
+        env = {**self.env, "SSH_CONNECTION": "test"}
+        given = {"DB_USER": self.user, "DB_PASSWORD": self.secret}
+        self.assertEqual(self.run_tool("run", "check", env={**env, **given}), (0, ["MATCH", "NOTE STORE_UNAVAILABLE USING_ENVIRONMENT db"]))
+        code, out = self.run_tool("run", "check", env=env)
+        self.assertEqual((code, out.split()[0]), (125, "FAILED"))
+        if self.engine == "py":  # macOS 키체인이 막히면 도구의 거절로 올라온다.
+            relay = self.tool / "secret_relay.py"
+            relay.write_bytes(relay.read_bytes().replace(b"raise PermissionError(5, 'x')", b"raise Reject('STORE_UNAVAILABLE')"))
+            self.assertEqual(self.run_tool("run", "check", env={**env, **given}), (0, ["MATCH", "NOTE STORE_UNAVAILABLE USING_ENVIRONMENT db"]))
+            self.assertEqual(self.run_tool("run", "check", env=env), (125, "REJECTED STORE_UNAVAILABLE"))
+        self.assertEqual(self.run_tool("register", "db", env={**env, **given})[0], 125)
+        if WINDOWS:  # 화면이 있으면 환경의 값으로 넘어가지 않는다.
+            self.assertEqual(self.run_tool("run", "check", env={**self.env, **given})[0], 125)
+
+    def break_store(self):
+        """도구 사본의 저장소 읽기가 항상 실패하게 바꾼다."""
+        name, old, new = ("secret_relay.ps1", "        IntPtr p;\n", "        if (DateTime.Now.Year > 0) throw new Win32Exception(5);\n        IntPtr p;\n") \
+            if self.engine == "ps" else ("secret_relay.py", "    def read(self, service, item):\n", "    def read(self, service, item):\n        raise PermissionError(5, 'x')\n")
+        text = (self.tool / name).read_bytes().decode("utf-8").replace("\r\n", "\n")
+        self.assertIn(old, text)
+        (self.tool / name).write_bytes(text.replace(old, new).encode("utf-8"))
+
     def test_import(self):
         for eol in ("\r\n", "\n"):
             before = self.write_env(eol=eol)
@@ -211,7 +255,7 @@ class Common(Base):
             self.assertEqual(out[-1], "NOTE ROTATE_RECOMMENDED")
             want = before.replace(self.user.encode(), b"").replace(self.secret.encode(), b"")
             self.assertEqual(self.env_file.read_bytes(), want)
-        self.assertEqual(self.run_tool("import", "api")[0], 0)
+        self.assertPassed(self.run_tool("import", "api"))
         self.assertEqual(self.run_tool("run", "check"), (0, "MATCH"))  # 등록된 api 는 check 에 들어가지 않는다.
         self.expect(DB_USER=self.user, DB_PASSWORD=self.secret, API_TOKEN=self.token)
         self.assertEqual(self.run_tool("run", "both"), (0, "MATCH"))
@@ -269,7 +313,8 @@ class Common(Base):
                            (("run", "gone"), "APP_MISSING"), (("run", "check"), "NOT_REGISTERED db"), (("run",), "USAGE"), (("show", "db"), "USAGE")):
             self.assertEqual(self.run_tool(*args), (125, f"REJECTED {code}"))
         self.assertEqual(self.run_tool("run", "code")[0], 7)
-        self.assertEqual(self.run_tool("run", "crash")[0], 0xC0000005)
+        if WINDOWS:
+            self.assertEqual(self.run_tool("run", "crash")[0], 0xC0000005)
         self.assertEqual(json.loads(self.run_tool("run", "args")[1]), ODD_ARGS)
         self.config["service"] = "bad name"
         self.save_config()
@@ -279,7 +324,11 @@ class Common(Base):
     def test_store_hides_user_and_leaves_no_files(self):
         self.write_env()
         self.run_tool("import", "db")
-        listing = subprocess.run(["cmdkey", "/list"], capture_output=True).stdout.decode("mbcs", "replace")
+        if WINDOWS:
+            listing = subprocess.run(["cmdkey", "/list"], capture_output=True).stdout.decode("mbcs", "replace")
+        else:
+            listing = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", f"secret-relay/{self.config['service']}"],
+                                     capture_output=True).stdout.decode("utf-8", "replace")
         self.assertIn(self.config["service"], listing)
         self.assertNotIn(self.user, listing)
         data = b"".join(f.read_bytes() for f in self.root.rglob("*") if f.is_file())
@@ -319,9 +368,11 @@ class Python(Common, unittest.TestCase):
             shutil.copy(self.env_file, d / "x1.env")
         self.env["OneDrive"] = str(self.root)
         code, out = self.run_tool("import", "db")
-        self.assertEqual((code, out[:4]), (0, ["TRACE GIT_HISTORY 5", "TRACE GIT_STAGED", "TRACE SYNC_FOLDER", "TRACE VSCODE_HISTORY 1"]))
+        # macOS 는 VS Code 기록 자리를 바꾸려면 HOME 을 바꿔야 하는데 그러면 키체인을 찾지 못해 보지 않는다.
+        want = ["TRACE GIT_HISTORY 5", "TRACE GIT_STAGED", "TRACE SYNC_FOLDER"] + ["TRACE VSCODE_HISTORY 1"] * WINDOWS
+        self.assertEqual((code, out[:len(want)]), (0, want))
         self.assertTrue((self.root / "appdata/Code/User/History/a/x1.env").exists())
-        self.assertEqual(self.run_tool("traces", "db"), (0, out[:4]))
+        self.assertEqual(self.run_tool("traces", "db"), (0, want))
         del self.env["OneDrive"]
         self.config["items"]["db"]["source"] = "../other/.env"
         self.save_config()
@@ -333,16 +384,53 @@ class Python(Common, unittest.TestCase):
 
     def test_store_readback_mismatch_keeps_source(self):
         before = self.write_env()
-        spec = importlib.util.spec_from_file_location("relay_under_test", self.tool / "secret_relay.py")
-        relay = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(relay)
-        real, calls = relay.Windows.read, []
-        relay.Windows.read = lambda s, *a: calls.append(1) or (None if len(calls) == 1 else (real(s, *a) or "") + "x")
+        relay = self.load()
+        shim = relay.Windows if WINDOWS else relay.Mac
+        real, calls = shim.read, []
+        shim.read = lambda s, *a: calls.append(1) or (None if len(calls) == 1 else (real(s, *a) or "") + "x")
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(relay.Reject, "STORE_CHECK_FAILED"):
             relay.main(["import", "db"])
         self.assertEqual(self.env_file.read_bytes(), before)
 
 
+class MacLogic(Base, unittest.TestCase):
+    """Mac 심이 security 와 osascript 의 결과를 해석하는 부분. 명령을 흉내 내므로 Windows 에서도 돈다."""
+    engine = "py"
+
+    def answer(self, relay, code, out=b"", err=b"", then=None):
+        results = [(code, out, err)] + ([then] if then else [])
+        relay.subprocess = types.SimpleNamespace(run=lambda *a, **k: subprocess.CompletedProcess(
+            a, *(results.pop(0) if len(results) > 1 else results[0])))
+
+    def test_blocked_keychain_is_named(self):
+        relay = self.load()
+        for code, err, then in ((36, b"", (36, "", "")), (0, b"User interaction is not allowed.", (44, "", "")), (1, b"", (0, "v1:old:\n", ""))):
+            self.answer(relay, code, err=err, then=then)
+            with self.assertRaisesRegex(relay.Reject, "^STORE_UNAVAILABLE$"):
+                relay.Mac().write("s", "i", "v1::")
+        self.answer(relay, 0)
+        relay.Mac().write("s", "i", "v1::")
+        self.answer(relay, 1, err=b"warning", then=(0, "v1::\n", ""))  # 오류처럼 보여도 저장됐으면 성공이다.
+        relay.Mac().write("s", "i", "v1::")
+        self.answer(relay, 36)
+        with self.assertRaisesRegex(relay.Reject, "^STORE_UNAVAILABLE$"):
+            relay.Mac().read("s", "i")
+
+    def test_cancel_differs_from_failed_window(self):
+        relay = self.load()
+        self.answer(relay, 1, err="실행 오류: 사용자가 취소했습니다. (-128)".encode())
+        self.assertIsNone(relay.Mac().ask("t", "i", True, 1))
+        self.answer(relay, 1, err=b"execution error: No user interaction allowed. (-1713)")
+        with self.assertRaisesRegex(relay.Reject, "^INPUT_WINDOW_FAILED$"):
+            relay.Mac().ask("t", "i", True, 1)
+        self.answer(relay, 0, b"T\n")
+        with self.assertRaisesRegex(relay.Reject, "^INPUT_TIMEOUT$"):
+            relay.Mac().ask("t", "i", False, 1)
+        self.answer(relay, 0, b"VT\n")
+        self.assertEqual(relay.Mac().ask("t", "i", True, 1), ("T", "T"))
+
+
+@unittest.skipUnless(WINDOWS, "Windows 전용")
 class PowerShell(Common, unittest.TestCase):
     engine = "ps"
 
@@ -352,6 +440,7 @@ class PowerShell(Common, unittest.TestCase):
         self.assertEqual(self.run_tool("traces", "db"), (125, "REJECTED PYTHON_REQUIRED"))
 
 
+@unittest.skipUnless(WINDOWS, "Windows 전용")
 class Both(Base, unittest.TestCase):
     engine = "py"
 
@@ -359,7 +448,7 @@ class Both(Base, unittest.TestCase):
         for writer, reader in (("py", "ps"), ("ps", "py")):
             self.write_env()
             self.engine = writer
-            self.assertEqual(self.run_tool("import", "db")[0], 0)
+            self.assertPassed(self.run_tool("import", "db"))
             self.engine = reader
             self.assertEqual(self.run_tool("run", "check"), (0, "MATCH"))
             self.assertEqual(self.run_tool("remove", "db"), (0, "REMOVED db"))
@@ -378,10 +467,37 @@ class Both(Base, unittest.TestCase):
         self.assertEqual(launch(f"{old};{system}", "traces", "db"), is_python)
         for path in (os.environ["PATH"], system):
             self.write_env()
-            self.assertEqual(launch(path, "import", "db")[0], 0)
+            self.assertPassed(launch(path, "import", "db"))
             self.assertEqual(launch(path, "run", "check"), (0, "MATCH"))
             self.assertEqual(launch(path, "run", "code")[0], 7)
             self.assertEqual(launch(path, "remove", "db"), (0, "REMOVED db"))
+
+
+def drive_pty(command, env, keys):
+    """macOS 의 가상 터미널에서 도구를 띄우고, 안내가 나올 때마다 한 줄씩 넣는다."""
+    import pty
+    import select
+    pid, fd = pty.fork()
+    if not pid:
+        os.execve(command[0], command, env)
+    seen, parts, prompts, end = b"", keys.split("\r"), [b"db ID", b"db secret"], time.time() + 40
+    while time.time() < end:
+        if prompts and prompts[0] in seen:
+            prompts.pop(0)
+            os.write(fd, parts.pop(0).encode("utf-8") + b"\n")
+        if select.select([fd], [], [], 0.2)[0]:
+            try:
+                data = os.read(fd, 4096)
+            except OSError:
+                data = b""
+            if not data:
+                break
+            seen += data
+    else:
+        os.kill(pid, 9)
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    os.close(fd)
+    return code, " ".join(seen.decode("utf-8", "replace").split())
 
 
 def drive_console():

@@ -45,6 +45,9 @@ Windows는 `relay.cmd`, macOS는 `python3 -I secret_relay.py` 뒤에 적는다.
 ## 입력 방법과 실행 방식
 
 - 화면이 있으면 입력 창, SSH처럼 터미널만 있으면 가려진 터미널 입력을 쓴다. 둘 다 없으면 묻지 않고 같은 이름의 환경변수를 쓰고, 그것도 없으면 `NO_INPUT_METHOD`로 멈춘다.
+- 화면도 터미널도 없는 실행(macOS `launchd` 백그라운드, 서비스 등)에서는 운영체제가 저장소를 막을 수 있다. 등록은 `STORE_UNAVAILABLE`로 멈춘다. `run`은 실행 환경에 같은 이름의 환경변수가 모두 있으면 그 값을 쓰고 표준 오류에 `NOTE STORE_UNAVAILABLE USING_ENVIRONMENT 항목`을 남긴다. 없으면 거절한다. 저장소를 읽을 수 있으면 항상 저장된 값을 쓴다.
+- 창을 띄우지 못하면 `INPUT_WINDOW_FAILED`, 사용자가 취소하면 `CANCELLED`가 나온다.
+- Windows에서 저장소 접근이 거부되면 `STORE_UNAVAILABLE` 대신 `FAILED PermissionError 5`나 `FAILED Win32Exception 5`처럼 오류 종류와 번호가 나온다. PowerShell판은 창 오류도 `FAILED`로 나온다.
 - `relay.cmd`는 Python 3.11 이상을 찾으면 `secret_relay.py`를, 없으면 Windows에 기본으로 있는 PowerShell 5.1로 `secret_relay.ps1`을 쓴다. 설정과 저장 형식이 같아 서로 등록한 항목을 읽는다.
 - PowerShell판에는 평문 사본 찾기가 없다. `import`는 되지만 `NOTE TRACES_NOT_CHECKED`가 나온다.
 - Windows의 시스템 자격 증명 창은 보호된 창이라 입력을 자동으로 시험할 수 없어 쓰지 않았다. Python판은 Win32 기본 대화 상자, PowerShell판은 Windows Forms 창을 띄운다.
@@ -57,8 +60,8 @@ Windows는 `relay.cmd`, macOS는 `python3 -I secret_relay.py` 뒤에 적는다.
 - 사본 찾기는 같은 경로의 파일만 본다. 다른 이름으로 복사한 파일, 백업, 원격 저장소, 채팅 기록은 찾지 못한다. 지운 값이 디스크에서 완전히 없어졌다고 보장하지 않는다.
 - Windows의 Codex 샌드박스 안에서는 자격 증명 관리자 접근이 거부된다. 샌드박스 밖에서 실행한다.
 - 한 항목은 ID와 비밀값을 합쳐 약 1,900바이트까지 저장한다.
-- **Windows에서만 시험했다.** macOS 키체인과 입력 창은 코드만 있고 시험 전이다. 쓰기 전에 그 Mac에서 가짜 값으로 시험한다. Linux 저장소는 지원하지 않는다.
+- Windows 11과 macOS 27에서 가짜 값으로 시험했다. macOS에서 사람이 입력 창의 취소·저장을 누르는 것, 실제 SSH 접속, 잠긴 키체인은 아직 시험하지 않았다. 새 PC에서는 쓰기 전에 가짜 값으로 시험한다. Linux 저장소는 지원하지 않는다.
 
 ## 시험
 
-`python test_secret_relay.py` (Windows, Python 3.11 이상, Git). 가짜 값과 `secret-relay/TEST-...` 항목만 쓰고 지운다. 입력 창이 몇 번 떴다가 닫힌다.
+`python test_secret_relay.py` (Windows 또는 macOS, Python 3.11 이상, Git). 가짜 값과 `secret-relay/TEST-...` 항목만 쓰고 지운다. Windows에서는 입력 창이 몇 번 떴다가 닫힌다. macOS에서는 입력 창과 PowerShell 시험을 건너뛴다.

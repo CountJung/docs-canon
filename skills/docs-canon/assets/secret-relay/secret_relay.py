@@ -162,7 +162,7 @@ class Windows:
 
 
 class Mac:
-    """이 코드는 Mac 에서 실행해 보지 않았다. 값은 인자로 넘기지 않고 표준 입출력으로만 주고받는다."""
+    """값은 인자로 넘기지 않고 표준 입출력으로만 주고받는다."""
 
     def read(self, service, item):
         r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", f"secret-relay/{service}", "-a", item, "-w"],
@@ -175,8 +175,12 @@ class Mac:
 
     def write(self, service, item, text):
         # 저장 형식은 영문·숫자와 + / = . : 뿐이라 따옴표 처리가 필요 없다. 성공은 다시 읽어 확인한다.
-        subprocess.run(["/usr/bin/security", "-i"], text=True, capture_output=True,
-                       input=f"add-generic-password -U -s secret-relay/{service} -a {item} -w {text}\n")
+        r = subprocess.run(["/usr/bin/security", "-i"], capture_output=True,
+                           input=f"add-generic-password -U -s secret-relay/{service} -a {item} -w {text}\n".encode("ascii"))
+        # 화면 없는 세션에서는 키체인이 -25308(사용자 상호작용 불가)로 막힌다.
+        # security -i 의 종료 코드만으로 판단하지 않고, 오류로 보이면 실제로 저장됐는지 읽어 본다.
+        if (r.returncode or r.stderr) and self.read(service, item) != text:
+            raise Reject("STORE_UNAVAILABLE")
 
     def delete(self, service, item):
         r = subprocess.run(["/usr/bin/security", "delete-generic-password", "-s", f"secret-relay/{service}", "-a", item],
@@ -201,7 +205,9 @@ class Mac:
             r = subprocess.run(["/usr/bin/osascript", *args, f"비밀값 등록 ({title})", f"{item} {label}"], capture_output=True)
             out = r.stdout.decode("utf-8").removesuffix("\n")
             if r.returncode:
-                return None
+                if b"(-128)" in r.stderr:  # 사용자가 취소를 눌렀다.
+                    return None
+                raise Reject("INPUT_WINDOW_FAILED")
             if out == "T":
                 raise Reject("INPUT_TIMEOUT")
             return out[1:]
@@ -398,13 +404,19 @@ def launch(shim, config, app, quiet=False):
     for item in spec["items"]:
         if item not in config["items"]:
             raise Reject("ITEM_NOT_APPROVED")
-        keys, stored = config["items"][item], shim.read(config["service"], item)
+        keys, stored, failure = config["items"][item], None, None
+        try:
+            stored = shim.read(config["service"], item)
+        except (Reject, OSError) as e:
+            failure = e
         if stored is not None:
             values = unpack(stored)
-        elif input_method(shim) == "environment" and from_environment(keys):
-            values = from_environment(keys)
         else:
-            raise Reject(f"NOT_REGISTERED {item}")
+            values = from_environment(keys) if input_method(shim) == "environment" else None
+            if values is None:
+                raise failure or Reject(f"NOT_REGISTERED {item}")
+            if failure:  # 앱의 표준 출력과 섞이지 않게 표준 오류로 알린다.
+                print(f"NOTE STORE_UNAVAILABLE USING_ENVIRONMENT {item}", file=sys.stderr, flush=True)
         env[keys["secret"]] = values[1]
         if "user" in keys:
             env[keys["user"]] = values[0]
