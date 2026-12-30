@@ -613,7 +613,9 @@ for link in ("[a](../"+"x"*60, "[a](../"+"\\"*60, "[a](../"+"x"*8192, "[a](<"*16
             self.assertEqual(call("work", packet)[0], 0)
             self.assertEqual(call("review", packet)[0], 1)
             ref = "12345678-1234-1234-1234-123456789abc"
-            with patch.object(Path, "cwd", return_value=root), patch.dict(os.environ, {"CODEX_THREAD_ID":ref}, clear=True):
+            # Isolate app bindings without removing PATH, SystemRoot or the test Git configuration.
+            binding = {"CODEX_THREAD_ID": ref, "CLAUDE_CODE_SESSION_ID": "", "ANTIGRAVITY_CONVERSATION_ID": ""}
+            with patch.object(Path, "cwd", return_value=root), patch.dict(os.environ, binding):
                 rc, bound = call("work", "", "--same-session")
                 self.assertEqual(rc, 0)
                 self.assertNotIn(ref, bound)
