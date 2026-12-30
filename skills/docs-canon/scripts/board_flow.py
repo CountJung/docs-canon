@@ -233,7 +233,7 @@ class Workflow(SHARING["Sharing"]):
         for spec in templates.values():
             for n in spec["nodes"]:
                 if n["skill"] not in self.skills:
-                    n["skill"]=""
+                    n["skill"]="ponytail" if n["kind"]=="review" and "ponytail" in self.skills else ""
         config=choices.get(which,templates["standard"])
         office=""
         if (not choices and not invalid and scope_hint in {"office-"+k for k in OFFICE}

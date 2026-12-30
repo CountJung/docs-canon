@@ -289,6 +289,43 @@ while not Path("continue-check").exists():
             self.run_plan(resume=True)
         self.assertEqual(len(self.calls),6)
 
+    def test_legacy_work_timeout_requires_reconciliation(self):
+        answer=self.respond
+        def timeout(body):
+            if len(self.calls)==2:
+                raise chat.Refused("timeout")
+            return answer(body)
+        self.respond=timeout
+        self.run_plan(agents=True)
+        self.assertEqual(self.wait()["reason"],"timeout")
+        row=self.q.q["items"][0]
+        self.assertEqual(row["checkpoint"]["index"],1)
+        self.assertTrue(row["step"].startswith("work"))
+        row.pop("pendingCall")  # Pre-upgrade journal had no receipt flag.
+        self.q.save()
+        self.new_queue()
+        status=self.call("status")
+        self.assertTrue(status["items"][0]["pendingCall"])
+        with self.assertRaisesRegex(chat.Refused,"reconcile"):
+            self.call("preview",id=status["id"])
+        with self.assertRaisesRegex(chat.Refused,"reconcile"):
+            self.call("resume",id=status["id"],confirmed=True)
+        self.assertEqual(len(self.calls),2)
+
+    def test_unknown_receipt_never_replays_after_reload(self):
+        def timeout(body):
+            raise chat.Refused("timeout")
+        self.respond=timeout
+        self.run_plan(agents=True)
+        self.assertTrue(self.wait()["items"][0]["pendingCall"])
+        self.q.q["state"]="running"
+        self.q.save()
+        self.new_queue()
+        self.assertEqual(self.call("status")["reason"],"reconcile")
+        with self.assertRaisesRegex(chat.Refused,"reconcile"):
+            self.run_plan(resume=True)
+        self.assertEqual(len(self.calls),1)
+
     def test_quota_does_not_switch_vendor(self):
         def limit(body):
             raise chat.Refused("quota")
@@ -296,6 +333,10 @@ while not Path("continue-check").exists():
         self.run_plan(agents=True)
         self.assertEqual(self.wait()["reason"],"quota")
         with self.assertRaisesRegex(chat.Refused,"cooldown"):
+            self.run_plan(resume=True)
+        self.flow.chat.retry_at.clear()
+        self.rows[0]["owner"]="new operator"
+        with self.assertRaisesRegex(chat.Refused,"stale"):
             self.run_plan(resume=True)
         self.assertEqual(len(self.calls),1)
 

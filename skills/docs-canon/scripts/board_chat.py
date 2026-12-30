@@ -10,6 +10,7 @@ import runpy
 import secrets
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -99,6 +100,29 @@ def executable(vendor):
     for path in bins:
         if path.is_absolute() and path.is_file() and os.access(path, os.X_OK):
             return str(path.resolve())
+    if sys.platform == "darwin" and vendor == "claude":
+        return mac_claude(Path.home() / "Library/Application Support/Claude/claude-code")
+    raise Refused("missing")
+
+
+def mac_claude(root):
+    """Claude Desktop installs versioned helpers outside PATH. Verify before use."""
+    requirement = ('anchor apple generic and identifier "com.anthropic.claude-code" '
+                   'and certificate leaf[subject.OU] = "Q6L2SF6YDW"')
+    candidates = []
+    for path in root.glob("*/*/claude.app/Contents/MacOS/claude"):
+        version = path.relative_to(root).parts[0]
+        if re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}", version):
+            candidates.append((tuple(map(int, version.split("."))), path))
+    for _, path in sorted(candidates, reverse=True):
+        try:
+            if path.resolve(strict=True) != path or not path.is_file() or not os.access(path, os.X_OK):
+                continue
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R=" + requirement, str(path)],
+                           env={}, capture_output=True, check=True, timeout=5)
+            return str(path)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            continue
     raise Refused("missing")
 
 
@@ -216,10 +240,10 @@ def request_args(vendor, message, model=None):
                  "--include-partial-messages", "--tools", "", "--strict-mcp-config", "--mcp-config",
                  '{"mcpServers":{}}', "--setting-sources", "", "--disable-slash-commands", "--max-turns", "1", *selection,
                  "--settings", '{"disableAllHooks":true,"forceLoginMethod":"claudeai"}'], message)
-    config = {"useG1Credits": False, "permissions": {"deny": [k + "(*)" for k in
+    config = {"useG1Credits": False, "allowNonWorkspaceAccess": False, "permissions": {"deny": [k + "(*)" for k in
               ("command", "unsandboxed", "read_file", "write_file", "mcp", "read_url", "execute_url")]}}
     return (["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan",
-             "--disable-slash-commands", *selection, "--settings", json.dumps(config)],
+             "--no-server", "--sandbox", *selection, "--settings", json.dumps(config)],
             json.dumps({"event": "user", "message": {"content": message}}, ensure_ascii=False) + "\n")
 
 

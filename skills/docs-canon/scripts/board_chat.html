@@ -1,6 +1,12 @@
 <style>
 #appGuide,#appHint,#sendReason,#chatLog .intro{word-break:keep-all;overflow-wrap:anywhere}
 #appGuide{margin:0 0 12px;padding:8px 12px;border:1px solid #b6dcd6;border-radius:8px;background:#edf7f6;color:#224e51;font-size:14px;line-height:1.55}
+#boardTips{margin:0 0 16px;font-size:14px;line-height:1.6;word-break:keep-all;overflow-wrap:anywhere}
+#boardTips summary{padding:6px 0}
+#boardTips section{margin-top:12px;padding-top:10px;border-top:1px solid #c5cfdb}
+#boardTips p{max-width:82ch}
+#boardTips section p{margin:5px 0 8px;user-select:all}
+#boardTips [role=status]{margin-left:8px}
 #chat{width:min(520px,96vw);max-height:92dvh;height:92dvh;border-radius:14px}
 #chat[open]{display:flex;flex-direction:column;overflow-y:auto}
 #chat::backdrop{background:#0c1c305c}
@@ -287,6 +293,39 @@ if($("flowCard")){
 }
 $("appGuide").hidden=false;
 $("appGuide").textContent=help;
+const tips=node("details","");
+tips.id="boardTips";
+tips.append(node("summary",tr("팁 · 협업 요청 예시","Tips · How to ask for help")),node("p",tr(
+ "칸반에서 담당자와 진행 상황, 다음 행동을 확인하세요. 협업이 필요하면 역할에 맞는 예시를 복사해 대괄호를 채우고, 각 앱의 프로젝트 대화에 직접 보내세요. 칸반은 자동 전송하지 않습니다.",
+ "Check the owner, status and next step on the board. If you need help, copy a prompt, replace the brackets and send it in the project conversation in each app. The board never sends requests.")));
+for(const [role,prompt] of [
+ [tr("작성 · Codex","Implementation · Codex"),tr(
+  "[작업 ID]에 다른 작성자가 없으면 [목표]에 맞게 [허용 파일]만 수정해 주세요. 직접 검사한 뒤 같은 카드에 결과와 다음 행동을 기록해 주세요. 협업이 필요하면 [검토자]에게 제가 보낼 요청문을 [공유 허용 범위] 안에서 작성해 주세요. 답이 없으면 재요청하지 말고 사유를 남겨 주세요.",
+  "If [task ID] has no other writer, edit only [allowed files] to achieve [goal]. Run the checks and record results and next steps on the same card. If you need help, draft a request I can send to [reviewer] using only [approved material]. If there is no reply, note the blocker without retrying.")],
+ [tr("검토 · Claude Code","Review · Claude Code"),tr(
+  "[작업 ID]의 [공유한 변경분]을 [완료 조건]과 대조해 주세요. 파일 수정이나 재위임 없이 문제의 위치, 재현 방법, 확인하지 못한 부분을 알려 주세요.",
+  "Review [shared changes] for [task ID] against [acceptance criteria]. Report where each issue occurs, how to reproduce it and what you could not verify. Do not edit files or delegate.")],
+ [tr("테스트 · Gemini CLI / Antigravity","Testing · Gemini CLI / Antigravity"),tr(
+  "[작업 ID]에서 [허용한 테스트]만 실행해 주세요. 파일을 수정하거나 다른 에이전트에 넘기지 말고 예상 결과와 실제 결과를 비교해 주세요. 실행할 수 없으면 이유를 알려 주세요.",
+  "For [task ID], run only [approved tests]. Compare expected and actual results without editing files or delegating. If you cannot run a test, explain why.")]
+]){
+ const section=node("section",""),copy=node("button",tr("예시 복사","Copy example")),note=node("span",""),text=node("p",prompt);
+ copy.type="button";
+ copy.setAttribute("aria-label",copy.textContent+": "+role);
+ note.setAttribute("role","status");
+ copy.onclick=async()=>{
+  try{
+   await navigator.clipboard.writeText(prompt);
+   note.textContent=tr("복사했습니다. 원래 앱에 붙여 넣으세요.","Copied. Paste into the original app.");
+  }catch{
+   window.getSelection().selectAllChildren(text);
+   note.textContent=tr("선택한 예시를 직접 복사하세요.","Copy the selected example manually.");
+  }
+ };
+ section.append(node("h3",role),text,copy,note);
+ tips.append(section);
+}
+$("appGuide").after(tips);
 let version=0,reading=false,previous="";
 function renderLog(label,turns=[]){
  $("chatScope").textContent=label;

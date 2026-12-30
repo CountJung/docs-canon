@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.request import urlopen
@@ -108,6 +109,19 @@ def exercise(browser, url, locale):
     find = page.locator
     expect(find("#appGuide")).to_contain_text("읽기 전용" if locale=="ko-KR" else "Read-only")
     expect(find("#qOpen,#flowCard,#chatCard,#cardModel,#translateStart,.quick-task")).to_have_count(0)
+    tips = find("#boardTips")
+    summary = tips.locator("summary")
+    expect(summary).to_contain_text("팁" if locale=="ko-KR" else "Tips")
+    summary.press("Enter")
+    expect(tips).to_contain_text("자동 전송하지" if locale=="ko-KR" else "never sends")
+    page.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>window.tipCopy=t}})")
+    for example in tips.locator("section").all():
+        example.get_by_role("button").press("Enter")
+        expect(example.get_by_role("status")).to_contain_text("복사했습니다" if locale=="ko-KR" else "Copied")
+        assert page.evaluate("window.tipCopy") == example.locator("p").inner_text()
+    expect(tips.get_by_role("button")).to_have_count(3)
+    summary.press("Space")
+    expect(tips.locator("section").first).to_be_hidden()
     expect(find(".card").first).to_be_visible()
     expect(find("#automatic")).to_be_checked()
     find("#automatic").uncheck()
@@ -145,11 +159,59 @@ def exercise(browser, url, locale):
     expect(find("#preview")).to_be_editable()
     expect(find("#resetDraft")).to_be_hidden()
     original = find("#preview").input_value()
+    page.set_viewport_size({"width":320, "height":568})
+    summary = find("#handover summary")
+    summary.press("Enter")
+    expect(find("#handoverText")).to_contain_text("Tester")
+    expect(find("#handoverText")).to_contain_text("실행 승인이 아닙니다" if locale=="ko-KR" else "Not a session resume")
+    tab = "Alt+Tab" if sys.platform == "darwin" and browser.browser_type.name == "webkit" else "Tab"
+    page.keyboard.press(tab)
+    page.keyboard.press(tab)
+    expect(find("#copyHandover")).to_be_focused()
+    assert find("#copyHandover").evaluate("""b=>{
+        const r=b.getBoundingClientRect();
+        return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===b;
+    }""")
+    page.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>window.copied=t}})")
+    page.keyboard.press("Enter")
+    expect(find("#handoverNote")).to_contain_text("복사했습니다" if locale=="ko-KR" else "Handoff copied")
+    assert page.evaluate("window.copied===document.querySelector('#handoverText').textContent")
+    assert find("#modal").evaluate("e=>e.scrollWidth<=e.clientWidth")
+    expect(find("#preview")).to_have_value(original)
+    page.set_viewport_size({"width":360,"height":800})
+    summary.press("Enter")
     find("#preview").fill(original + "\nLocal draft")
     find("#close").click()
     find(".card").first.click()
     expect(find("#preview")).to_have_value(re.compile("Local draft"))
     find("#resetDraft").click()
+    expect(find("#preview")).to_have_value(original)
+    summary.click()
+    # Hold a clipboard acknowledgement across a running-signal change.
+    page.evaluate("""() => {
+        window.started=new Promise(start=>navigator.clipboard.writeText=t=>new Promise(resolve=>{
+            window.releaseCopy=resolve; start(t);
+        }));
+    }""")
+    find("#copyHandover").click()
+    requested=page.evaluate("""() => Promise.race([window.started,
+        new Promise((_,reject)=>setTimeout(()=>reject(Error('clipboard not invoked')),4000))])""")
+    assert requested==find("#handoverText").text_content()
+    snapshot=page.evaluate("() => data")
+    snapshot["running"]=page.evaluate("() => selected.chatKey")
+    page.route("**/board.json",lambda route:route.fulfill(json=snapshot))
+    page.evaluate("async()=>{if(loading)await loading.finished;await load(true)}")
+    assert find("#handoverText").text_content()!=requested
+    page.evaluate("() => window.releaseCopy()")
+    expect(find("#handoverNote")).to_be_empty()
+    page.evaluate("() => {navigator.clipboard.writeText=async t=>window.copied=t}")
+    find("#copyHandover").click()
+    expect(find("#handoverNote")).not_to_be_empty()
+    snapshot["build"]="replacement"
+    page.evaluate("async()=>{if(loading)await loading.finished;await load(true)}")
+    expect(find("#copyHandover")).to_be_disabled()
+    expect(find("#handoverNote")).to_be_empty()
+    expect(find("#handoverText")).to_be_empty()
     expect(find("#preview")).to_have_value(original)
     assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
     find("#close").click()

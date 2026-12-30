@@ -1190,6 +1190,10 @@ def board_fields(rows, fields, columns=None, labelled=None):
     return [] if answered else list(dict.fromkeys(options or suggestions))
 
 
+def has_resume_gate(card):
+    return card.get("gate", "").strip().casefold() not in ("", "-", "없음", "해당 없음", "—", "none", "n/a")
+
+
 def board_enrich(card, rows, fields):
     for field in BOARD_FIELDS:
         if not card.get(field):
@@ -1208,7 +1212,7 @@ def board_enrich(card, rows, fields):
         card["owner"] = "사용자"
     if card["group"] == "decision" and not card["next"]:
         card["next"] = card["choice"] or "질문과 조건을 확인하고 답변 작성"
-    if card["group"] == "ready" and card["gate"].casefold() not in ("", "-", "없음", "해당 없음", "—", "none", "n/a"):
+    if card["group"] == "ready" and has_resume_gate(card):
         card["group"] = "waiting"
         card["status"] += " · 조건 확인 필요"
 
@@ -2860,6 +2864,15 @@ ENGLISH = {
     "앱 대화 보기": "View app chat",
     "읽기 전용 · 작업 지시문을 복사해 원래 앱의 작업 세션에 붙여넣으세요.": "Read-only · Copy the instructions into the original app session.",
     "지시문 복사": "Copy instructions",
+    "작업 인계": "Task handoff",
+    "인계문 복사": "Copy handoff",
+    "세션 재개나 실행 승인이 아닙니다. 원문과 담당을 확인하세요.": "Not a session resume or authorization. Check the source and owner.",
+    "실행 신호 있음 · 교대 전 종료 확인": "Execution signal present · confirm stop before switching",
+    "실행 신호 없음 · 담당 확인 필요": "No execution signal · check ownership",
+    "인계문을 복사했습니다.": "Handoff copied.",
+    "인계문을 선택했습니다. 직접 복사하세요.": "Handoff selected. Copy it manually.",
+    "기준 버전": "Base revision",
+    "협업 단계": "Collaboration stage",
     "복사했습니다. 원래 앱 대화에 붙여넣으세요.": "Copied. Paste into the original app session.",
     "선택한 지시문을 직접 복사하세요.": "Copy the selected instructions manually.",
     "원래 앱의 작업 세션에 붙여넣으세요.": "Paste into the original app session.",
@@ -3208,6 +3221,8 @@ def run_board_server(root, paths, port, identity, lease):
                     return
                 data["build"]=build
                 data["readOnly"]=True
+                # Session history and an MCP inbox do not prove delivery to a live app.
+                data["delivery"]={"mode":"manual", "verifiedTargets":[]}
                 data["automatic"]=not board_option(identity,"no-auto")
                 self.send_data("application/json", json.dumps(data, ensure_ascii=False))
             elif route == "/board-health":
@@ -3452,7 +3467,9 @@ def run_board_server(root, paths, port, identity, lease):
                 if not isinstance(data, dict):
                     raise ValueError()
                 action = data.get("action")
-                if self.path == "/board-chat" and action in ("origin", "state", "activity", "usage", "usage-state"):
+                if self.path == "/board-chat" and action in ("live-send", "session-resume", "steer"):
+                    result = {"refused":"unverified-session", "mode":"manual"}
+                elif self.path == "/board-chat" and action in ("origin", "state", "activity", "usage", "usage-state"):
                     if board_option(identity, "no-origin") and (action == "origin" or data.get("mode") == "origin"):
                         result = {"linked": False, "disabled": True} if action == "origin" else {"refused": "session"}
                     else:
@@ -3606,6 +3623,10 @@ dialog[open][hidden]{display:none!important}
 #modal #notice:empty{min-width:0}
 #modal #notice:not(:empty){flex-basis:100%;order:-1}
 #modal #copyTask{margin-left:auto}
+#handover{margin:12px 0;border-block:1px solid #dbe3ec;padding:10px 0;overflow-wrap:anywhere}
+#handover summary{cursor:pointer}#handoverText{line-height:1.55}#handoverNote{font-size:14px}
+#copyHandover{scroll-margin-block:80px 140px}
+@media(max-height:650px){#modal:has(#handover[open]) footer{position:static}}
 @media(max-width:1050px){#summary{grid-template-columns:repeat(4,minmax(0,1fr));row-gap:12px}.metric:nth-child(4){border:0}}
 @media(max-width:600px){
  #modal footer{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px}
@@ -3659,7 +3680,7 @@ pre{white-space:pre-wrap;font:inherit;font-size:14px}summary{font-weight:600;col
 <div id="lanes"></div><div id="earlier"></div></div>
 <section id="wikiView" role="tabpanel" aria-labelledby="tabWiki" hidden></section></main>
 <dialog id="modal" aria-labelledby="task"><div class="row head"><h2 id="task"></h2><div class="space"></div><a id="original" target="_blank" rel="noopener noreferrer">원문 보기</a><button id="close" autofocus>닫기</button></div>
-<div class="inside"><div><h3 id="title"></h3><div id="proposalChoices"></div><div id="visuals" hidden></div><dl id="fields"></dl><div id="steps"></div><details id="body"><summary>문서 상세 펼치기</summary><pre id="detail"></pre></details></div>
+<div class="inside"><div><h3 id="title"></h3><div id="proposalChoices"></div><div id="visuals" hidden></div><details id="handover"><summary>작업 인계</summary><pre id="handoverText" tabindex="0"></pre><button type="button" id="copyHandover" disabled>인계문 복사</button> <span id="handoverNote" role="status"></span></details><dl id="fields"></dl><div id="steps"></div><details id="body"><summary>문서 상세 펼치기</summary><pre id="detail"></pre></details></div>
 <div><div id="actionRow"><label for="action">지시할 내용</label><select id="action"><option value="">상태에 맞는 다음 단계</option><option>조건이 충족된 범위만 이어서 진행해 주세요.</option><option>기존 근거를 보존하고 같은 ID로 재검증해 주세요.</option><option>이 작업은 보류하고 재개 조건과 담당을 기록해 주세요.</option><option>우선순위를 P1로 조정해 주세요.</option></select>
 </div>
 <label for="preview">보낼 지시문 · 직접 수정할 수 있습니다</label><textarea id="preview" rows="12" aria-describedby="draftHelp"></textarea>
@@ -4162,6 +4183,7 @@ function show(c,b,keep=false){
  const label=groups.find(pair=>pair[0]===c.group)[1];
  $("task").textContent=c.id+" · "+label+" · "+c.source.toUpperCase();
  $("title").textContent=c.title;
+ $("handover").open=false;$("handoverNote").textContent="";
  $("proposalChoices").replaceChildren(window.cardProposals?.(c)||"");
  $("original").href="/source/"+c.source+"#"+encodeURIComponent(c.anchor);
  $("fields").replaceChildren();
@@ -4194,12 +4216,41 @@ function show(c,b,keep=false){
 function instructionFor(card){
  return [card.action,"외부 변경·배포는 별도의 명시적 승인 범위를 지켜 주세요.","",card.instruction].join("\n");
 }
+function handover(c){
+ const stage=groups.find(([group])=>group===c.group)[1];
+ const rows=[data.project+" · "+c.id+" · "+c.title,"문서: "+c.path+"#"+c.anchor,
+  "협업 단계"+": "+stage+(c.steps.length?" · "+stepProgress(c):""),
+  data.running===c.chatKey?"실행 신호 있음 · 교대 전 종료 확인":"실행 신호 없음 · 담당 확인 필요",
+  "기준 버전"+": "+(data.branch||"브랜치 미확인")+" / "+(data.revision||"버전 미확인")+(data.dirty?" · 로컬 변경 있음":"")];
+ for(const [k,label] of Object.entries({owner:"담당",scope:"진행 범위",deps:"선행 ID",gate:"재개 조건",next:"다음 행동",accept:"완료 조건",evidence:"검증 근거"})){
+  if(c[k])rows.push(label+": "+c[k]);
+ }
+ return [...rows,"세션 재개나 실행 승인이 아닙니다. 원문과 담당을 확인하세요."].join("\n");
+}
+$("copyHandover").onclick=async()=>{
+ const c=selected,box=$("handoverText"),text=box.textContent;
+ const currentHandoff=()=>c===selected&&modal.open&&!modal.hidden&&$("handover").open&&!stale&&healthy&&text===box.textContent&&text===handover(c);
+ $("handoverNote").textContent="";
+ if(loading)await loading.finished;
+ if(!await load(true)||!currentHandoff())return;
+ try{
+  await navigator.clipboard.writeText(text);
+  if(currentHandoff())$("handoverNote").textContent="인계문을 복사했습니다.";
+ }catch{
+  if(!currentHandoff())return;
+  box.focus();window.getSelection().selectAllChildren(box);
+  $("handoverNote").textContent="인계문을 선택했습니다. 직접 복사하세요.";
+ }
+};
 function preview(){
  if(!selected)return;
  const text=$("preview").value,need=!text.trim()||selected.group==="decision"&&unanswered(text);
  $("resetDraft").hidden=text===draftBase;
  for(const button of $("proposalChoices").querySelectorAll("button"))button.disabled=stale||!healthy;
  $("copyTask").disabled=need||stale||!healthy;
+ $("copyHandover").disabled=stale||!healthy;
+ const handoff=stale||!healthy?"":handover(selected);
+ if($("handoverText").textContent!==handoff){$("handoverText").textContent=handoff;$("handoverNote").textContent=""}
  $("notice").textContent=!healthy?"최신 현황을 확인할 수 없습니다.":stale?"원문이 바뀌었습니다. 최신 내용을 확인하세요.":need?"추천안이 없습니다. 선택지를 고르거나 답변을 입력하세요.":outdated?"원문이 바뀌었습니다. 초안에 남은 이전 내용을 확인하거나 처음 초안으로 되돌리세요.":"";
 }
 function current(){
@@ -4217,6 +4268,7 @@ $("automatic").onchange=async function(){
 let activityTimeout;
 function markOffline(transient=false){
  healthy=false;
+ preview();
  window.syncRoom?.();
  if(transient&&data?.running){
   // Only bridge one missed poll. Never extend the timeout on repeated failures.
@@ -4274,7 +4326,7 @@ async function load(fresh=false,restarting=false){
   $("sync").textContent="자동 갱신 5초 · "+new Date().toLocaleTimeString("__LOCALE__");return true;
  }catch(e){
   if(request.signal.aborted)return false;
-  markOffline(!["locale","project"].includes(e.message));$("sync").textContent="갱신 중단";$("error").textContent=e.message==="locale"?"다른 탭에서 언어를 변경했습니다. 새로고침하세요.":e.message==="project"?"주소의 프로젝트가 변경되었습니다. 이 탭을 닫고 작업 보드를 다시 여세요.":"최신 문서를 읽지 못했습니다. 마지막 표시 내용을 사용하지 마세요.";preview();return false;
+  markOffline(!["locale","project"].includes(e.message));$("sync").textContent="갱신 중단";$("error").textContent=e.message==="locale"?"다른 탭에서 언어를 변경했습니다. 새로고침하세요.":e.message==="project"?"주소의 프로젝트가 변경되었습니다. 이 탭을 닫고 작업 보드를 다시 여세요.":"최신 문서를 읽지 못했습니다. 마지막 표시 내용을 사용하지 마세요.";return false;
  }finally{if(loading===request)loading=null;done()}
 }
 const cardDrafts=new Map();
@@ -4578,6 +4630,7 @@ def agent_relay(argv):
     import json
     parser = argparse.ArgumentParser(prog="check_docs.py --relay", allow_abbrev=False)
     parser.add_argument("--dry-run", action="store_true", help="Validate only, no providers")
+    parser.add_argument("--ticket", help="Public trial label to include in every role (not a private card ID)")
     parser.add_argument("--included-only", action="store_true")
     parser.add_argument("--credits-off", action="store_true", help="Claude usage credits verified off")
     flags = parser.parse_args(argv)
@@ -4599,6 +4652,10 @@ def agent_relay(argv):
         steps = data["steps"]
         approved = [s["vendor"] for s in steps] if flags.included_only or flags.dry_run else None
         route = api["relay_plan"](steps, data["seedOnly"], approved, flags.credits_off or flags.dry_run)
+        if flags.ticket is not None:
+            if not re.fullmatch(r"[A-Z][A-Z0-9]{2,11}", flags.ticket):
+                raise api["Refused"]("invalid")
+            route = tuple((v, m, api["checked_role"](f"Ticket {flags.ticket}: {role}")) for v, m, role in route)
         if flags.dry_run:
             print(json.dumps(dict(providers=approved, calls=len(route), seedOnly=data["seedOnly"], sent=0)))
             return 0
@@ -4620,6 +4677,91 @@ def agent_relay(argv):
     return code
 
 
+def checkpoint_tree(root):
+    """Compare a single checkout, including index and nonignored local edits, without writing Git objects."""
+    import hashlib
+    def git(*args):
+        rows = git_lines(root, "--no-optional-locks", "-c", "core.fsmonitor=false", *args)
+        if rows is None or any("\ufffd" in r for r in rows):
+            raise ValueError()
+        return rows
+    if git("rev-parse", "--show-prefix") or git("ls-files", "-u", "-z"):
+        raise ValueError()
+    head, = git("rev-parse", "--verify", "HEAD")
+    branch, = git("symbolic-ref", "--short", "HEAD")
+    index = chat_digest(git("ls-files", "--stage", "-v", "-z"))
+    changes = []
+    remaining = 128 * 1024 * 1024
+    for name in sorted(set(git("ls-files", "-mo", "--exclude-standard", "-z"))):
+        path = root / name
+        if path.resolve() != path or not path.is_relative_to(root):
+            raise ValueError()
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            changes.append((name, None))
+            continue
+        remaining -= stat.st_size
+        if remaining < 0 or not path.is_file():
+            raise ValueError()
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        changes.append((name, stat.st_mode, digest))
+    return chat_digest([str(root), head, branch, index, changes])
+
+
+def task_checkpoint(root, paths, key, role, same_session):
+    tree = checkpoint_tree(root)
+    snapshot = board_snapshot(root, paths)
+    card, = [c for c in snapshot["cards"] if c["id"] == key]
+    if (card["source"] != "todo" or card["group"] not in ("ready", "active", "review")
+            or has_resume_gate(card) or set(dependency_ids(card["deps"])) - set(snapshot["verifiedDependencies"])):
+        raise ValueError()
+    binding = ""
+    if same_session:
+        # An opaque comparison with the current app only. Never open, launch or message a session.
+        event = current_app_binding(root, None, os.environ)
+        if (not event or Path.cwd().resolve() != root or role == "review"
+                or not re.fullmatch(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", event["id"])):
+            raise ValueError()
+        binding = chat_digest([tree, key, role, event["vendor"], event["id"]])
+    if tree != checkpoint_tree(root):
+        raise ValueError()
+    fields = {k:card.get(k, "") for k in ("id", "path", "group", "owner", "scope", "next", "accept", "deps", "evidence")}
+    return dict(schema=1, task=fields, role=role, tree=tree, card=chat_digest(card),
+                session=binding, mode="same-session" if binding else "handoff", authorized=False)
+
+
+def checkpoint_cli(argv):
+    import json
+    parser = argparse.ArgumentParser(prog="check_docs.py --checkpoint", allow_abbrev=False)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("task")
+    parser.add_argument("--role", choices=("plan", "work", "review", "verify"), required=True)
+    parser.add_argument("--same-session", action="store_true")
+    parser.add_argument("--verify", action="store_true", help="Compare stdin with current state, never execute")
+    for name in ("todo", "pending", "docs-dir", "registry"):
+        parser.add_argument("--" + name)
+    parser.add_argument("--history", action="append", default=[])
+    a = parser.parse_args(argv)
+    try:
+        root = a.root.resolve(strict=True)
+        packet = task_checkpoint(root, board_paths(root, a), a.task, a.role, a.same_session)
+        if a.verify:
+            raw = sys.stdin.buffer.read(65537)
+            if len(raw) > 65536 or chat_digest(json.loads(raw.decode("utf-8"))) != chat_digest(packet):
+                raise ValueError()
+            packet = dict(match=True, authorized=False, mode=packet["mode"])
+        body = json.dumps(packet, ensure_ascii=False)
+        if len(body.encode()) >= 65536:
+            raise ValueError()
+        print(body)
+        return 0
+    except (OSError, ValueError, RuntimeError, RecursionError):
+        print("Checkpoint unavailable or changed. Inspect the card, role, checkout and session. No work started.", file=sys.stderr)
+        return 1
+
+
 def main(argv=None):
     args=sys.argv[1:] if argv is None else argv
     if sys.version_info < MIN_PYTHON:
@@ -4628,6 +4770,8 @@ def main(argv=None):
         print(cli(f"Python {need} 이상이 필요합니다. 지금 실행한 Python은 {sys.version.split()[0]} ({sys.executable})입니다. 최신 안정 버전을 권장합니다 — https://www.python.org/downloads/ · 이미 설치했다면 훅이나 명령에 적힌 이 경로를 바꾸세요.",
                   f"Python {need}+ is required. This is {sys.version.split()[0]} ({sys.executable}). The latest stable version is recommended — https://www.python.org/downloads/ · If you already installed it, replace this path in your hook or command."), file=sys.stderr)
         return 1
+    if args[:1]==["--checkpoint"]:
+        return checkpoint_cli(args[1:])
     if args[:1]==["--relay"]:
         return agent_relay(args[1:])
     if args[:1]==["--handoff"]:

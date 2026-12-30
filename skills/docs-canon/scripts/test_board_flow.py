@@ -607,6 +607,15 @@ class WorkflowTests(unittest.TestCase):
         self.begin()
         self.assertEqual(self.wait()["error"],"stale")
 
+    def test_default_review_fallback(self):
+        def review():
+            return next(n for n in self.call("config")["config"]["nodes"] if n["kind"]=="review")
+        self.assertEqual(review()["skill"],"ponytail-review")
+        self.flow.skills["ponytail"]=self.flow.skills.pop("ponytail-review")
+        self.assertEqual(review()["skill"],"ponytail")
+        del self.flow.skills["ponytail"]
+        self.assertEqual((review()["skill"],review()["access"]),("","read"))
+
     def test_repair_missing_skill_setting(self):
         rev=self.call("config")["revs"]["personal"]
         saved=self.call("save",scope="personal",rev=rev)

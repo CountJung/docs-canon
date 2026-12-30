@@ -12,6 +12,22 @@ import claude_statusline as statusline
 
 
 class PolicyTests(unittest.TestCase):
+    def test_desktop_helper_signature_and_version(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(chat.subprocess, "run") as verify:
+            root = Path(tmp).resolve()
+            for version in ("2.1.9", "other", "2.1.10"):
+                helper = root / version / "build/claude.app/Contents/MacOS/claude"
+                helper.parent.mkdir(parents=True)
+                helper.touch(mode=0o700)
+            with patch.object(chat.os, "access", return_value=True):
+                self.assertEqual(chat.mac_claude(root), str(helper))
+                self.assertIn("Q6L2SF6YDW", verify.call_args.args[0][-2])
+                self.assertTrue(verify.call_args.kwargs["check"])
+                verify.side_effect = OSError()
+                with self.assertRaisesRegex(chat.Refused, "missing"):
+                    chat.mac_claude(root)
+                self.assertEqual(verify.call_count, 3)
+
     def test_codex_included_usage_only(self):
         account = {"account": {"type": "chatgpt", "planType": "plus"}}
         rate = {"primary": {"usedPercent": 20}, "credits": {"hasCredits": False}}

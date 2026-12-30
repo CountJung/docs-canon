@@ -586,6 +586,59 @@ for link in ("[a](../"+"x"*60, "[a](../"+"\\"*60, "[a](../"+"x"*8192, "[a](<"*16
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.run_check("--kanban","--history","docs/JOURNAL-en.md")
 
+    def test_checkpoint_roundtrip_and_session_boundaries(self):
+        import json
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            def git(*args):
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+            git("init", "-q")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgSign=false",
+                "-c", "core.hooksPath=disabled", "commit", "--allow-empty", "-m", "fixture")
+            (root/"docs").mkdir()
+            task = root/"docs/TODO.md"
+            task.write_text("| ID | 상태 | 작업 | 다음 행동 | 담당 |\n|---|---|---|---|---|\n"
+                            "| T-1 | 진행 중 | Fix bug | Verify | Jane |\n", encoding="utf-8")
+            def call(role="work", previous="", *flags):
+                args = ["--checkpoint", str(root), "T-1", "--role", role, *flags]
+                stream = SimpleNamespace(buffer=io.BytesIO(previous.encode()))
+                with patch.object(check.sys, "stdin", stream), contextlib.redirect_stdout(io.StringIO()) as out, \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    rc = check.main(args + (["--verify"] if previous else []))
+                    return rc, out.getvalue()
+            rc, packet = call()
+            self.assertEqual(rc, 0)
+            self.assertFalse(json.loads(packet)["authorized"])
+            self.assertEqual(call("work", packet)[0], 0)
+            self.assertEqual(call("review", packet)[0], 1)
+            ref = "12345678-1234-1234-1234-123456789abc"
+            with patch.object(Path, "cwd", return_value=root), patch.dict(os.environ, {"CODEX_THREAD_ID":ref}, clear=True):
+                rc, bound = call("work", "", "--same-session")
+                self.assertEqual(rc, 0)
+                self.assertNotIn(ref, bound)
+                self.assertEqual(call("work", bound, "--same-session")[0], 0)
+                self.assertEqual(call("review", "", "--same-session")[0], 1)
+                os.environ["CODEX_THREAD_ID"] = ref[:-1]+"d"
+                self.assertEqual(call("work", bound, "--same-session")[0], 1)
+            (root/"file.txt").write_bytes(b"one")
+            rc, dirty = call()
+            self.assertEqual(rc, 0)
+            (root/"file.txt").write_bytes(b"two")
+            self.assertEqual(call("work", dirty)[0], 1)
+            task.write_text(task.read_text(encoding="utf-8").replace("진행 중", "보류"), encoding="utf-8")
+            self.assertEqual(call()[0], 1)
+            for gate in ("-", "—", "없음", "해당 없음", "None", "N/A", "담당 승인 필요"):
+                with self.subTest(gate=gate):
+                    task.write_text("| ID | 상태 | 작업 | 재개 조건 |\n|---|---|---|---|\n"
+                                    f"| T-1 | 진행 중 | Fix bug | {gate} |\n", encoding="utf-8")
+                    rc, saved = call()
+                    if gate == "담당 승인 필요":
+                        self.assertEqual((rc, saved), (1, ""))
+                    else:
+                        self.assertEqual(rc, 0)
+                        self.assertEqual(call("work", saved)[0], 0)
+
     def test_relay_command_preflight_and_consent(self):
         import json
         from types import SimpleNamespace
@@ -612,6 +665,11 @@ for link in ("[a](../"+"x"*60, "[a](../"+"\\"*60, "[a](../"+"x"*8192, "[a](<"*16
                 code, output = command("--included-only", "--credits-off")
                 self.assertEqual(code, 0)
                 self.assertEqual([s["reply"] for s in json.loads(output)["steps"]], ["Start", "Finish"])
+                self.assertEqual(command("--dry-run", "--ticket", "bad id"), (1, ""))
+                code, output = command("--included-only", "--credits-off", "--ticket", "ABC4")
+                self.assertEqual(code, 0)
+                self.assertEqual([s["reply"] for s in json.loads(output)["steps"]],
+                                 ["Ticket ABC4: Start", "Ticket ABC4: Finish"])
                 self.assertTrue(json.loads(output)["complete"])
             for error, status in ((api["Refused"]("quota"), 1), (KeyboardInterrupt(), 130)):
                 def stop(job, prompt):
@@ -1420,6 +1478,14 @@ TBD
                         return json.loads(response.read())
                 self.assertEqual(chat_state({})["turns"], [])
                 self.assertTrue(json.loads(read("board-health"))["readOnly"])
+                self.assertEqual(json.loads(read("board.json", paired))["delivery"],
+                                 {"mode":"manual", "verifiedTargets":[]})
+                for action in ("live-send", "session-resume", "steer"):
+                    req = Request(url+"board-chat",headers=paired,data=json.dumps(dict(
+                        action=action, vendor="codex", confirmed=True, delivered=True, verified=True)).encode())
+                    with client.open(req, timeout=4) as response:
+                        self.assertEqual(json.loads(response.read()), {"refused":"unverified-session", "mode":"manual"})
+                self.assertEqual(chat_state({})["turns"], [])
                 # Even a paired old tab with a valid view and a forged terminal label is a viewer.
                 for route, actions in (
                         ("board-chat", ("send", "relay", "note", "new", "cancel", "unknown")),

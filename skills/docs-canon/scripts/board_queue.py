@@ -27,6 +27,11 @@ def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
 
 
+def pending_call(row):
+    # Older journals persisted the step before dispatch, but no receipt flag.
+    return row.get("pendingCall", row.get("phase")=="nodes" and bool(row.get("step")))
+
+
 def stamp(card):
     # Moving rows, unrelated dirty flags and translations are not authority.
     return digest([card.get(k,"") for k in ("id","source","original","title","detail","scope",
@@ -101,7 +106,8 @@ class Queue:
                             row["state"]="paused"
                         if row["phase"]=="approved" and not self.q["options"]["apply"]:
                             row["phase"]="approval"
-                    self.q.update(state="paused",reason="interrupted")
+                    uncertain=any(pending_call(r) for r in self.q["items"])
+                    self.q.update(state="paused",reason="reconcile" if uncertain else "interrupted")
                     self.save()
 
     def save(self):
@@ -208,11 +214,13 @@ class Queue:
                 row.update(key=p["key"],nodes=p["spec"]["nodes"],files=p["files"],task=p["task"],
                            guides=p["guides"],derived=p["derived"],inputs=p["original"])
                 vendors.update(n["vendor"] for n in row["nodes"])
-            if old.get("phase") in AMBIGUOUS or (old.get("phase")=="finish" and old.get("passed")):
+            if pending_call(old) or old.get("phase") in AMBIGUOUS or (old.get("phase")=="finish" and old.get("passed")):
                 self.need(False,"reconcile")
             self.check_applied(old)
-            if old.get("phase") in ("checks","finish") and opts["agents"]:
+            if old and opts["agents"]:
                 self.need(row["stamp"]==old["stamp"],"stale")
+                if old.get("step") and old["phase"]=="nodes":
+                    self.need(row["key"]==old["key"],"conflict")
             if old.get("checkpoint"):
                 self.need(row["key"]==old["key"],"conflict")
             entries.append(row)
@@ -231,6 +239,8 @@ class Queue:
                 continue
             r={k:row[k] for k in ("id","title","stamp","key","deps","state")}
             r.update(phase="nodes" if plan["options"]["agents"] else "checks",passed=0)
+            if plan["options"]["agents"]:
+                r["pendingCall"]=False  # plan() already rejected unknown receipts.
             for k in ("phase","passed","checkpoint","applied","hashes","step","summary","checks","history"):
                 if k in old:
                     r[k]=old[k]
@@ -246,6 +256,9 @@ class Queue:
         out={k:v for k,v in q.items() if k not in ("items","custom","profileKey")}
         out["items"]=[{k:v for k,v in r.items() if k not in ("checkpoint","key","stamp")}
                       for r in q["items"]]
+        for row in out["items"]:
+            if pending_call(row):
+                row["pendingCall"]=True
         return out
 
     def launch(self,plan,data,view,resume):
@@ -394,11 +407,15 @@ class Queue:
                 self.q["calls"]+=1
                 row["step"]=node["kind"]+" · "+node["vendor"]+" / "+node["model"]
                 self.job=j
+                # A lost process cannot tell whether a provider already accepted the request.
+                row["pendingCall"]=True
                 self.save()
             try:
                 result=f.step(j,node)
             except f.deny as exc:
                 with self.lock:
+                    if str(exc) in ("quota","login","cooldown"):
+                        row["pendingCall"]=False
                     if len(j["log"])>len(row.get("history",[])) and not j["cancel"]:
                         row.update(history=copy.deepcopy(j["log"]),summary=j["log"][-1]["summary"])
                 if str(exc) in ("quota","timeout","login","failed"):
@@ -406,10 +423,13 @@ class Queue:
                 raise
             with self.lock:
                 self.job=None
-                self.need(result!="paused","pause")
+                if result=="paused":  # step exited before starting the turn
+                    row["pendingCall"]=False
+                    raise f.deny("pause")
                 cp={k:copy.deepcopy(j[k]) for k in CHECKPOINT if k in j}
                 cp["changed"]={p:j["work"][p] for p in j["editable"] if j["work"][p]!=j["original"][p]}
                 row.update(checkpoint=cp,summary=j["log"][-1]["summary"],history=cp["log"])
+                row["pendingCall"]=False
                 if result=="approval":
                     row["phase"]="approved" if self.q["options"]["apply"] else "approval"
                 elif result=="complete":
