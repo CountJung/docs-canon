@@ -196,8 +196,19 @@ class Gate:
                     data = data if size is None else data[size + 1:]
             cancelled = set()
             cards, _, done = self.docs["snapshot_cards"](texts, [], cancelled=cancelled)
-            opened = {c["id"]: c for c in cards if c["group"] != "done"}
+            # A separate PENDING scope keeps the ID open but cannot supply the TODO contract.
+            opened, ambiguous = {}, set()
+            for card in cards:
+                if card["group"] == "done":
+                    continue
+                key = card["id"]
+                if key in opened and opened[key]["source"] == "todo":
+                    if card["source"] == "todo":
+                        ambiguous.add(key)
+                    continue
+                opened[key] = card
             self._states[source] = dict(open=opened, done={c["id"] for c in done} - set(opened),
+                                        ambiguous=ambiguous,
                                         cancelled=cancelled, history=texts["history"], finished={c["id"]:c for c in done})
         return self._states[source]
 
@@ -273,7 +284,10 @@ class Gate:
                     review=self.config["review"], wiki=self.config["wiki"])
 
     def pin_baseline(self, key, reason=None, approval=None):
-        card = self.state("worktree")["open"].get(key)
+        tasks = self.state("worktree")
+        card = tasks["open"].get(key)
+        if key in tasks["ambiguous"]:
+            raise ValueError(f"{key}: baseline requires one unambiguous TODO card")
         if not card or card["group"] not in ("active", "review"):
             raise ValueError(f"{key}: baseline requires an open In Progress or Review card")
         contract = self.contract(card)
@@ -297,7 +311,8 @@ class Gate:
             return True
         tasks = self.state(source)
         if card := tasks["open"].get(key):
-            return self.contract(card) == baseline["contract"]
+            return (card["source"] == "todo" and key not in tasks["ambiguous"]
+                    and self.contract(card) == baseline["contract"])
         # Closing removes the acceptance text from TODO. Require an explicit receipt in
         # the same completion record, and retain the verification of that baseline.
         card = tasks["finished"].get(key)

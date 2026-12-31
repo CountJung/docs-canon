@@ -158,6 +158,51 @@ class GateTests(unittest.TestCase):
         rows=GATE["Gate"](self.root,vars(check)).records()
         self.assertEqual([r["run"] for r in rows if r["kind"]=="baseline"],[baseline,latest])
 
+    def test_working_id_pins_todo_while_another_scope_is_pending(self):
+        todo = ("# TODO\n\n| 상태 | ID | 작업 | 담당 | 완료 조건 |\n|---|---|---|---|---|\n"
+                "| 진행 중 | JOB-1 | 로컬 | 개발자 | 로컬 검사 통과 |\n\n### JOB-1\n범위키: local\n")
+        pending = "# PENDING\n\n### JOB-1\n범위키: site\n담당: 현장\n재개 조건: 장비 확보\n완료 조건: 현장 확인\n"
+        self.write("docs/TODO.md", todo)
+        self.write("docs/PENDING.md", pending)
+        tip = self.commit("split local and site work")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(check.main([str(self.root), "--working-id", "JOB-1"]), 0)
+        token = out.getvalue().strip().removeprefix("baseline: ")
+        self.assertRegex(token, r"^[0-9a-f]{32}$")
+        self.assertEqual(check.main([str(self.root), "--work-end", "JOB-1"]), 0)
+        self.write("docs/PENDING.md", pending.replace("현장 확인", "현장 재확인"))
+        self.write("docs/TODO.md", todo.replace("진행 중", "검토"))
+        self.git("add", "docs")
+        self.assertIn(token, self.gate("baseline", "JOB-1")[1])
+        self.assertEqual(self.gate("run", "JOB-1")[0], 0)
+        review = ("record", "JOB-1", "review", "--result", "pass", "--by", "Independent",
+                  "--evidence", "Checked local scope", "--baseline", token)
+        self.assertEqual(self.gate(*review)[0], 0)
+        self.write("docs/TODO.md", todo.replace("로컬 검사 통과", "기준 변경"))
+        gate = GATE["Gate"](self.root, vars(check))
+        self.assertTrue(gate.baseline_ok("JOB-1", tip))
+        self.assertTrue(gate.baseline_ok("JOB-1", "index"))
+        self.assertFalse(gate.baseline_ok("JOB-1"))
+        self.assertEqual(self.gate("run", "JOB-1")[0], 1)
+        self.assertEqual(self.gate(*review)[0], 1)
+        self.finish("JOB-1")
+        state = GATE["Gate"](self.root, vars(check)).state("worktree")
+        self.assertEqual(state["open"]["JOB-1"]["source"], "pending")
+        self.assertNotIn("JOB-1", state["done"])
+        self.assertEqual(self.gate("baseline", "JOB-1")[0], 1)
+
+    def test_baseline_requires_one_todo_even_with_matching_criteria(self):
+        header = "# TODO\n\n| 상태 | ID | 완료 조건 |\n|---|---|---|\n"
+        row = "| 진행 중 | JOB-1 | 검사 통과 |\n"
+        self.write("docs/TODO.md", header + row)
+        self.assertEqual(self.gate("baseline", "JOB-1")[0], 0)
+        self.write("docs/TODO.md", header + row + row.replace("진행 중", "검토"))
+        self.assertEqual(self.gate("baseline", "JOB-1")[0], 1)
+        self.assertEqual(self.gate("run", "JOB-1")[0], 1)
+        self.todo("")
+        self.write("docs/PENDING.md", header.replace("TODO", "PENDING") + row.replace("진행 중", "대기"))
+        self.assertEqual(self.gate("run", "JOB-1")[0], 1)
+
     def test_baseline_archive_receipt_follows_exact_source_and_task(self):
         self.write("docs/TODO.md","# TODO\n\n| ID | 상태 | 작업 | 완료 조건 |\n|---|---|---|---|\n| JOB-1 | 진행 중 | 기능 | Criterion A |\n")
         self.commit("criteria")
