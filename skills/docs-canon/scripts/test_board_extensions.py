@@ -166,6 +166,55 @@ class BoardExtensions(unittest.TestCase):
             docs.work_signal(self.project, [], end="QA-2")
             self.assertEqual("", self.running())
 
+    def test_explicit_checkpoint_and_direct_budget_are_hints_not_owner_transfer(self):
+        import json
+        card=self.cards[0]
+        card.update(owner="Developer",scope="Implemented",next="Test",evidence="Initial log")
+        now=time.time()
+        signal=self.home/".docs-canon"/"boards"/(self.project+".working")
+        with patch.object(time,"time",return_value=now):
+            docs.work_signal(self.project,self.cards,"QA-1",minutes=90,reworks=2)
+        raw=signal.read_bytes()
+        with patch.object(time,"time",return_value=now+1801):
+            board={}
+            self.assertEqual("1"*64,docs.running_card(None,self.cards,self.project,board=board))
+            self.assertTrue(board["directStale"])
+            self.assertIsNone(board["directProgressAt"])
+            self.assertFalse(board["directBudget"]["reached"])
+            self.assertEqual(raw,signal.read_bytes()) # poll never creates a milestone
+            docs.work_signal(self.project,self.cards,"QA-1")
+            self.assertEqual(raw,signal.read_bytes()) # no start/budget reset
+            with self.assertRaises(ValueError):
+                docs.work_signal(self.project,self.cards,progress="QA-1")
+            card["evidence"]="New verified milestone"
+            docs.work_signal(self.project,self.cards,progress="QA-1")
+            board={}
+            self.assertEqual("1"*64,docs.running_card(None,self.cards,self.project,board=board))
+            self.assertFalse(board["directStale"])
+            self.assertEqual(now+1801,board["directProgressAt"])
+            with self.assertRaises(ValueError):
+                docs.work_signal(self.project,self.cards,progress="QA-1")
+            card["evidence"]="One rework checked"
+            docs.work_signal(self.project,self.cards,progress="QA-1",reworked=True)
+            card["evidence"]="Second rework checked"
+            docs.work_signal(self.project,self.cards,progress="QA-1",reworked=True)
+            board={}
+            self.assertEqual("1"*64,docs.running_card(None,self.cards,self.project,board=board))
+            self.assertTrue(board["directBudget"]["reached"])
+            self.assertEqual("Developer",card["owner"])
+            self.assertEqual("active",card["group"])
+            self.assertEqual(2,json.loads(signal.read_text())["reworks"])
+            with self.assertRaises(ValueError):
+                docs.work_signal(self.project,self.cards,"QA-1",minutes=100)
+        with patch.object(time,"time",return_value=now+6000):
+            board={}
+            self.assertEqual("1"*64,docs.running_card(None,self.cards,self.project,board=board))
+            self.assertTrue(board["directStale"])
+            self.assertTrue(board["directBudget"]["reached"])
+            self.assertEqual("Developer",card["owner"])
+        docs.work_signal(self.project,self.cards,end="QA-1")
+        self.assertFalse(signal.exists())
+
     def test_queue_does_not_hide_direct_work_status_changes(self):
         docs.work_signal(self.project, self.cards, "QA-1")
         q = dict(state="running", items=[dict(id="QA-2", state="running")], index=0)

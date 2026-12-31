@@ -34,6 +34,7 @@ SECRETS = {
 }
 TEXT = {
     "none": ("검증 기록 없음", "no verification recorded"),
+    "criteria": ("착수 기준이 변경되었거나 완료 이력에 기준 확인값 없음", "acceptance baseline changed or closure receipt missing"),
     "stale": ("검증 뒤 파일이 바뀜. 다시 검증", "files changed after verification. Verify again"),
     "running": ("검증이 실행 중이거나 중단됨", "verification is running or was interrupted"),
     "changed": ("검증 중에 파일이 바뀜", "files changed during verification"),
@@ -79,6 +80,8 @@ def load_config(root):
                 or not strings(item.get("command")) or not item["command"]
                 or type(item.setdefault("minutes", 10)) is not int or not 1 <= item["minutes"] <= 120):
             raise ValueError(f"{CONFIG}: each check needs a name, a command array and minutes from 1 to 120")
+    if len({c["name"] for c in checks}) != len(checks):
+        raise ValueError(f"{CONFIG}: check names must be unique")
     if not strings(data["ui"]) or any(type(data[key]) is not bool for key in ("review", "wiki")):
         raise ValueError(f"{CONFIG}: ui is a list of patterns, review and wiki are true or false")
     return data
@@ -195,7 +198,7 @@ class Gate:
             cards, _, done = self.docs["snapshot_cards"](texts, [], cancelled=cancelled)
             opened = {c["id"]: c for c in cards if c["group"] != "done"}
             self._states[source] = dict(open=opened, done={c["id"] for c in done} - set(opened),
-                                        cancelled=cancelled, history=texts["history"])
+                                        cancelled=cancelled, history=texts["history"], finished={c["id"]:c for c in done})
         return self._states[source]
 
     def changed(self, base, target):
@@ -232,27 +235,99 @@ class Gate:
             raise ValueError("Invalid gate record.")
         return rows
 
-    def save(self, row):
-        """Append one result. A started run stays unverified until its own result replaces it."""
+    def save(self, row, expected_baseline=None):
+        """Keep baseline history as well as the bounded recent execution results."""
         with self.docs["board_locks"]()["hold"](self.identity, "gate", 10):
-            rows = [r for r in self.records() if r.get("run") != row["run"]] + [row]
+            rows = [r for r in self.records() if r.get("run") != row["run"]]
+            if row["kind"] == "baseline":
+                current = self.baseline(row["id"], rows)
+                if (current and current["run"] or "") != expected_baseline:
+                    raise ValueError("Acceptance baseline changed concurrently. Check the latest record.")
+            rows.append(row)
             self.store.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            retained = [r for r in rows if r.get("kind") != "baseline"][-KEEP:]
+            # Preserve explicit baseline changes; progress updates do not create baseline records.
+            kept = [r for r in rows if r.get("kind") == "baseline" or r in retained]
             with tempfile.NamedTemporaryFile(dir=self.store.parent, delete=False, mode="w", encoding="utf8") as stream:
-                json.dump(rows[-KEEP:], stream, ensure_ascii=False)
+                json.dump(kept, stream, ensure_ascii=False)
             try:
                 os.replace(stream.name, self.store)
             finally:
                 Path(stream.name).unlink(missing_ok=True)
 
+    def baseline(self, key, rows=None):
+        return next((r for r in reversed(self.records() if rows is None else rows)
+                     if r.get("id") == key and r.get("kind") == "baseline"), None)
+
+    def contract(self, card):
+        # The card's explicit acceptance field and independently labelled detail criteria,
+        # not its progress, owner, date, general prose, checklist marks or product tree.
+        criteria = [card.get("accept", "")]
+        for line in card.get("detail", "").splitlines():
+            fields = {}
+            self.docs["board_fields"]([line], fields)
+            if fields.get("accept"):
+                criteria.append(fields["accept"])
+        return dict(criteria=criteria,
+                    checks=self.config["checks"], ui=self.config["ui"],
+                    review=self.config["review"], wiki=self.config["wiki"])
+
+    def pin_baseline(self, key, reason=None, approval=None):
+        card = self.state("worktree")["open"].get(key)
+        if not card or card["group"] not in ("active", "review"):
+            raise ValueError(f"{key}: baseline requires an open In Progress or Review card")
+        contract = self.contract(card)
+        if not any(self.docs["actionable"](v) for v in contract["criteria"]):
+            raise ValueError(f"{key}: write the acceptance criteria before recording the baseline")
+        prior = self.baseline(key)
+        if prior and prior["contract"] == contract:
+            return prior
+        if prior and not (reason and approval):
+            raise ValueError(f"{key}: acceptance baseline changed; record the approved reason with --gate rebaseline")
+        if not prior and reason:
+            raise ValueError(f"{key}: record the initial baseline first")
+        row = dict(id=key, kind="baseline", run=os.urandom(16).hex(), state="recorded", time=time.time(), contract=contract,
+                   previous=prior["run"] if prior else None, reason=reason or "", approval=approval or "")
+        self.save(row, prior["run"] if prior else "")
+        return row
+
+    def baseline_ok(self, key, source="worktree"):
+        baseline = self.baseline(key)
+        if not baseline:
+            return True
+        tasks = self.state(source)
+        if card := tasks["open"].get(key):
+            return self.contract(card) == baseline["contract"]
+        # Closing removes the acceptance text from TODO. Require an explicit receipt in
+        # the same completion record, and retain the verification of that baseline.
+        card = tasks["finished"].get(key)
+        cards = [card] if card else []
+        if not card:
+            for history in self.archives(source):
+                _, _, done = self.docs["snapshot_cards"]({"todo":"","pending":"","history":history}, [])
+                cards.extend(c for c in done if c["id"] == key)
+        marker = r"(?<!\w)baseline: " + baseline["run"] + r"(?![0-9a-fA-F])"
+        config = {k:v for k,v in baseline["contract"].items() if k != "criteria"}
+        return bool(len(cards) == 1 and config == self.config and
+                    re.search(marker, cards[0].get("detail", "") + "\n" + cards[0].get("evidence", "")))
+
+    def require_baseline(self, key):
+        if self.baseline(key) and (key not in self.state("worktree")["open"] or not self.baseline_ok(key)):
+            raise ValueError(f"{key}: {words('criteria', self.english)}; review the baseline before verification")
+
     def row(self, key, kind, state, **extra):
+        baseline = self.baseline(key)
         return dict(run=os.urandom(8).hex(), id=key, kind=kind, state=state, tree=self.tree("worktree"),
+                    baseline=baseline["run"] if baseline else None,
                     revision=self.commit("HEAD")[:12], env=environment(), python=platform.python_version(),
                     time=time.time(), **extra)
 
     def result(self, key, kind, trees):
         """Newest result for exactly this content and environment. Older passes never count."""
         rows = [r for r in self.records() if (key is None or r.get("id") == key) and r.get("kind") == kind]
-        current = [r for r in rows if r.get("tree") in trees and r.get("env") == environment()]
+        baseline = self.baseline(key) if key is not None else None
+        current = [r for r in rows if r.get("tree") in trees and r.get("env") == environment()
+                   and (key is None or r.get("baseline") == (baseline["run"] if baseline else None))]
         if not current:
             return "UNVERIFIED", "stale" if rows else "none"
         state = current[-1].get("state")
@@ -264,7 +339,9 @@ class Gate:
         base = self.base()
         return self.verdict(key, {self.tree("worktree")}, self.scope(key, base, "worktree", "HEAD"), english)
 
-    def verdict(self, key, trees, changed, english=False):
+    def verdict(self, key, trees, changed, english=False, source="worktree"):
+        if not self.baseline_ok(key, source):
+            return "FAIL", [words("criteria", english)]
         found, reasons = {"PASS"}, []
         for kind in self.needs(changed):
             state, reason = self.result(key, kind, trees)
@@ -312,11 +389,17 @@ class Gate:
                 return self.docs["dependency_ids"](card.get("deps", ""))
         return []
 
-    def archives(self):
+    def archives(self, source="worktree"):
         """Old completion records may live in files such as docs/history/2025.md."""
-        return [self.docs["read"](path) for path in self.docs["markdown_files"](self.root)
-                if path != self.paths["history"].resolve() and any(
-                    part.lower().startswith(self.docs["HISTORY_NAMES"]) for part in path.relative_to(self.root).parts)]
+        def archive(path):
+            return path != self.ledger("history") and path.lower().endswith(".md") and any(
+                part.lower().startswith(self.docs["HISTORY_NAMES"]) for part in Path(path).parts)
+        if source == "worktree":
+            return [self.docs["read"](path) for path in self.docs["markdown_files"](self.root)
+                    if archive(self.docs["rel"](path, self.root))]
+        names = self.git("ls-files", "--cached", "-z") if source == "index" else self.git("ls-tree", "-r", "--name-only", "-z",source)
+        revision = "" if source == "index" else source
+        return [self.git("show", f"{revision}:{name}") for name in names.split("\0") if archive(name)]
 
     def recorded(self, key, history):
         return any(self.docs["mentions"](text, key) for text in [history, *self.archives()])
@@ -337,7 +420,7 @@ class Gate:
                 gone = {key for key in gone if key in self.state(commit)["open"] or not self.moves(key, commit)}
         if gone:
             # A task archived in the same change is finished, not lost, and needs the same results.
-            filed = set().union(*(self.docs["records"](text, history=True) for text in self.archives()))
+            filed = set().union(*(self.docs["records"](text, history=True) for text in self.archives(target)))
             finished |= gone & filed
             gone = gone - filed
         problems = {key: [words("gone", self.english)] for key in gone}
@@ -348,7 +431,7 @@ class Gate:
         commits = (self.git("rev-list", "-n", "50", tip, "^" + base, "--", self.ledger("history"), check=False) or "").split()
         for key in sorted(finished):
             trees = {self.tree(target)} | {self.tree(c) for c in commits if key in self.state(c)["done"]}
-            problems[key] = self.verdict(key, trees, self.scope(key, base, target, tip), self.english)[1]
+            problems[key] = self.verdict(key, trees, self.scope(key, base, target, tip), self.english, target)[1]
             waiting = [d for d in self.prerequisites(key, base, tip)
                        if d in now["open"] or not self.recorded(d, now["history"])]
             if waiting:
@@ -422,6 +505,8 @@ class Gate:
         for key in keys:
             if key not in tasks["open"] and key not in tasks["done"]:
                 raise ValueError(f"{key}: " + self.docs["cli"]("작업 문서에 없는 ID", "not in the task documents"))
+        for key in keys:
+            self.require_baseline(key)
         rows = [self.row(key, "checks", "running", results=results) for key in dict.fromkeys(keys)]
         for row in rows:
             self.save(row)
@@ -437,7 +522,10 @@ class Gate:
                 passed = False
                 break
         self.forget()
-        moved = self.tree("worktree") != rows[0]["tree"]
+        self.config = load_config(self.root)
+        moved = self.tree("worktree") != rows[0]["tree"] or any(
+            not self.baseline_ok(row["id"]) or row["baseline"] != ((self.baseline(row["id"]) or {}).get("run"))
+            for row in rows)
         state = "fail" if not passed else "changed" if moved else "pass"
         for row in rows:
             row.update(state=state, time=time.time())
@@ -697,7 +785,7 @@ def board_verdicts(root, docs, paths, cards, git_state, english):
             state, reasons = "UNVERIFIED", [words("none", english)]
             if card["id"] in known:
                 # Board requests run in parallel. Each one keeps its own value under its own stamp.
-                key = stamp, card["id"], english
+                key = stamp, card["id"], tuple(gate.contract(card)["criteria"]), english
                 value = _board.get(key) or gate.current(card["id"], english)
                 _board[key] = value
                 state, reasons = value
@@ -712,10 +800,16 @@ def main(root, argv, docs):
     sub = ap.add_subparsers(dest="action", required=True)
     sub.add_parser("run", help="Run the required checks once for the given tasks").add_argument("id", nargs="+")
     sub.add_parser("check", help="Check every task this change finishes, or one task").add_argument("id", nargs="?")
+    sub.add_parser("baseline", help="Record the agreed acceptance baseline for an open direct task").add_argument("id")
+    change = sub.add_parser("rebaseline", help="Record a user-approved acceptance change and invalidate old results")
+    change.add_argument("id")
+    change.add_argument("--reason", required=True)
+    change.add_argument("--approval", required=True)
     note = sub.add_parser("record", help="Record a UI check, an independent review or the wiki decision")
     note.add_argument("id")
     note.add_argument("kind", choices=("ui", "review", "wiki"))
     note.add_argument("--result", choices=("pass", "fail"), required=True)
+    note.add_argument("--baseline", help="Exact current baseline token for a baselined task")
     note.add_argument("--by", required=True)
     note.add_argument("--evidence", required=True)
     sub.add_parser("hooks", help="Print a hook configuration without enabling it").add_argument("app", choices=(*VENDORS, "git"))
@@ -732,17 +826,31 @@ def main(root, argv, docs):
         gate = Gate(root, docs)
         if a.action == "run":
             return gate.run([key.upper() for key in a.id])
+        if a.action in ("baseline", "rebaseline"):
+            reason, approval = getattr(a,"reason",None), getattr(a,"approval",None)
+            if a.action == "rebaseline" and not all(v.strip() and len(v)<=1000 for v in (reason,approval)):
+                raise ValueError("Reason and user approval evidence are required (max 1000 characters)")
+            row = gate.pin_baseline(a.id.upper(), reason, approval)
+            print("baseline: " + row["run"])
+            return 0
         if a.action == "record":
             key = a.id.upper()
             tasks = gate.state("worktree")
             if key not in tasks["open"] and key not in tasks["done"]:
                 raise ValueError(f"{key}: not in the task documents")
+            gate.require_baseline(key)
+            current = gate.baseline(key)
+            if current and a.baseline != current["run"] or not current and a.baseline:
+                raise ValueError(f"{key}: --baseline must match the current recorded baseline")
             if not a.by.strip() or not a.evidence.strip():
                 raise ValueError("--by and --evidence cannot be empty")
             if a.kind == "wiki" and a.result == "pass":
                 module = docs["wiki_module"]()
                 module["decision"](a.evidence, module["load"](root, gate.paths, docs), docs["cli"])
-            gate.save(gate.row(key, a.kind, a.result, by=a.by[:200], evidence=a.evidence[:1000]))
+            row = gate.row(key, a.kind, a.result, by=a.by[:200], evidence=a.evidence[:1000])
+            if row["baseline"] != a.baseline:
+                raise ValueError("Baseline changed during review recording.")
+            gate.save(row)
             return 0
         if a.action == "check" and a.id:
             state, reasons = gate.current(a.id.upper(), gate.english)

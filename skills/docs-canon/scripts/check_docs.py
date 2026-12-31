@@ -630,6 +630,8 @@ def closure_evidence(line, key, known=()):
         return False
     if negative_evidence(line):
         return False
+    # A baseline receipt is not a Git commit or a verification result.
+    line = re.sub(r"\bbaseline:\s*[0-9a-f]{32}\b", "", line, flags=re.I)
     # A release checksum can have exactly the same length as a commit ID.
     line = re.sub(r"(?:\b(?:checksum|digest|sha-?(?:1|256)sum)|체크섬|"
                   r"(?:\b(?:zip|file|archive|artifact)|파일|압축본)\s+sha-?(?:1|256))"
@@ -1041,7 +1043,7 @@ BOARD_FIELDS = {
     "status": ("상태", "status"), "title": ("무엇", "할 일", "작업", "주 업무 · 갱신일", "주 업무", "title", "task", "남은 일", "질문", "내용", "목표", "업무"),
     "next": ("다음", "다음 행동", "다음 단계", "다음 행동 · 주체", "다음 행동·주체", "다음 · 주체", "다음·주체", "다음 할 일", "사용자 첫 행동 → 완료 근거", "next", "next action"),
     "owner": ("주체", "담당", "담당자", "owner", "assignee"),
-    "scope": ("범위 칸", "검증", "검증·대기 범위", "진행률", "scope"),
+    "scope": ("범위 칸", "검증", "검증·대기 범위", "진행률", "진행 범위", "진행", "scope", "progress"),
     "update": ("갱신", "갱신일", "updated", "날짜"),
     "priority": ("우선순위", "우선", "priority", "순서"),
     "deps": ("선행 id", "선행", "선행 조건", "depends on", "dependency ids", "dependencies", "prerequisite ids"),
@@ -2167,6 +2169,7 @@ def board_snapshot(root, paths, git_state=None, options=None, *, cancelled=None,
         anchored = not c["anchor"].startswith("line-")
         c["chatKey"] = chat_digest([task, c["source"], c.pop("_id_suffix", ""), c["original"], c["scope"],
                                     c["anchor"] if anchored else [c["detail"], c["gate"]]])
+        c["progressStamp"] = progress_digest(c)
         candidate = candidates.pop(0) if candidates else None
         c["incomplete"] = not all(c[k] for k in ("owner", "next", "accept", "evidence"))
         body = c.pop("_body", c["detail"])
@@ -2376,31 +2379,42 @@ def board_option(identity, option, enabled=None):
     return file.is_file() and not file.is_symlink()
 
 
-def work_signal(identity, cards, start=None, end=None, *, board=None, observed=None, cancelled=()):
-    """Direct work stays active until the matching end, replacement or status change."""
+DIRECT_MINUTES = 120
+DIRECT_REWORKS = 3
+DIRECT_STALE_SECONDS = 30 * 60
+
+
+def progress_digest(card):
+    if "progressStamp" in card:
+        return card["progressStamp"]
+    import hashlib
+    import json
+    return hashlib.sha256(json.dumps([card.get(k, "") for k in ("scope", "evidence", "next")],
+                                    ensure_ascii=False).encode()).hexdigest()
+
+
+def work_signal(identity, cards, start=None, end=None, *, progress=None, reworked=False,
+                minutes=None, reworks=None, board=None, observed=None, cancelled=()):
+    """Direct work hints never assign, end or change a card on time/budget alone."""
     import json
     import math
     import tempfile
     import time
     path = Path.home()/".docs-canon"/"boards"/(identity+".working")
-    if not start and not path.exists():
+    if not start and not progress and not path.exists():
         return ""
-    # Serialize replacement and compare-and-clear, including late end events.
+    # Serialize explicit milestones and replacement/compare-and-clear, including late events.
     with board_locks()["hold"](identity, "activity", 2):
-        if start:
-            matches = [c for c in cards if c["id"] == start and c["group"] == "active"]
-            if len(matches) != 1:
-                if any(c["id"] == start and c["group"] == "decision" for c in cards):
-                    raise ValueError(f"{start} is still a decision card. After the user answers, set its status column "
-                                     "(상태) to In Progress (진행 중), then run --working-id again.")
-                raise ValueError("--working-id requires one In Progress card.")
+        def write(record):
             with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf8") as stream:
-                json.dump(dict(id=start, started=time.time()), stream)
+                json.dump(record, stream)
             try:
                 os.replace(stream.name, path)
             finally:
                 Path(stream.name).unlink(missing_ok=True)
-            return matches[0]["chatKey"]
+        now = time.time()
+        record = None
+        expired = False
         try:
             if path.is_symlink() or path.stat().st_size > 2048:
                 raise ValueError("Unsafe work signal.")
@@ -2408,23 +2422,67 @@ def work_signal(identity, cards, start=None, end=None, *, board=None, observed=N
             if isinstance(record, list):
                 task, _, at = record
                 # Legacy heartbeat files must not resurrect abandoned tasks.
-                expired = not 0 <= time.time()-at < 600
+                expired = not 0 <= now-at < 600
             else:
                 task, at = record["id"], record["started"]
-                expired = False
             if not isinstance(task,str) or type(at) not in (float,int) or not math.isfinite(at):
                 raise ValueError("Invalid work signal.")
+            if isinstance(record,dict):
+                if "minutes" in record and (type(record["minutes"]) is not int or not 1 <= record["minutes"] <= 1440
+                        or type(record.get("maxReworks")) is not int or not 1 <= record["maxReworks"] <= 100
+                        or type(record.get("reworks")) is not int or record["reworks"] < 0):
+                    raise ValueError("Invalid direct work limits.")
+                if "progressAt" in record and (type(record["progressAt"]) not in (float,int) or
+                        not math.isfinite(record["progressAt"]) or not re.fullmatch(r"[0-9a-f]{64}", record.get("progressDigest",""))):
+                    raise ValueError("Invalid direct work checkpoint.")
         except FileNotFoundError:
-            return ""
+            task, at = "", 0
         except (OSError, ValueError, TypeError, KeyError, OverflowError):
-            if end:
+            if end or progress:
                 raise ValueError("Cannot read the current work signal.") from None
-            return ""
+            if not start:
+                return ""
+            record, task, at = None, "", 0
+        if start:
+            matches = [c for c in cards if c["id"] == start and c["group"] == "active"]
+            if len(matches) != 1:
+                if any(c["id"] == start and c["group"] == "decision" for c in cards):
+                    raise ValueError(f"{start} is still a decision card. After the user answers, set its status column "
+                                     "(상태) to In Progress (진행 중), then run --working-id again.")
+                raise ValueError("--working-id requires one In Progress card.")
+            if minutes is not None and not 1 <= minutes <= 1440 or reworks is not None and not 1 <= reworks <= 100:
+                raise ValueError("Direct work limits: 1–1440 minutes, 1–100 reworks.")
+            if start == task and isinstance(record,dict) and not expired:
+                # A repeated start cannot reset time, evidence or the agreed budget.
+                if minutes is not None and record.get("minutes") != minutes or reworks is not None and record.get("maxReworks") != reworks:
+                    raise ValueError("Existing direct work limits cannot be reset. Record the outcome and start a new work period.")
+                return matches[0]["chatKey"]
+            write(dict(id=start, started=now, minutes=minutes or DIRECT_MINUTES,
+                       maxReworks=reworks or DIRECT_REWORKS, reworks=0,
+                       progressDigest=progress_digest(matches[0])))
+            return matches[0]["chatKey"]
+        if progress:
+            matches = [c for c in cards if c["id"] == progress and c["group"] == "active"]
+            if task != progress or not isinstance(record,dict) or expired or len(matches) != 1:
+                raise ValueError("--work-progress requires the matching direct In Progress signal.")
+            card = matches[0]
+            if not all(actionable(card.get(k,"")) for k in ("scope","evidence","next")):
+                raise ValueError("Update the card's progress, verification evidence and next action before --work-progress.")
+            digest = progress_digest(card)
+            if digest == record.get("progressDigest"):
+                raise ValueError("Checkpoint unchanged. Record the actual milestone or new evidence first.")
+            if reworked and "minutes" not in record:
+                raise ValueError("Legacy direct signal has no rework limit. Record the outcome and start a bounded work period.")
+            record.update(progressAt=now, progressDigest=digest)
+            if reworked:
+                record["reworks"] += 1
+            write(record)
+            return matches[0]["chatKey"]
         if end:
             if end == task:
                 path.unlink(missing_ok=True)
             return ""
-        if expired:
+        if expired or not task:
             return ""
         matches = [c for c in cards if c["id"] == task and c["group"] == "active"]
         if len(matches) != 1:
@@ -2435,6 +2493,14 @@ def work_signal(identity, cards, start=None, end=None, *, board=None, observed=N
             return ""
         if board is not None and isinstance(record, dict):
             board["directStart"] = at
+            milestone = record.get("progressAt")
+            board["directProgressAt"] = milestone
+            board["directStale"] = now - (milestone if milestone is not None else at) >= DIRECT_STALE_SECONDS
+            board["directProgressChanged"] = bool(milestone is not None and progress_digest(matches[0]) != record["progressDigest"])
+            if "minutes" in record:
+                board["directBudget"] = dict(minutes=record["minutes"], reworks=record["reworks"],
+                                             maxReworks=record["maxReworks"],
+                                             reached=now-at >= 60*record["minutes"] or record["reworks"] >= record["maxReworks"])
         return matches[0]["chatKey"]
 
 
@@ -3600,6 +3666,7 @@ button,select,summary{cursor:pointer}button{font-size:14px;font-weight:600}butto
 .task-row.is-running,.card.is-running{position:relative;border-color:#007e70;box-shadow:inset 0 0 0 1px #007e70}
 .live-badge{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:12px;background:#d6f5ec;color:#064e43;font-size:12px;font-weight:700}
 .live-badge::before{content:"";width:7px;height:7px;border-radius:50%;background:#007e70}
+.direct-hint{display:inline-block;font-size:12px;max-width:100%;overflow-wrap:anywhere;color:var(--muted);padding:2px 4px}
 @supports (mask-composite:exclude){
  .task-row.is-running::after,.card.is-running::after{content:"";position:absolute;inset:-1px;pointer-events:none;padding:3px;border-radius:inherit;
   background:conic-gradient(from var(--dc-angle),#007e70 0 62%,#00c3a6 79%,#a7ffe6 87%,#0754bf 92%,#007e70);
@@ -3925,7 +3992,7 @@ function placeRunningBadge(){
  if(previous===target)return;
  if(previous){
   previous.classList.remove("is-running");previous.removeAttribute("aria-busy");
-  previous.querySelector(".live-badge")?.remove();
+  previous.querySelector(".live-badge")?.remove();previous.querySelector(".direct-hint")?.remove();
  }
  if(target){
   target.classList.add("is-running");target.setAttribute("aria-busy","true");
@@ -3936,6 +4003,14 @@ function placeRunningBadge(){
     (document.documentElement.lang==="ko"?" · 종료 신호 전까지 표시":" · Shown until the end signal");
   }
   target.querySelector(".row").append(badge);
+  if(data.directStart){
+   const ko=document.documentElement.lang==="ko", budget=data.directBudget, stamp=data.directProgressAt;
+   const parts=[stamp?(ko?"마지막 체크포인트 · ":"Last checkpoint · ")+new Date(stamp*1000).toLocaleString():(ko?"체크포인트 미기록":"No checkpoint recorded")];
+   if(data.directStale||data.directProgressChanged)parts.push(ko?"진행 근거 재확인 필요":"Check progress evidence");
+   if(budget)parts.push(ko?("작업 "+budget.minutes+"분 · 재작업 "+budget.reworks+"/"+budget.maxReworks):("Work "+budget.minutes+" min · rework "+budget.reworks+"/"+budget.maxReworks));
+   if(budget?.reached)parts.push(ko?"상한 도달 · 검토/보류 판단":"Limit reached · decide Review/Blocked");
+   target.querySelector(".row").append(node("span",parts.join(" · "),"direct-hint"));
+  }
  }
 }
 function sameLane(c,parent,earlier){
@@ -4821,6 +4896,10 @@ def main(argv=None):
                     help="Link the current Codex project or Claude parent folder to this board")
     ap.add_argument("--app-link",choices=("on","off"),help="Link the current app session on --board ensure")
     signal.add_argument("--work-end", metavar="ID", help="Clear this card's execution signal")
+    signal.add_argument("--work-progress", metavar="ID", help="Record an explicit milestone from the current card")
+    ap.add_argument("--direct-minutes", type=int, help="Direct work period limit (default 120 minutes)")
+    ap.add_argument("--direct-reworks", type=int, help="Direct work rework limit (default 3)")
+    ap.add_argument("--reworked", action="store_true", help="Record one actual rework with --work-progress")
     ap.add_argument("--development-board",action="store_true",help="이 docs-canon 개발 저장소의 로컬 보드 사용")
     ap.add_argument("--board", choices=("serve", "ensure", "status", "stop", "markdown", "file", "check"), help="작업 칸반 보기, Markdown 출력 또는 KANBAN.md 갱신")
     ap.add_argument("--translations", action="store_true", help="추가 문서 요청과 원본 변경 확인")
@@ -4836,18 +4915,25 @@ def main(argv=None):
     queue_cli=runpy.run_path(str(Path(__file__).resolve().with_name("queue_cli.py")))
     queue_cli["arguments"](ap)
     a=ap.parse_args(argv)
+    if (a.direct_minutes is not None or a.direct_reworks is not None) and not a.working_id or a.reworked and not a.work_progress:
+        ap.error("Direct limits require --working-id; --reworked requires --work-progress.")
+    if (a.direct_minutes is not None and not 1 <= a.direct_minutes <= 1440 or
+            a.direct_reworks is not None and not 1 <= a.direct_reworks <= 100):
+        ap.error("Direct work limits: 1–1440 minutes, 1–100 reworks.")
+    if a.queue and (a.working_id or a.work_end or a.work_progress):
+        ap.error("Direct work signals cannot be combined with queue commands.")
     exact_stop = a.board == "stop" and a.port is not None
     if a.port is None:
         a.port = 8765
     root=Path(a.root).resolve()
     _listing.clear()
     if a.check_language and (a.init or a.board or a.translations or a.queue or a.names or a.rename_doc is not None
-                             or a.working_id or a.work_end):
+                             or a.working_id or a.work_end or a.work_progress):
         ap.error("--check-language는 문서 검사와 함께 사용하세요.")
     if not root.is_dir() or a.max_line<1:
         ap.error("존재하는 루트와 양수 max-line이 필요합니다.")
     if a.wiki is not None:
-        if a.init or a.board or a.translations or a.queue or a.names or a.changed or a.rename_doc is not None or a.working_id or a.work_end:
+        if a.init or a.board or a.translations or a.queue or a.names or a.changed or a.rename_doc is not None or a.working_id or a.work_end or a.work_progress:
             ap.error("Use --wiki separately.")
         try:
             if not (a.todo or a.docs_dir):
@@ -4863,7 +4949,7 @@ def main(argv=None):
     if a.apply_names is not None and (not a.rename_doc or not a.apply_names):
         ap.error("--apply-names requires --rename-doc.")
     if a.names or a.rename_doc is not None:
-        if (a.init or a.board or a.translations or a.working_id or a.work_end or a.queue or a.changed
+        if (a.init or a.board or a.translations or a.working_id or a.work_end or a.work_progress or a.queue or a.changed
                 or a.kanban or a.updated_id or a.closed_id or a.auto_ids or a.lang or a.dry_run or a.office
                 or (a.rename_doc is not None and (a.names or a.todo or a.pending or a.history))):
             ap.error("Use --names or --rename-doc separately.")
@@ -4908,7 +4994,7 @@ def main(argv=None):
                 a.auto_ids or a.updated_id or a.closed_id or ((a.after or a.now) and a.queue!="pause")):
             ap.error("Use one queue command at a time.")
     # The top level and its only task project must share one board and one identity.
-    if ((a.board or a.queue or a.translations or a.working_id or a.work_end)
+    if ((a.board or a.queue or a.translations or a.working_id or a.work_end or a.work_progress)
             and not (a.todo or a.pending or a.history or a.docs_dir or a.registry)
             and (nested := nested_project(root))):
         if a.board == "ensure":
@@ -4920,12 +5006,24 @@ def main(argv=None):
         except (ValueError,OSError) as exc:
             print(str(exc) if isinstance(exc,ValueError) else "Board connection failed.",file=sys.stderr)
             return 1
-    if a.init or a.board or a.translations or a.working_id or a.work_end:
+    if a.init or a.board or a.translations or a.working_id or a.work_end or a.work_progress:
         try:
             paths = board_paths(root, a)
-            if (a.working_id or a.work_end) and not a.dry_run:
-                cards = board_snapshot(root,paths)["cards"] if a.working_id else []
-                work_signal(board_identity(root,paths), cards, a.working_id, a.work_end)
+            if (a.working_id or a.work_end or a.work_progress) and not a.dry_run:
+                cards = []
+                if a.working_id or a.work_progress:
+                    opts = language_settings(root,paths)
+                    opts = language_settings(root,paths,override=opts["source"])
+                    cards = board_snapshot(root,paths,options=opts)["cards"]
+                if a.working_id and sum(c["id"] == a.working_id and c["group"] == "active" for c in cards)==1:
+                    top = root if (root/".git").exists() else next((p for p in root.parents if (p/".git").exists()), root)
+                    if (top/"docs/gate.json").is_file() and (top==root or nested_project(top)==root):
+                        gate = gate_module()["Gate"](top, globals(), paths if top==root else None)
+                        baseline = gate.pin_baseline(a.working_id)
+                        print("baseline: "+baseline["run"])
+                work_signal(board_identity(root,paths), cards, a.working_id, a.work_end,
+                            progress=a.work_progress, reworked=a.reworked, minutes=a.direct_minutes,
+                            reworks=a.direct_reworks)
                 if not (a.init or a.board or a.translations):
                     return 0
             if a.board=="ensure":

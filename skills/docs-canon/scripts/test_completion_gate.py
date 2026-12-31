@@ -107,6 +107,98 @@ class GateTests(unittest.TestCase):
     def stop(self, **extra):
         return self.hook("claude", dict(cwd=str(self.root), hook_event_name="Stop", session_id="s", **extra))
 
+    def test_direct_baseline_is_narrow_and_requires_actual_reverification(self):
+        def card(accept, evidence="first", nxt="continue"):
+            self.write("docs/TODO.md", "# TODO\n\n| 상태 | ID | 작업 | 담당 | 완료 조건 | 근거 | 다음 행동 | 진행 |\n"
+                       "|---|---|---|---|---|---|---|---|\n"
+                       f"| 진행 중 | JOB-1 | 기능 | 개발자 | {accept} | {evidence} | {nxt} | running |\n")
+        card("A and B")
+        self.config(review=True)
+        self.write("check.py", "open('../count','a').write('x')\n")
+        self.commit("contract")
+        self.write("app.py", "value = 1  # change\n")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(check.main([str(self.root),"--working-id","JOB-1"]),0)
+        baseline=out.getvalue().strip().removeprefix("baseline: ")
+        self.assertRegex(baseline,r"^[0-9a-f]{32}$")
+        self.assertFalse(check.closure_evidence("baseline: "+baseline,"JOB-1"))
+        self.assertEqual(self.gate("run","JOB-1")[0],0)
+        def review(token):
+            return self.gate("record","JOB-1","review","--result","pass","--by","Independent",
+                             "--evidence","Actual fixture review","--baseline",token)
+        self.assertEqual(review(baseline)[0],0)
+        self.assertEqual(self.gate("check","JOB-1")[0],0)
+        card("A and B","new validation receipt","next first action")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.main([str(self.root),"--work-progress","JOB-1"]),0)
+        self.assertEqual(self.gate("check","JOB-1")[0],0)
+        self.assertIn(baseline,self.gate("baseline","JOB-1")[1])
+        card("A")
+        self.assertEqual(self.gate("check","JOB-1")[0],1)
+        self.assertEqual(self.gate("run","JOB-1")[0],1)
+        self.assertEqual(review(baseline)[0],1)
+        self.assertEqual(self.gate("baseline","JOB-1")[0],1)
+        self.assertEqual((self.root.parent/"count").read_text(),"x")
+        changed=self.gate("rebaseline","JOB-1","--reason","User changed acceptance","--approval","Approved fixture decision")
+        self.assertEqual(changed[0],0)
+        latest=changed[1].strip().removeprefix("baseline: ")
+        self.assertNotEqual(latest,baseline)
+        self.assertEqual(self.gate("check","JOB-1")[0],1)
+        self.assertEqual(review(baseline)[0],1)
+        self.assertEqual(self.gate("run","JOB-1")[0],0)
+        self.assertEqual((self.root.parent/"count").read_text(),"xx")
+        self.assertEqual(self.gate("check","JOB-1")[0],1) # independent review must run again
+        self.assertEqual(review(latest)[0],0)
+        self.assertEqual(self.gate("check","JOB-1")[0],0)
+        self.finish("JOB-1")
+        self.assertEqual(self.gate("check")[0],1) # absent baseline receipt
+        history=self.root/"docs/HISTORY.md"
+        self.write("docs/HISTORY.md",history.read_text(encoding="utf8")+"- baseline: "+latest+"\n")
+        self.assertEqual(self.gate("check")[0],0)
+        rows=GATE["Gate"](self.root,vars(check)).records()
+        self.assertEqual([r["run"] for r in rows if r["kind"]=="baseline"],[baseline,latest])
+
+    def test_baseline_archive_receipt_follows_exact_source_and_task(self):
+        self.write("docs/TODO.md","# TODO\n\n| ID | 상태 | 작업 | 완료 조건 |\n|---|---|---|---|\n| JOB-1 | 진행 중 | 기능 | Criterion A |\n")
+        self.commit("criteria")
+        code, output = self.gate("baseline","JOB-1")
+        self.assertEqual(code,0)
+        token = output.strip().removeprefix("baseline: ")
+        file = "docs/history/2025.md"
+        other = "### JOB-2 — 기능 · 2026-12-24 (완료)\n\n- baseline: "+token+"\n"
+        own = "### JOB-1 — 기능 · 2026-12-24 (완료)\n\n- JOB-1 시험 통과\n"
+        self.write(file,own+"\n"+other)
+        self.git("add","docs")
+        (self.root/"docs/TODO.md").write_text("열린 작업 없음\n",encoding="utf8")
+        self.git("add","docs/TODO.md")
+        gate = GATE["Gate"](self.root,vars(check))
+        self.assertFalse(gate.baseline_ok("JOB-1","index"))
+        self.assertEqual(self.gate("check")[0],1)
+        self.write(file,own+"- baseline: "+token+"\n")
+        gate = GATE["Gate"](self.root,vars(check))
+        self.assertTrue(gate.baseline_ok("JOB-1","worktree"))
+        self.assertFalse(gate.baseline_ok("JOB-1","index"))
+        # Archive files remain part of the existing product hash. Verify the exact archive
+        # while the card is still open, then close it through TODO only.
+        self.write("docs/TODO.md","# TODO\n\n| ID | 상태 | 작업 | 완료 조건 |\n|---|---|---|---|\n| JOB-1 | 진행 중 | 기능 | Criterion A |\n")
+        self.assertEqual(self.gate("run","JOB-1")[0],0)
+        self.todo("")
+        gate=GATE["Gate"](self.root,vars(check))
+        self.assertEqual(gate.closing(gate.commit("HEAD"),"worktree"),{"JOB-1":[]})
+        self.git("add","docs")
+        self.assertTrue(GATE["Gate"](self.root,vars(check)).baseline_ok("JOB-1","index"))
+        tip=self.commit("archive")
+        self.assertTrue(GATE["Gate"](self.root,vars(check)).baseline_ok("JOB-1",tip))
+
+    def test_required_check_removal_is_not_a_silent_baseline_pass(self):
+        self.write("docs/TODO.md","# TODO\n\n| ID | 상태 | 작업 | 완료 조건 |\n|---|---|---|---|\n| JOB-1 | 진행 중 | 기능 | Both checks pass |\n")
+        self.config(checks=[{"name":"first","command":["python","-B","check.py"]},{"name":"second","command":["python","-B","check.py"]}])
+        self.assertEqual(self.gate("baseline","JOB-1")[0],0)
+        self.assertEqual(self.gate("run","JOB-1")[0],0)
+        self.config(checks=[{"name":"first","command":["python","-B","check.py"]}])
+        self.assertEqual(self.gate("check","JOB-1")[0],1)
+        self.assertEqual(self.gate("run","JOB-1")[0],1)
+
     def test_finished_task_needs_a_result_for_the_same_files(self):
         self.write("app.py", "value = 1  # new\n")
         self.finish("JOB-1")
